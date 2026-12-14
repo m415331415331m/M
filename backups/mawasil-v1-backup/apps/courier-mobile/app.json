@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "مواصل للمندوبين | MAWASIL Courier",
+    "slug": "mawasil-courier",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "platforms": ["android"],
+    "android": {
+      "package": "sa.mawasil.courier",
+      "versionCode": 1,
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE"
+      ]
+    },
+    "extra": {
+      "supportsRtl": true,
+      "defaultLanguage": "ar",
+      "apiBaseUrl": "https://api.mawasil.sa"
+    }
+  }
+}

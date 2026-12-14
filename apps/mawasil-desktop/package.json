@@ -1,0 +1,26 @@
+{
+  "name": "mawasil-desktop",
+  "version": "2.0.0",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:renderer": "vite build --config renderer/vite.config.mts",
+    "build": "npm run build:electron && npm run build:renderer",
+    "dist:win": "npm run build && electron-builder --win --x64 --config electron-builder.yml"
+  },
+  "dependencies": {
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.8.3",
+    "vite": "^8.3.0"
+  },
+  "private": true
+}

@@ -1,0 +1,6 @@
+{
+  "name": "MAWASIL | مواصل",
+  "description": "منظومة مواصل المتكاملة للتوصيل التجاري وإدارة المطاعم والمتاجر والمندوبين — MAWASIL Enterprise Delivery Ecosystem",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "MAWASIL DRIVER",
+    "slug": "mawasil-driver",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "scheme": "mawasil-driver",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0D0E11"
+    },
+    "android": {
+      "package": "com.mawasil.driver",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0D0E11"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "يحتاج تطبيق مواصل للمندوب إلى الوصول لموقعك أثناء العمل لإسناد الطلبات القريبة وتحديث مسار التوصيل الفعلي.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ]
+    ],
+    "extra": {
+      "apiBaseUrl": "https://your-mawasil-api.example.com"
+    }
+  }
+}
