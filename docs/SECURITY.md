@@ -1,8 +1,8 @@
-# MAWASIL Security Architecture
+# MAWASIL GOLD Security Architecture
 
-1. **Cryptographic Authentication**: Protected API routes verify short-lived Firebase ID tokens via `adminAuth.verifyIdToken(token)` on the server (`src/middleware/auth.ts`). Tokens are never persisted in `localStorage`.
-2. **RBAC & Ownership Enforcement**: Order transitions check `validateOrderTransition(from, to, roleCode)`. Merchant catalog mutations verify `merchant.ownerProfileId === profile.id` (or `SUPER_ADMIN`). Admin operations require `ADMIN` or `SUPER_ADMIN`.
-3. **Parameterized Queries**: All database queries use Drizzle ORM bound parameters against PostgreSQL.
-4. **Financial Protection**: Order totals, delivery fees, coupon discounts, commissions, and refund bounds are computed and verified exclusively server-side inside database transactions.
-5. **Rate Limiting & Audit Logs**: Sliding-window rate limiting protects `/api/*`, and privileged mutations write immutable entries to `audit_logs`.
-6. **Electron Isolation**: `apps/desktop/src/main.ts` enforces `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`.
+1. **Session-Backed & Cryptographic Authentication**: Auth endpoints issue session-tracked tokens backed by PostgreSQL (`sessions` table) with scrypt password hashing (`salt:hash`) and immediate per-session revocation, alongside optional Firebase Auth ID token verification (`src/middleware/auth.ts`).
+2. **RBAC & Strict Isolation**: Order state transitions verify `validateOrderTransition(from, to, roleCode)`. Merchant mutations enforce store ownership (`merchant.ownerUserId === user.id`). Admin operations require `ADMIN` or `SUPER_ADMIN`; SysAdmin diagnostics require `ADMIN`/`SUPER_ADMIN`.
+3. **Authenticated WebSockets (`src/server/wsHub.ts`)**: Connections require a valid Bearer/session token (rejects with `4001` otherwise) and broadcast only to authorized role/user/order rooms.
+4. **Secure File Uploads (`src/server/routesEnterpriseAddons.ts`)**: Enforces MIME allowlist + binary magic-byte header verification (PNG/JPEG/PDF) and 5 MB size cap.
+5. **Financial & Idempotency Integrity**: Server-side transactions compute subtotals, coupons, wallet debits, commissions, and deduplicate duplicate checkout requests via `idempotencyKey`.
+6. **Electron Isolation (`apps/mawasil-desktop/src/main.ts`)**: Enforces `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true` with safe IPC export/print/notify bridges.

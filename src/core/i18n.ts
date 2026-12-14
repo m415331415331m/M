@@ -5,27 +5,64 @@ export interface BilingualText {
   en: string;
 }
 
+export interface CurrencyConfig {
+  code: string;
+  symbolAr: string;
+  symbolEn: string;
+  decimals: number;
+}
+
+export const DEFAULT_CURRENCY: CurrencyConfig = {
+  code: 'YER',
+  symbolAr: 'ر.ي',
+  symbolEn: 'YER',
+  decimals: 0,
+};
+
+export function formatMoney(
+  amount: number | string | null | undefined,
+  lang: AppLang,
+  currency: string | Partial<CurrencyConfig> = DEFAULT_CURRENCY,
+): string {
+  const num = Number(amount ?? 0);
+  const safe = Number.isFinite(num) ? num : 0;
+  const cfg: Partial<CurrencyConfig> = typeof currency === 'string' ? { code: currency } : currency;
+  const code = (cfg.code || DEFAULT_CURRENCY.code).toUpperCase();
+  const decimals = typeof cfg.decimals === 'number' ? cfg.decimals : code === 'YER' ? 0 : 2;
+  const formatted = safe.toLocaleString(lang === 'ar' ? 'ar-YE' : 'en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  const symbol =
+    lang === 'ar'
+      ? cfg.symbolAr || (code === 'YER' ? 'ر.ي' : code === 'SAR' ? 'ر.س' : code)
+      : cfg.symbolEn || code;
+  return `${formatted} ${symbol}`;
+}
+
 export const translations = {
   brand: {
     name: { ar: 'مواصل', en: 'MAWASIL' },
     tagline: {
-      ar: 'منظومة التوصيل والتجارة السريعة للمدن الذكية',
+      ar: 'منظومة التوصيل والتجارة السريعة القابلة للتخصيص',
       en: 'Enterprise Delivery & Commerce Ecosystem',
     },
-    currency: { ar: 'ر.س', en: 'SAR' },
+    currency: { ar: 'ر.ي', en: 'YER' },
   },
   nav: {
-    marketplace: { ar: 'المتاجر', en: 'Marketplace' },
+    marketplace: { ar: 'المتاجر', en: 'Stores' },
     customerApp: { ar: 'تطبيق العميل', en: 'Customer App' },
-    courierApp: { ar: 'تطبيق المندوب', en: 'Courier App' },
+    courierApp: { ar: 'تطبيق المندوب', en: 'Driver App' },
     merchantPortal: { ar: 'بوابة التاجر', en: 'Merchant Portal' },
-    adminPortal: { ar: 'الإدارة المركزية', en: 'Super Admin' },
+    adminPortal: { ar: 'الإدارة المركزية', en: 'Operations Admin' },
+    systemAdmin: { ar: 'إدارة النظام', en: 'System Admin' },
+    corporateSite: { ar: 'الشركة', en: 'Company' },
     desktopApp: { ar: 'تطبيق سطح المكتب', en: 'Desktop Console' },
     services: { ar: 'الخدمات', en: 'Services' },
     about: { ar: 'عن مواصل', en: 'About' },
     faq: { ar: 'الأسئلة الشائعة', en: 'FAQ' },
     contact: { ar: 'تواصل معنا', en: 'Contact' },
-    downloads: { ar: 'التطبيقات والبناء', en: 'Downloads' },
+    downloads: { ar: 'التطبيقات', en: 'Downloads' },
     privacy: { ar: 'الخصوصية', en: 'Privacy' },
     terms: { ar: 'الشروط والأحكام', en: 'Terms' },
   },

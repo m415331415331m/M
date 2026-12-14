@@ -25,7 +25,8 @@
         "ACCESS_FINE_LOCATION",
         "ACCESS_BACKGROUND_LOCATION",
         "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_LOCATION"
+        "FOREGROUND_SERVICE_LOCATION",
+        "CAMERA"
       ]
     },
     "plugins": [
@@ -36,10 +37,18 @@
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true
         }
+      ],
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "يستخدم تطبيق المندوب المعرض لرفع وثائق التوثيق وإثبات التسليم.",
+          "cameraPermission": "يستخدم تطبيق المندوب الكاميرا لالتقاط صورة إثبات التسليم."
+        }
       ]
     ],
     "extra": {
-      "apiBaseUrl": "https://your-mawasil-api.example.com"
+      "apiBaseUrl": "https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app"
     }
   }
 }

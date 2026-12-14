@@ -1,7 +1,16 @@
 node_modules/
+apps/*/node_modules/
+apps/*/android/
+apps/*/dist-electron/
+apps/*/dist-renderer/
+apps/*/release/
 build/
 dist/
+release/
 coverage/
+uploads/*
+!uploads/.gitkeep
+.playwright-cli/
 .DS_Store
 *.log
 .env*

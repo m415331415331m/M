@@ -7,11 +7,62 @@ export interface AuthUserDto {
   preferredLang: 'ar' | 'en';
 }
 
+export interface SiteConfigDto {
+  deliveryDefaults: {
+    countryCode: string;
+    countryNameAr: string;
+    countryNameEn: string;
+    defaultCity: string;
+    defaultLat: number;
+    defaultLng: number;
+    currencyCode: string;
+    currencySymbolAr: string;
+    currencySymbolEn: string;
+    currencyDecimals: number;
+    phonePrefix: string;
+    timezone: string;
+    baseDeliveryFee: number;
+    extraPerKmFee: number;
+    minDriverEarning: number;
+    defaultCommissionBps: number;
+    acceptedPaymentMethods: string[];
+  };
+  companyProfile: {
+    brandNameAr?: string;
+    brandNameEn?: string;
+    taglineAr?: string;
+    taglineEn?: string;
+    aboutAr?: string;
+    aboutEn?: string;
+    visionAr?: string;
+    visionEn?: string;
+    missionAr?: string;
+    missionEn?: string;
+    supportEmail?: string;
+    supportPhone?: string;
+    hqAddressAr?: string;
+    hqAddressEn?: string;
+    crNumber?: string;
+    taxNumber?: string;
+  };
+  maintenanceMode: {
+    enabled: boolean;
+    messageAr?: string;
+    messageEn?: string;
+  };
+  appVersions: Record<
+    string,
+    { version?: string; build?: number; apkUrl?: string; installerUrl?: string; downloadUrl?: string } | undefined
+  >;
+}
+
 export interface DeliveryZoneDto {
   id: number;
   nameAr: string;
   nameEn: string;
+  country?: string;
   city: string;
+  currencyCode?: string;
   centerLat: number;
   centerLng: number;
   radiusKm: number;
@@ -31,11 +82,19 @@ export interface StoreDto {
   descriptionAr: string;
   descriptionEn: string;
   imageUrl: string;
+  logoUrl?: string;
   addressText: string;
+  country?: string;
   city: string;
+  district?: string;
+  currencyCode?: string;
   lat: number;
   lng: number;
   workingHours: string;
+  holidayDatesJson?: string[];
+  isTemporarilyClosed?: boolean;
+  closureReason?: string;
+  acceptedPaymentMethodsJson?: string[];
   deliveryRadiusKm: number;
   minOrderAmount: string;
   deliveryFee: string;
@@ -46,9 +105,12 @@ export interface StoreDto {
 
 export interface ProductOptionDto {
   id: string;
+  groupAr?: string;
+  groupEn?: string;
   nameAr: string;
   nameEn: string;
   priceDelta: number;
+  required?: boolean;
 }
 
 export interface ProductDto {
@@ -60,10 +122,16 @@ export interface ProductDto {
   nameEn: string;
   descriptionAr: string;
   descriptionEn: string;
+  ingredientsAr?: string;
+  ingredientsEn?: string;
+  allergens?: string;
   price: string;
   compareAtPrice: string | null;
   imageUrl: string;
   optionsJson: ProductOptionDto[];
+  availableFrom?: string;
+  availableTo?: string;
+  sortOrder?: number;
   stockQty: number;
   isAvailable: boolean;
 }
@@ -98,6 +166,7 @@ export interface OrderItemDto {
   quantity: number;
   unitPrice: string;
   lineTotal: string;
+  customizationsJson?: ProductOptionDto[];
 }
 
 export interface OrderDto {
@@ -108,6 +177,7 @@ export interface OrderDto {
   storeId: number | null;
   driverId: number | null;
   status: string;
+  currencyCode?: string;
   rejectionReason: string | null;
   prepMinutes: number | null;
   paymentMethod: string;
@@ -124,6 +194,9 @@ export interface OrderDto {
   deliveryAddressText: string;
   deliveryLat: number;
   deliveryLng: number;
+  deliveryOtpCode?: string;
+  proofOfDeliveryUrl?: string;
+  proofNote?: string;
   createdAt: string;
   updatedAt: string;
   items?: OrderItemDto[];
@@ -172,10 +245,54 @@ export interface SupportTicketDto {
   id: number;
   subject: string;
   message: string;
+  category?: string;
   priority: string;
   status: string;
+  adminReply?: string;
+  repliedAt?: string;
   contactName: string;
   contactEmail: string;
   orderId: number | null;
+  createdAt: string;
+}
+
+export interface OrderMessageDto {
+  id: number;
+  orderId: number;
+  senderUserId: number;
+  senderName: string;
+  senderRole: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface SessionRecordDto {
+  id: number;
+  userId: number;
+  tokenJti: string;
+  portal: string;
+  ipAddress: string;
+  userAgent: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface WalletDto {
+  id: number;
+  userId: number;
+  currencyCode: string;
+  balance: string;
+  updatedAt: string;
+}
+
+export interface WalletTransactionDto {
+  id: number;
+  walletId: number;
+  type: string;
+  amount: string;
+  referenceType: string;
+  referenceId: string;
+  note: string;
   createdAt: string;
 }

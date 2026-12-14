@@ -1,0 +1,629 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Database,
+  HardDriveDownload,
+  KeyRound,
+  LogOut,
+  Play,
+  Power,
+  RefreshCw,
+  Server,
+  Shield,
+  ShieldAlert,
+  Smartphone,
+} from 'lucide-react';
+import { apiRequest, setInMemoryToken } from '../lib/apiClient';
+import type { AuthUserDto } from '../types/ecosystem';
+
+type Lang = 'ar' | 'en';
+type SysTab = 'health' | 'sessions' | 'security' | 'errors' | 'backups' | 'providers';
+
+export function SystemAdminApp() {
+  const [lang, setLang] = useState<Lang>('ar');
+  const [tab, setTab] = useState<SysTab>('health');
+  const [user, setUser] = useState<AuthUserDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '' });
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  const [overview, setOverview] = useState<{
+    server: { nodeVersion: string; platform: string; uptimeSeconds: number; rssMb: number; heapUsedMb: number; heapTotalMb: number; loadAvg: number[]; wsClients: number };
+    database: { connected: boolean; latencyMs: number; tables: { users: number; stores: number; orders: number; drivers: number } };
+    security: { activeSessions: number; failedLogins24h: number };
+    errorsCount: number;
+    jobs: Array<{ id: number; jobName: string; lastRunAt: string | null; status: string; detailsJson: Record<string, unknown> }>;
+    backups: Array<{ id: number; checksum: string; summaryJson: { orders?: number; stores?: number; sizeBytes?: number }; createdAt: string }>;
+    maintenanceMode: { enabled: boolean; messageAr?: string; messageEn?: string };
+    appVersions: {
+      customerAndroid?: { version?: string; build?: number; apkUrl?: string };
+      driverAndroid?: { version?: string; build?: number; apkUrl?: string };
+      desktopWindows?: { version?: string; build?: number; installerUrl?: string };
+    };
+  } | null>(null);
+
+  const [sessionsList, setSessionsList] = useState<Array<{ id: number; email: string; fullName: string; portal: string; ipAddress: string; createdAt: string; revokedAt: string | null }>>([]);
+  const [loginAttempts, setLoginAttempts] = useState<Array<{ id: number; email: string; ipAddress: string; success: boolean; reason: string; createdAt: string }>>([]);
+  const [errorsList, setErrorsList] = useState<Array<{ id: number; method: string; route: string; statusCode: number; message: string; createdAt: string }>>([]);
+  const [providers, setProviders] = useState<{
+    smsOtp: { configured: boolean; providerName: string; senderId: string };
+    maps: { configured: boolean; providerName: string; googleMapsConfigured: boolean };
+    paymentGateway: { configured: boolean; providerName: string };
+    emailSmtp: { configured: boolean; fromAddress: string };
+    firebasePush: { configured: boolean };
+  } | null>(null);
+
+  const [maintForm, setMaintForm] = useState({ enabled: false, messageAr: '', messageEn: '' });
+  const [providerForm, setProviderForm] = useState({ smsProviderName: '', smsSenderId: '', mapsProviderName: 'OpenStreetMap + Leaflet', paymentProviderName: 'COD + Internal Wallet', smtpFrom: '' });
+  const [versionsForm, setVersionsForm] = useState({
+    customerVersion: '2.0.0',
+    customerBuild: '2',
+    customerApkUrl: '',
+    driverVersion: '2.0.0',
+    driverBuild: '2',
+    driverApkUrl: '',
+    desktopVersion: '2.0.0',
+    desktopBuild: '2',
+    desktopUrl: '',
+  });
+  const [verifyBackupText, setVerifyBackupText] = useState('');
+
+  const isAr = lang === 'ar';
+  const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+  }, [lang, isAr]);
+
+  const loadSysAdmin = useCallback(async () => {
+    try {
+      const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session');
+      if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
+      setUser(session.user);
+
+      const [ov, sess, attempts, errs, prov] = await Promise.all([
+        apiRequest<NonNullable<typeof overview>>('/api/sysadmin/overview'),
+        apiRequest<{ sessions: typeof sessionsList }>('/api/sysadmin/sessions'),
+        apiRequest<{ attempts: typeof loginAttempts }>('/api/sysadmin/login-attempts'),
+        apiRequest<{ errors: typeof errorsList }>('/api/sysadmin/errors'),
+        apiRequest<{ providers: NonNullable<typeof providers> }>('/api/sysadmin/providers'),
+      ]);
+
+      setOverview(ov);
+      setSessionsList(sess.sessions ?? []);
+      setLoginAttempts(attempts.attempts ?? []);
+      setErrorsList(errs.errors ?? []);
+      setProviders(prov.providers);
+      setMaintForm({
+        enabled: Boolean(ov.maintenanceMode?.enabled),
+        messageAr: ov.maintenanceMode?.messageAr || '',
+        messageEn: ov.maintenanceMode?.messageEn || '',
+      });
+      setProviderForm({
+        smsProviderName: prov.providers.smsOtp.providerName,
+        smsSenderId: prov.providers.smsOtp.senderId,
+        mapsProviderName: prov.providers.maps.providerName,
+        paymentProviderName: prov.providers.paymentGateway.providerName,
+        smtpFrom: prov.providers.emailSmtp.fromAddress,
+      });
+      setVersionsForm({
+        customerVersion: ov.appVersions?.customerAndroid?.version || '2.0.0',
+        customerBuild: String(ov.appVersions?.customerAndroid?.build || 2),
+        customerApkUrl: ov.appVersions?.customerAndroid?.apkUrl || '',
+        driverVersion: ov.appVersions?.driverAndroid?.version || '2.0.0',
+        driverBuild: String(ov.appVersions?.driverAndroid?.build || 2),
+        driverApkUrl: ov.appVersions?.driverAndroid?.apkUrl || '',
+        desktopVersion: ov.appVersions?.desktopWindows?.version || '2.0.0',
+        desktopBuild: String(ov.appVersions?.desktopWindows?.build || 2),
+        desktopUrl: ov.appVersions?.desktopWindows?.installerUrl || '',
+      });
+    } catch {
+      setUser(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSysAdmin();
+  }, [loadSysAdmin]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    try {
+      const res = await apiRequest<{ token: string }>('/api/auth/login', {
+        method: 'POST',
+        body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'ADMIN' },
+      });
+      setInMemoryToken(res.token);
+      await loadSysAdmin();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex items-center justify-center">
+        <p className="text-sm">{t('جاري تحميل وحدة إدارة النظام...', 'Loading System Administration...')}</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
+        <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
+          <span className="text-xl font-bold text-[#D4AF37]">MAWASIL SYSADMIN</span>
+          <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-stone-700 text-xs cursor-pointer">
+            {isAr ? 'English' : 'العربية'}
+          </button>
+        </header>
+        <main className="max-w-md w-full mx-auto bg-white text-[#141519] rounded-2xl p-8 space-y-5">
+          <h1 className="text-2xl font-bold">{t('دخول إدارة النظام والبنية التحتية', 'System Administration Sign In')}</h1>
+          {errorMsg && <div className="p-3 rounded bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
+          <form onSubmit={handleLogin} className="space-y-3">
+            <input
+              type="email"
+              required
+              value={loginForm.email}
+              onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
+              className="w-full px-3 py-2.5 border border-stone-300 rounded-lg text-sm"
+            />
+            <input
+              type="password"
+              required
+              value={loginForm.password}
+              onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+              placeholder={t('كلمة مرور المدير العام', 'Super Admin Password')}
+              className="w-full px-3 py-2.5 border border-stone-300 rounded-lg text-sm"
+            />
+            <button type="submit" className="w-full py-3 rounded-xl bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+              {t('دخول إدارة النظام', 'Enter Console')}
+            </button>
+          </form>
+        </main>
+        <footer className="text-center text-xs text-stone-500">MAWASIL SYSADMIN · Infrastructure & Security Console</footer>
+      </div>
+    );
+  }
+
+  const navItems: Array<{ id: SysTab; ar: string; en: string; icon: React.ReactNode }> = [
+    { id: 'health', ar: 'صحة الخادم والصيانة', en: 'Health & Maintenance', icon: <Server className="w-4 h-4" /> },
+    { id: 'sessions', ar: 'الجلسات النشطة', en: 'Active Sessions', icon: <KeyRound className="w-4 h-4" /> },
+    { id: 'security', ar: 'محاولات الدخول', en: 'Login Attempts', icon: <ShieldAlert className="w-4 h-4" /> },
+    { id: 'errors', ar: 'سجل أخطاء الخادم', en: 'System Error Logs', icon: <AlertTriangle className="w-4 h-4" /> },
+    { id: 'backups', ar: 'النسخ الاحتياطي والمهام', en: 'Backups & Jobs', icon: <HardDriveDownload className="w-4 h-4" /> },
+    { id: 'providers', ar: 'المزودون والإصدارات', en: 'Providers & Versions', icon: <Smartphone className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F7F6F3] text-[#141519] flex flex-col lg:flex-row">
+      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0">
+        <div className="space-y-6">
+          <div>
+            <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
+              <Server className="w-5 h-5" />
+              <span>MAWASIL SYSADMIN</span>
+            </div>
+            <div className="text-xs text-stone-400 mt-1">{user.email}</div>
+          </div>
+
+          <nav className="space-y-1">
+            {navItems.map((it) => (
+              <button
+                key={it.id}
+                type="button"
+                onClick={() => setTab(it.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-medium cursor-pointer ${
+                  tab === it.id ? 'bg-[#C59B27] text-[#0D0E11] font-bold' : 'text-stone-300 hover:bg-white/10'
+                }`}
+              >
+                {it.icon}
+                <span>{isAr ? it.ar : it.en}</span>
+              </button>
+            ))}
+          </nav>
+
+          <a href="/admin" className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-stone-700 text-xs text-stone-200 hover:bg-white/5">
+            <Shield className="w-4 h-4" />
+            <span>{t('لوحة العمليات (/admin)', 'Operations Admin')}</span>
+          </a>
+        </div>
+
+        <div className="space-y-2 pt-6 border-t border-stone-800 text-xs">
+          <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="w-full py-2 rounded border border-stone-700 cursor-pointer">
+            {isAr ? 'English' : 'العربية'}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+              setInMemoryToken(null);
+              setUser(null);
+            }}
+            className="w-full py-2 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>{t('تسجيل الخروج', 'Sign Out')}</span>
+          </button>
+        </div>
+      </aside>
+
+      <main className="flex-1 p-6 sm:p-8 space-y-6 overflow-y-auto">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-bold">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'Independent System Administration Console')}</h1>
+          <button
+            type="button"
+            onClick={() => loadSysAdmin()}
+            className="px-3.5 py-2 rounded-lg border border-stone-300 bg-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t('تحديث القراءات', 'Refresh Metrics')}</span>
+          </button>
+        </div>
+
+        {(errorMsg || successMsg) && (
+          <div className="space-y-2">
+            {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
+            {successMsg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{successMsg}</div>}
+          </div>
+        )}
+
+        {tab === 'health' && overview && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="text-xs text-stone-500 flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5" /> PostgreSQL
+                </div>
+                <div className="text-xl font-bold font-mono mt-1 text-emerald-700">
+                  {overview.database.connected ? `Connected (${overview.database.latencyMs}ms)` : 'Offline'}
+                </div>
+              </div>
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="text-xs text-stone-500 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" /> Memory / Uptime
+                </div>
+                <div className="text-xl font-bold font-mono mt-1">
+                  {overview.server.rssMb}MB · {overview.server.uptimeSeconds}s
+                </div>
+              </div>
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="text-xs text-stone-500">{t('اتصالات WebSocket / الجلسات', 'WS Clients / Sessions')}</div>
+                <div className="text-xl font-bold font-mono mt-1">
+                  {overview.server.wsClients} / {overview.security.activeSessions}
+                </div>
+              </div>
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="text-xs text-stone-500">{t('أخطاء / دخول فاشل 24س', 'Errors / Failed Logins')}</div>
+                <div className="text-xl font-bold font-mono mt-1">
+                  {overview.errorsCount} / {overview.security.failedLogins24h}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-5 bg-white rounded-xl border border-stone-200 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+              <div><strong>Users:</strong> {overview.database.tables.users}</div>
+              <div><strong>Stores:</strong> {overview.database.tables.stores}</div>
+              <div><strong>Orders:</strong> {overview.database.tables.orders}</div>
+              <div><strong>Drivers:</strong> {overview.database.tables.drivers}</div>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/sysadmin/maintenance', { method: 'POST', body: maintForm });
+                setSuccessMsg(maintForm.enabled ? t('تم تفعيل وضع الصيانة', 'Maintenance mode enabled') : t('تم إيقاف وضع الصيانة', 'Maintenance mode disabled'));
+                await loadSysAdmin();
+              }}
+              className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 max-w-2xl"
+            >
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <Power className="w-4 h-4 text-[#C59B27]" />
+                <span>{t('التحكم في وضع الصيانة المجدولة', 'Platform Maintenance Mode Control')}</span>
+              </h2>
+              <label className="flex items-center gap-2 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={maintForm.enabled}
+                  onChange={(e) => setMaintForm({ ...maintForm, enabled: e.target.checked })}
+                />
+                <span>{t('تفعيل وضع الصيانة (يوقف إنشاء الطلبات مؤقتاً مع إشعار المستخدمين)', 'Enable Maintenance Mode (503 on new orders)')}</span>
+              </label>
+              <input
+                value={maintForm.messageAr}
+                onChange={(e) => setMaintForm({ ...maintForm, messageAr: e.target.value })}
+                placeholder={t('رسالة الصيانة بالعربية', 'Maintenance message AR')}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <input
+                value={maintForm.messageEn}
+                onChange={(e) => setMaintForm({ ...maintForm, messageEn: e.target.value })}
+                placeholder={t('رسالة الصيانة بالإنجليزية', 'Maintenance message EN')}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+                {t('تطبيق حالة الصيانة', 'Save Maintenance State')}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {tab === 'sessions' && (
+          <div className="space-y-3">
+            <h2 className="text-lg font-bold">{t('الجلسات المسجلة والمفتوحة', 'Active & Historical Sessions')}</h2>
+            {sessionsList.map((s) => (
+              <div key={s.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-xs">
+                <div>
+                  <div className="font-bold">{s.fullName} ({s.email})</div>
+                  <div className="text-stone-500">
+                    {s.portal} · IP: {s.ipAddress} · {new Date(s.createdAt).toLocaleString()} ·{' '}
+                    {s.revokedAt ? t('ملغاة', 'REVOKED') : t('نشطة', 'ACTIVE')}
+                  </div>
+                </div>
+                {!s.revokedAt && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiRequest(`/api/sysadmin/sessions/${s.id}/revoke`, { method: 'POST' });
+                      setSuccessMsg(t('تم إنهاء الجلسة', 'Session revoked'));
+                      await loadSysAdmin();
+                    }}
+                    className="px-3 py-1.5 rounded border border-red-300 text-red-700 font-semibold cursor-pointer"
+                  >
+                    {t('سحب الجلسة', 'Revoke')}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'security' && (
+          <div className="space-y-3">
+            <h2 className="text-lg font-bold">{t('سجل محاولات الدخول والحماية من التخمين', 'Login Attempts & Brute-Force Monitor')}</h2>
+            {loginAttempts.map((a) => (
+              <div key={a.id} className="p-3 bg-white rounded-xl border border-stone-200 flex justify-between text-xs">
+                <span>
+                  <strong>{a.email}</strong> · {a.ipAddress} · {a.reason}
+                </span>
+                <span className={a.success ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                  {a.success ? 'SUCCESS' : 'FAILED'} · {new Date(a.createdAt).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'errors' && (
+          <div className="space-y-4">
+            <div className="flex justify-between items-center">
+              <h2 className="text-lg font-bold">{t('سجل أخطاء الخادم (HTTP 500)', 'Server System Error Logs')}</h2>
+              <button
+                type="button"
+                onClick={async () => {
+                  await apiRequest('/api/sysadmin/errors/clear', { method: 'POST' });
+                  await loadSysAdmin();
+                }}
+                className="px-3 py-1.5 rounded border border-stone-300 bg-white text-xs font-semibold cursor-pointer"
+              >
+                {t('مسح السجل', 'Clear Error Logs')}
+              </button>
+            </div>
+            {errorsList.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                {t('لا توجد أخطاء مسجلة.', 'Zero unhandled server errors logged.')}
+              </div>
+            ) : (
+              errorsList.map((e) => (
+                <div key={e.id} className="p-3 bg-white rounded-xl border border-red-200 text-xs font-mono">
+                  <div className="font-bold text-red-700">{e.method} {e.route} [{e.statusCode}]</div>
+                  <div>{e.message}</div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {tab === 'backups' && overview && (
+          <div className="space-y-6">
+            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-3">
+              <h2 className="text-base font-bold">{t('المهام المجدولة والتنفيذ الفوري', 'Scheduled Jobs Runner')}</h2>
+              {overview.jobs.map((job) => (
+                <div key={job.id} className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-mono font-bold">{job.jobName}</div>
+                    <div className="text-stone-500">
+                      Status: {job.status} · Last Run: {job.lastRunAt ? new Date(job.lastRunAt).toLocaleString() : 'Never'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiRequest(`/api/sysadmin/jobs/${job.jobName}/run`, { method: 'POST' });
+                      setSuccessMsg(t(`تم تشغيل المهمة ${job.jobName}`, `Job ${job.jobName} executed`));
+                      await loadSysAdmin();
+                    }}
+                    className="px-3 py-1.5 rounded bg-[#0D0E11] text-[#D4AF37] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>{t('تشغيل الآن', 'Run Now')}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-4">
+              <div className="flex flex-wrap justify-between items-center gap-3">
+                <h2 className="text-base font-bold">{t('إنشاء وتحميل والتحقق من النسخ الاحتياطي', 'PostgreSQL Snapshot Backups')}</h2>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await apiRequest<{ backup: { id: number; checksum: string }; snapshot: unknown }>('/api/sysadmin/backups/create', {
+                      method: 'POST',
+                    });
+                    const blob = new Blob([JSON.stringify(res.snapshot, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `mawasil-backup-${res.backup.id}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setSuccessMsg(`Backup #${res.backup.id} SHA-256: ${res.backup.checksum.slice(0, 16)}...`);
+                    await loadSysAdmin();
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
+                >
+                  {t('إنشاء وتحميل نسخة احتياطية JSON', 'Create & Download JSON Backup')}
+                </button>
+              </div>
+              {overview.backups.map((b) => (
+                <div key={b.id} className="p-3 rounded-lg bg-stone-50 text-xs font-mono flex justify-between">
+                  <span>Backup #{b.id} · {b.summaryJson?.sizeBytes ?? 0} bytes</span>
+                  <span>SHA256: {b.checksum.slice(0, 20)}...</span>
+                </div>
+              ))}
+              <div className="space-y-2 pt-2 border-t border-stone-100">
+                <textarea
+                  value={verifyBackupText}
+                  onChange={(e) => setVerifyBackupText(e.target.value)}
+                  placeholder={t('الصق ملف النسخة الاحتياطية JSON للتحقق من سلامتها (SHA-256)...', 'Paste backup JSON to verify integrity...')}
+                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono h-24"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const parsed = JSON.parse(verifyBackupText);
+                      const res = await apiRequest<{ valid: boolean; computedChecksum: string }>('/api/sysadmin/backups/verify', {
+                        method: 'POST',
+                        body: { snapshot: parsed },
+                      });
+                      setSuccessMsg(`Valid JSON snapshot · Checksum: ${res.computedChecksum.slice(0, 24)}...`);
+                    } catch (err) {
+                      setErrorMsg((err as Error).message);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-bold cursor-pointer"
+                >
+                  {t('فحص سلامة النسخة', 'Verify Snapshot')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'providers' && providers && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/sysadmin/providers', { method: 'POST', body: providerForm });
+                setSuccessMsg(t('تم حفظ إعدادات مزودي الخدمة', 'Providers updated'));
+                await loadSysAdmin();
+              }}
+              className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+            >
+              <h2 className="text-base font-bold">{t('حالة وإعدادات المزودين (دون كشف المفاتيح السرية)', 'External Service Providers')}</h2>
+              <div className="grid grid-cols-2 gap-2 text-xs bg-stone-50 p-3 rounded-lg">
+                <div>SMS OTP Key: <strong>{providers.smsOtp.configured ? 'Configured' : 'Missing'}</strong></div>
+                <div>SMTP Host: <strong>{providers.emailSmtp.configured ? 'Configured' : 'Missing'}</strong></div>
+                <div>Maps Tiles: <strong>OpenStreetMap + Leaflet</strong></div>
+                <div>Firebase Push: <strong>{providers.firebasePush.configured ? 'Configured' : 'Missing'}</strong></div>
+              </div>
+              <input
+                value={providerForm.smsProviderName}
+                onChange={(e) => setProviderForm({ ...providerForm, smsProviderName: e.target.value })}
+                placeholder="SMS Provider Name"
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <input
+                value={providerForm.smsSenderId}
+                onChange={(e) => setProviderForm({ ...providerForm, smsSenderId: e.target.value })}
+                placeholder="SMS Sender ID"
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <input
+                value={providerForm.smtpFrom}
+                onChange={(e) => setProviderForm({ ...providerForm, smtpFrom: e.target.value })}
+                placeholder="SMTP From Address"
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <button type="submit" className="px-5 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+                {t('حفظ المزودين', 'Save Providers')}
+              </button>
+            </form>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/sysadmin/versions', {
+                  method: 'POST',
+                  body: {
+                    customerAndroid: { version: versionsForm.customerVersion, build: Number(versionsForm.customerBuild), apkUrl: versionsForm.customerApkUrl },
+                    driverAndroid: { version: versionsForm.driverVersion, build: Number(versionsForm.driverBuild), apkUrl: versionsForm.driverApkUrl },
+                    desktopWindows: { version: versionsForm.desktopVersion, build: Number(versionsForm.desktopBuild), installerUrl: versionsForm.desktopUrl },
+                  },
+                });
+                setSuccessMsg(t('تم تحديث إصدارات التطبيقات وروابط التنزيل', 'App versions updated'));
+              }}
+              className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+            >
+              <h2 className="text-base font-bold">{t('إصدارات التطبيقات وروابط التحميل (/downloads)', 'Application Versions & Download Links')}</h2>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <input
+                  value={versionsForm.customerVersion}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, customerVersion: e.target.value })}
+                  placeholder="Customer APK Version"
+                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                />
+                <input
+                  value={versionsForm.customerApkUrl}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, customerApkUrl: e.target.value })}
+                  placeholder="Customer APK URL (if hosted)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+                <input
+                  value={versionsForm.driverVersion}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, driverVersion: e.target.value })}
+                  placeholder="Driver APK Version"
+                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                />
+                <input
+                  value={versionsForm.driverApkUrl}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, driverApkUrl: e.target.value })}
+                  placeholder="Driver APK URL (if hosted)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+                <input
+                  value={versionsForm.desktopVersion}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, desktopVersion: e.target.value })}
+                  placeholder="Desktop EXE Version"
+                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                />
+                <input
+                  value={versionsForm.desktopUrl}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, desktopUrl: e.target.value })}
+                  placeholder="Windows EXE URL (if hosted)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+              </div>
+              <button type="submit" className="px-5 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+                {t('حفظ الإصدارات والروابط', 'Save App Versions')}
+              </button>
+            </form>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

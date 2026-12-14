@@ -125,12 +125,15 @@ export const deliveryZones = pgTable('delivery_zones', {
   id: serial('id').primaryKey(),
   nameAr: text('name_ar').notNull(),
   nameEn: text('name_en').notNull(),
-  city: text('city').notNull(),
+  country: text('country').notNull().default('اليمن'),
+  city: text('city').notNull().default('صنعاء'),
+  district: text('district').default(''),
+  currencyCode: text('currency_code').notNull().default('YER'),
   centerLat: doublePrecision('center_lat').notNull(),
   centerLng: doublePrecision('center_lng').notNull(),
   radiusKm: doublePrecision('radius_km').notNull().default(18),
-  baseFee: numeric('base_fee', { precision: 10, scale: 2 }).notNull().default('9.00'),
-  perKmFee: numeric('per_km_fee', { precision: 10, scale: 2 }).notNull().default('1.50'),
+  baseFee: numeric('base_fee', { precision: 12, scale: 2 }).notNull().default('1000.00'),
+  perKmFee: numeric('per_km_fee', { precision: 12, scale: 2 }).notNull().default('300.00'),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -176,14 +179,22 @@ export const stores = pgTable(
     descriptionAr: text('description_ar').notNull().default(''),
     descriptionEn: text('description_en').notNull().default(''),
     imageUrl: text('image_url').notNull().default(''),
+    logoUrl: text('logo_url').notNull().default(''),
     addressText: text('address_text').notNull(),
-    city: text('city').notNull(),
+    country: text('country').notNull().default('اليمن'),
+    city: text('city').notNull().default('صنعاء'),
+    district: text('district').default(''),
+    currencyCode: text('currency_code').notNull().default('YER'),
     lat: doublePrecision('lat').notNull(),
     lng: doublePrecision('lng').notNull(),
     workingHours: text('working_hours').notNull().default('08:00 - 23:59'),
+    holidayDatesJson: jsonb('holiday_dates_json').$type<string[]>().notNull().default([]),
+    isTemporarilyClosed: boolean('is_temporarily_closed').notNull().default(false),
+    closureReason: text('closure_reason').default(''),
+    acceptedPaymentMethodsJson: jsonb('accepted_payment_methods_json').$type<string[]>().notNull().default(['COD', 'WALLET']),
     deliveryRadiusKm: doublePrecision('delivery_radius_km').notNull().default(18),
-    minOrderAmount: numeric('min_order_amount', { precision: 10, scale: 2 }).notNull().default('15.00'),
-    deliveryFee: numeric('delivery_fee', { precision: 10, scale: 2 }).notNull().default('9.00'),
+    minOrderAmount: numeric('min_order_amount', { precision: 12, scale: 2 }).notNull().default('1500.00'),
+    deliveryFee: numeric('delivery_fee', { precision: 12, scale: 2 }).notNull().default('1000.00'),
     prepTimeMins: integer('prep_time_mins').notNull().default(20),
     isOpen: boolean('is_open').notNull().default(true),
     ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('0.00'),
@@ -267,12 +278,26 @@ export const products = pgTable(
     nameEn: text('name_en').notNull(),
     descriptionAr: text('description_ar').notNull().default(''),
     descriptionEn: text('description_en').notNull().default(''),
-    price: numeric('price', { precision: 10, scale: 2 }).notNull(),
-    compareAtPrice: numeric('compare_at_price', { precision: 10, scale: 2 }),
+    ingredientsAr: text('ingredients_ar').notNull().default(''),
+    ingredientsEn: text('ingredients_en').notNull().default(''),
+    allergens: text('allergens').notNull().default(''),
+    price: numeric('price', { precision: 12, scale: 2 }).notNull(),
+    compareAtPrice: numeric('compare_at_price', { precision: 12, scale: 2 }),
     imageUrl: text('image_url').notNull().default(''),
     optionsJson: jsonb('options_json').$type<
-      Array<{ id: string; nameAr: string; nameEn: string; priceDelta: number }>
+      Array<{
+        id: string;
+        nameAr: string;
+        nameEn: string;
+        priceDelta: number;
+        groupAr?: string;
+        groupEn?: string;
+        required?: boolean;
+      }>
     >().default([]),
+    availableFrom: text('available_from').default(''),
+    availableTo: text('available_to').default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
     stockQty: integer('stock_qty').notNull().default(50),
     isAvailable: boolean('is_available').notNull().default(true),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -350,9 +375,9 @@ export const couriers = pgTable('couriers', {
   nationalId: text('national_id').notNull().default(''),
   verificationStatus: text('verification_status').notNull().default('PENDING'),
   isOnline: boolean('is_online').notNull().default(false),
-  currentLat: doublePrecision('current_lat').default(24.7136),
-  currentLng: doublePrecision('current_lng').default(46.6753),
-  ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('4.90'),
+  currentLat: doublePrecision('current_lat'),
+  currentLng: doublePrecision('current_lng'),
+  ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('0.00'),
   totalDeliveries: integer('total_deliveries').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -413,6 +438,7 @@ export const orders = pgTable(
   {
     id: serial('id').primaryKey(),
     orderNumber: text('order_number').notNull().unique(),
+    idempotencyKey: text('idempotency_key').default(''),
     customerId: integer('customer_id')
       .notNull()
       .references(() => customers.id),
@@ -429,18 +455,23 @@ export const orders = pgTable(
     prepMinutes: integer('prep_minutes'),
     paymentMethod: text('payment_method').notNull().default('COD'),
     paymentStatus: text('payment_status').notNull().default('UNPAID'),
-    subtotal: numeric('subtotal', { precision: 10, scale: 2 }).notNull(),
-    deliveryFee: numeric('delivery_fee', { precision: 10, scale: 2 }).notNull(),
-    discountAmount: numeric('discount_amount', { precision: 10, scale: 2 }).notNull().default('0.00'),
-    totalAmount: numeric('total_amount', { precision: 10, scale: 2 }).notNull(),
-    commissionAmount: numeric('commission_amount', { precision: 10, scale: 2 }).notNull().default('0.00'),
-    merchantNetAmount: numeric('merchant_net_amount', { precision: 10, scale: 2 }).notNull().default('0.00'),
-    driverEarning: numeric('driver_earning', { precision: 10, scale: 2 }).notNull().default('0.00'),
+    currencyCode: text('currency_code').notNull().default('YER'),
+    subtotal: numeric('subtotal', { precision: 12, scale: 2 }).notNull(),
+    deliveryFee: numeric('delivery_fee', { precision: 12, scale: 2 }).notNull(),
+    discountAmount: numeric('discount_amount', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    totalAmount: numeric('total_amount', { precision: 12, scale: 2 }).notNull(),
+    commissionAmount: numeric('commission_amount', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    merchantNetAmount: numeric('merchant_net_amount', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    driverEarning: numeric('driver_earning', { precision: 12, scale: 2 }).notNull().default('0.00'),
     couponCode: text('coupon_code').default(''),
     notes: text('notes').default(''),
     deliveryAddressText: text('delivery_address_text').notNull().default(''),
     deliveryLat: doublePrecision('delivery_lat').notNull(),
     deliveryLng: doublePrecision('delivery_lng').notNull(),
+    deliveryOtpCode: text('delivery_otp_code').default(''),
+    deliveryOtpVerified: boolean('delivery_otp_verified').notNull().default(false),
+    proofOfDeliveryUrl: text('proof_of_delivery_url').default(''),
+    proofNote: text('proof_note').default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -450,6 +481,7 @@ export const orders = pgTable(
     index('orders_store_idx').on(table.storeId),
     index('orders_driver_idx').on(table.driverId),
     index('orders_status_idx').on(table.status),
+    index('orders_idempotency_idx').on(table.customerId, table.idempotencyKey),
   ],
 );
 
@@ -564,8 +596,8 @@ export const payments = pgTable(
       .notNull()
       .references(() => orders.id, { onDelete: 'cascade' }),
     method: text('method').notNull(),
-    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
-    currency: text('currency').notNull().default('SAR'),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    currency: text('currency').notNull().default('YER'),
     status: text('status').notNull().default('PENDING'),
     gatewayRef: text('gateway_ref').default(''),
     verifiedAt: timestamp('verified_at'),
@@ -718,8 +750,12 @@ export const supportTickets = pgTable('support_tickets', {
   contactName: text('contact_name').notNull().default(''),
   contactEmail: text('contact_email').notNull().default(''),
   orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  category: text('category').notNull().default('GENERAL'),
   subject: text('subject').notNull(),
   message: text('message').notNull(),
+  adminReply: text('admin_reply').default(''),
+  repliedAt: timestamp('replied_at'),
+  repliedByUserId: integer('replied_by_user_id').references(() => users.id),
   priority: text('priority').notNull().default('NORMAL'),
   status: text('status').notNull().default('OPEN'),
   assignedTo: integer('assigned_to').references(() => profiles.id),
@@ -748,6 +784,194 @@ export const platformSettings = pgTable('platform_settings', {
   updatedBy: integer('updated_by').references(() => profiles.id),
   updatedByUserId: integer('updated_by_user_id').references(() => users.id),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+// 10. Enterprise Security, Sessions, OTP, Reset Tokens, Wallets, Chat, Uploads & System Admin
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenJti: text('token_jti').notNull().unique(),
+    portal: text('portal').notNull().default('WEB'),
+    ipAddress: text('ip_address').default(''),
+    userAgent: text('user_agent').default(''),
+    expiresAt: timestamp('expires_at').notNull(),
+    revokedAt: timestamp('revoked_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('sessions_user_idx').on(table.userId)],
+);
+
+export const loginAttempts = pgTable(
+  'login_attempts',
+  {
+    id: serial('id').primaryKey(),
+    email: text('email').notNull(),
+    ipAddress: text('ip_address').default(''),
+    success: boolean('success').notNull().default(false),
+    reason: text('reason').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('login_attempts_email_idx').on(table.email, table.createdAt)],
+);
+
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('pwd_reset_user_idx').on(table.userId)],
+);
+
+export const otpVerifications = pgTable(
+  'otp_verifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    phone: text('phone').notNull(),
+    purpose: text('purpose').notNull().default('PHONE_VERIFY'),
+    codeHash: text('code_hash').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    verifiedAt: timestamp('verified_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('otp_phone_idx').on(table.phone, table.createdAt)],
+);
+
+export const wallets = pgTable('wallets', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  currencyCode: text('currency_code').notNull().default('YER'),
+  balance: numeric('balance', { precision: 14, scale: 2 }).notNull().default('0.00'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const walletTransactions = pgTable(
+  'wallet_transactions',
+  {
+    id: serial('id').primaryKey(),
+    walletId: integer('wallet_id')
+      .notNull()
+      .references(() => wallets.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(), // CREDIT | DEBIT | REFUND | EARNING | SETTLEMENT | CASH_COLLECTED
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    referenceType: text('reference_type').default('ORDER'),
+    referenceId: text('reference_id').default(''),
+    note: text('note').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('wallet_tx_wallet_idx').on(table.walletId, table.createdAt)],
+);
+
+export const orderMessages = pgTable(
+  'order_messages',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    senderUserId: integer('sender_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    senderName: text('sender_name').notNull(),
+    senderRole: text('sender_role').notNull(),
+    message: text('message').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('order_messages_order_idx').on(table.orderId, table.createdAt)],
+);
+
+export const staffActivityLogs = pgTable(
+  'staff_activity_logs',
+  {
+    id: serial('id').primaryKey(),
+    storeId: integer('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    action: text('action').notNull(),
+    detailsJson: jsonb('details_json').$type<Record<string, unknown>>().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('staff_activity_store_idx').on(table.storeId, table.createdAt)],
+);
+
+export const pushTokens = pgTable(
+  'push_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    appId: text('app_id').notNull(),
+    token: text('token').notNull(),
+    platform: text('platform').notNull().default('android'),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('push_tokens_user_app_idx').on(table.userId, table.appId)],
+);
+
+export const uploads = pgTable(
+  'uploads',
+  {
+    id: serial('id').primaryKey(),
+    ownerUserId: integer('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    filename: text('filename').notNull().unique(),
+    originalName: text('original_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    entityType: text('entity_type').default('GENERAL'),
+    entityId: integer('entity_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('uploads_owner_idx').on(table.ownerUserId)],
+);
+
+export const systemErrors = pgTable(
+  'system_errors',
+  {
+    id: serial('id').primaryKey(),
+    route: text('route').notNull(),
+    method: text('method').notNull(),
+    statusCode: integer('status_code').notNull().default(500),
+    message: text('message').notNull(),
+    userId: integer('user_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('system_errors_created_idx').on(table.createdAt)],
+);
+
+export const systemBackups = pgTable('system_backups', {
+  id: serial('id').primaryKey(),
+  createdByUserId: integer('created_by_user_id').references(() => users.id),
+  summaryJson: jsonb('summary_json').$type<Record<string, unknown>>().notNull(),
+  checksum: text('checksum').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const scheduledJobs = pgTable('scheduled_jobs', {
+  id: serial('id').primaryKey(),
+  jobName: text('job_name').notNull().unique(),
+  lastRunAt: timestamp('last_run_at'),
+  status: text('status').notNull().default('IDLE'),
+  detailsJson: jsonb('details_json').$type<Record<string, unknown>>().default({}),
 });
 
 export const usersRelations = relations(users, ({ one }) => ({

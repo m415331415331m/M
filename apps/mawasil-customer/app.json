@@ -31,10 +31,17 @@
         {
           "locationWhenInUsePermission": "يستخدم تطبيق مواصل للعميل موقعك لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة."
         }
+      ],
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "يستخدم التطبيق مكتبة الصور لرفع مرفقات الدعم عند الحاجة."
+        }
       ]
     ],
     "extra": {
-      "apiBaseUrl": "https://your-mawasil-api.example.com"
+      "apiBaseUrl": "https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app"
     }
   }
 }

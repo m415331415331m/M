@@ -25,11 +25,15 @@ export async function expireStaleOffersForOrder(orderId?: number): Promise<void>
     .returning();
 
   for (const offer of expired) {
-    wsHub.broadcast('driver:offer_expired', {
-      assignmentId: offer.id,
-      orderId: offer.orderId,
-      driverId: offer.driverId,
-    });
+    wsHub.broadcast(
+      'driver:offer_expired',
+      {
+        assignmentId: offer.id,
+        orderId: offer.orderId,
+        driverId: offer.driverId,
+      },
+      { driverId: offer.driverId },
+    );
   }
 }
 
@@ -173,12 +177,16 @@ async function notifyDriverOffer(
     });
   }
 
-  wsHub.broadcast('driver:offer_created', {
-    assignmentId,
-    orderId,
-    orderNumber,
-    driverId,
-  });
+  wsHub.broadcast(
+    'driver:offer_created',
+    {
+      assignmentId,
+      orderId,
+      orderNumber,
+      driverId,
+    },
+    { driverId, userIds: [driverUserId] },
+  );
 }
 
 export async function getDriverLatestOffers(driverId: number) {

@@ -1,20 +1,23 @@
 appId: com.mawasil.desktop
-productName: MAWASIL DESKTOP
+productName: MAWASIL GOLD
 directories:
   output: release
 files:
   - dist-electron/**/*
   - dist-renderer/**/*
+  - assets/**/*
   - package.json
 win:
   target:
     - target: nsis
       arch:
         - x64
-  icon: assets/icon.png
+  icon: assets/icon.ico
+  artifactName: MAWASIL-Desktop-Setup.exe
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  shortcutName: MAWASIL GOLD Desktop

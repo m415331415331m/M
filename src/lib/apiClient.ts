@@ -4,6 +4,10 @@ export function setInMemoryToken(token: string | null): void {
   inMemoryBearerToken = token;
 }
 
+export function getInMemoryToken(): string | null {
+  return inMemoryBearerToken;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -35,9 +39,28 @@ export async function apiRequest<T>(
   return data;
 }
 
+export async function uploadFileToApi(file: File, entityType = 'GENERAL'): Promise<{ fileUrl: string }> {
+  const dataBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected file'));
+    reader.readAsDataURL(file);
+  });
+
+  return apiRequest<{ fileUrl: string }>('/api/uploads', {
+    method: 'POST',
+    body: {
+      filename: file.name,
+      dataBase64,
+      entityType,
+    },
+  });
+}
+
 export function subscribeRealtimeEvents(onEvent: (eventName: string, payload: Record<string, unknown>) => void): () => void {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/ws`;
+  const tokenQuery = inMemoryBearerToken ? `?token=${encodeURIComponent(inMemoryBearerToken)}` : '';
+  const wsUrl = `${protocol}//${window.location.host}/ws${tokenQuery}`;
   let socket: WebSocket | null = null;
   let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -57,7 +80,7 @@ export function subscribeRealtimeEvents(onEvent: (eventName: string, payload: Re
     };
     socket.onclose = () => {
       if (!closed) {
-        retryTimer = setTimeout(connect, 3000);
+        retryTimer = setTimeout(connect, 3500);
       }
     };
   };

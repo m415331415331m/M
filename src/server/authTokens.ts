@@ -30,21 +30,38 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   return crypto.timingSafeEqual(expected, actual);
 }
 
+export function hashOneTimeToken(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
 export interface SessionTokenPayload {
   userId: number;
   email: string;
   roleCode: string;
+  jti: string;
   exp: number;
 }
 
-export function signSessionToken(payload: Omit<SessionTokenPayload, 'exp'>, ttlSeconds = 7 * 86400): string {
+export function signSessionToken(
+  payload: Omit<SessionTokenPayload, 'exp' | 'jti'> & { jti?: string },
+  ttlSeconds = 7 * 86400,
+): { token: string; jti: string; expiresAt: Date } {
+  const jti = payload.jti || crypto.randomUUID();
+  const expSec = Math.floor(Date.now() / 1000) + ttlSeconds;
   const fullPayload: SessionTokenPayload = {
-    ...payload,
-    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+    userId: payload.userId,
+    email: payload.email,
+    roleCode: payload.roleCode,
+    jti,
+    exp: expSec,
   };
   const body = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSigningSecret()).update(body).digest('base64url');
-  return `${body}.${sig}`;
+  return {
+    token: `${body}.${sig}`,
+    jti,
+    expiresAt: new Date(expSec * 1000),
+  };
 }
 
 export function verifySessionToken(token: string): SessionTokenPayload | null {
@@ -77,10 +94,9 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
 
 export const SESSION_COOKIE_NAME = 'mawasil_session';
 
-export function extractCookieToken(req: Request): string | null {
-  const raw = req.headers.cookie;
-  if (!raw) return null;
-  const pairs = raw.split(';');
+export function extractCookieFromHeader(rawCookie: string | undefined): string | null {
+  if (!rawCookie) return null;
+  const pairs = rawCookie.split(';');
   for (const pair of pairs) {
     const idx = pair.indexOf('=');
     if (idx <= 0) continue;
@@ -90,6 +106,10 @@ export function extractCookieToken(req: Request): string | null {
     }
   }
   return null;
+}
+
+export function extractCookieToken(req: Request): string | null {
+  return extractCookieFromHeader(req.headers.cookie);
 }
 
 export function setSessionCookie(res: Response, token: string): void {

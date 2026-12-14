@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
@@ -13,6 +14,7 @@ import {
   driverLocations,
   drivers,
   favorites,
+  loginAttempts,
   merchants,
   notifications,
   orderItems,
@@ -24,12 +26,17 @@ import {
   refunds,
   reviews,
   roles,
+  sessions,
   settlements,
+  staffActivityLogs,
   statusHistory,
   stores,
   storeStaff,
   supportTickets,
+  systemErrors,
   users,
+  wallets,
+  walletTransactions,
 } from '../db/schema.ts';
 import {
   optionalAuth,
@@ -51,7 +58,6 @@ import { wsHub } from './wsHub.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
 import {
-  calculateDeliveryFee,
   calculateOrderPricing,
   validateRefundAmount,
 } from '../core/pricingEngine.ts';
@@ -59,6 +65,9 @@ import {
   dispatchOrderToNextDriver,
   getDriverLatestOffers,
 } from './dispatchService.ts';
+import { registerSysAdminRoutes } from './routesSysAdmin.ts';
+import { registerUploadsAndExtraAuthRoutes } from './routesUploadsAndAuthExtra.ts';
+import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
 
 function parsePositiveId(raw: string | undefined): number | null {
   const num = Number(raw);
@@ -151,6 +160,45 @@ async function resolveMerchantScope(user: AuthenticatedUser, requestedStoreId?: 
   };
 }
 
+async function getPlatformDeliveryDefaults() {
+  const [row] = await db
+    .select()
+    .from(platformSettings)
+    .where(eq(platformSettings.key, 'delivery_defaults'))
+    .limit(1);
+  const v = (row?.valueJson ?? {}) as Record<string, unknown>;
+  return {
+    countryNameAr: String(v.countryNameAr || 'اليمن'),
+    defaultCity: String(v.defaultCity || 'صنعاء'),
+    defaultLat: Number(v.defaultLat ?? 15.3694),
+    defaultLng: Number(v.defaultLng ?? 44.191),
+    currencyCode: String(v.currencyCode || 'YER').toUpperCase(),
+    currencySymbolAr: String(v.currencySymbolAr || 'ر.ي'),
+    baseDeliveryFee: Number(v.baseDeliveryFee ?? 1000),
+    extraPerKmFee: Number(v.extraPerKmFee ?? 300),
+    minDriverEarning: Number(v.minDriverEarning ?? 500),
+    defaultCommissionBps: Number(v.defaultCommissionBps ?? 1500),
+    deliveryOtpRequired: Boolean(v.deliveryOtpRequired),
+  };
+}
+
+async function persistSessionRecord(
+  userId: number,
+  jti: string,
+  expiresAt: Date,
+  portal: string,
+  req: express.Request,
+) {
+  await db.insert(sessions).values({
+    userId,
+    tokenJti: jti,
+    portal: portal || 'WEB',
+    ipAddress: req.ip ?? '',
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 220),
+    expiresAt,
+  });
+}
+
 async function logAudit(
   actorUserId: number | null,
   action: string,
@@ -179,6 +227,25 @@ export function createApiRouter() {
     } catch (err) {
       next(err);
     }
+  });
+
+  // Maintenance mode guard on customer checkout when enabled by System Admin
+  router.use('/customer/orders', async (req, res, next) => {
+    if (req.method === 'GET') {
+      next();
+      return;
+    }
+    const [row] = await db.select().from(platformSettings).where(eq(platformSettings.key, 'maintenance_mode')).limit(1);
+    const val = (row?.valueJson ?? {}) as { enabled?: boolean; messageAr?: string; messageEn?: string };
+    if (val.enabled) {
+      res.status(503).json({
+        maintenance: true,
+        error: val.messageEn || 'Platform is currently under maintenance',
+        errorAr: val.messageAr || 'المنصة في وضع الصيانة حالياً',
+      });
+      return;
+    }
+    next();
   });
 
   // ---------------------------------------------------------------------------
@@ -279,16 +346,17 @@ export function createApiRouter() {
             .returning()
         )[0];
 
-    const token = signSessionToken({
+    const signed = signSessionToken({
       userId: claimedUser.id,
       email: claimedUser.email,
       roleCode: 'SUPER_ADMIN',
     });
-    setSessionCookie(res, token);
+    await persistSessionRecord(claimedUser.id, signed.jti, signed.expiresAt, 'ADMIN', req);
+    setSessionCookie(res, signed.token);
     await logAudit(claimedUser.id, 'ADMIN_BOOTSTRAP_CLAIMED', 'USER', claimedUser.id, { email }, req.ip ?? '');
 
     res.status(201).json({
-      token,
+      token: signed.token,
       user: {
         id: claimedUser.id,
         email: claimedUser.email,
@@ -363,6 +431,7 @@ export function createApiRouter() {
     }
 
     const pwHash = await hashPassword(password);
+    const defaults = await getPlatformDeliveryDefaults();
 
     const createdResult = await db.transaction(async (tx) => {
       const [newUser] = await tx
@@ -384,6 +453,7 @@ export function createApiRouter() {
 
       if (requestedRole === 'CUSTOMER') {
         await tx.insert(customers).values({ userId: newUser.id, loyaltyPoints: 0 });
+        await tx.insert(wallets).values({ userId: newUser.id, currencyCode: defaults.currencyCode, balance: '0.00' });
       } else if (requestedRole === 'MERCHANT') {
         const sNameAr = String(body.storeNameAr || fullName).trim();
         const sNameEn = String(body.storeNameEn || sNameAr).trim();
@@ -405,7 +475,7 @@ export function createApiRouter() {
             slug,
             type: sType,
             verificationStatus: 'PENDING',
-            commissionRateBps: 1500,
+            commissionRateBps: defaults.defaultCommissionBps,
             isOpen: true,
           })
           .returning();
@@ -419,12 +489,15 @@ export function createApiRouter() {
             nameEn: sNameEn,
             slug,
             type: sType,
-            addressText: String(body.addressText || 'الرياض').trim(),
-            city: String(body.city || 'الرياض').trim(),
-            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : 24.7136,
-            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : 46.6753,
+            addressText: String(body.addressText || defaults.defaultCity).trim(),
+            country: defaults.countryNameAr,
+            city: String(body.city || defaults.defaultCity).trim(),
+            currencyCode: defaults.currencyCode,
+            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : defaults.defaultLat,
+            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : defaults.defaultLng,
             deliveryRadiusKm: 18,
-            deliveryFee: '9.00',
+            deliveryFee: defaults.baseDeliveryFee.toFixed(2),
+            minOrderAmount: (defaults.currencyCode === 'YER' ? 1500 : 15).toFixed(2),
             prepTimeMins: 20,
             isOpen: true,
           })
@@ -443,17 +516,19 @@ export function createApiRouter() {
             isOnline: false,
           })
           .returning();
+        await tx.insert(wallets).values({ userId: newUser.id, currencyCode: defaults.currencyCode, balance: '0.00' });
       }
 
       return { newUser, merchant, store, driver };
     });
 
-    const token = signSessionToken({
+    const signed = signSessionToken({
       userId: createdResult.newUser.id,
       email: createdResult.newUser.email,
       roleCode: requestedRole,
     });
-    setSessionCookie(res, token);
+    await persistSessionRecord(createdResult.newUser.id, signed.jti, signed.expiresAt, requestedRole, req);
+    setSessionCookie(res, signed.token);
 
     await logAudit(
       createdResult.newUser.id,
@@ -465,7 +540,7 @@ export function createApiRouter() {
     );
 
     res.status(201).json({
-      token,
+      token: signed.token,
       user: {
         id: createdResult.newUser.id,
         email: createdResult.newUser.email,
@@ -493,6 +568,25 @@ export function createApiRouter() {
       return;
     }
 
+    // Brute-force lock check: max 12 failed attempts in last 15 mins
+    const recentFailures = await db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(loginAttempts)
+      .where(
+        and(
+          eq(loginAttempts.email, email),
+          eq(loginAttempts.success, false),
+          sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+        ),
+      );
+    if ((recentFailures[0]?.cnt ?? 0) >= 12) {
+      res.status(429).json({
+        error: 'Too many failed login attempts. Try again in 15 minutes.',
+        errorAr: 'محاولات دخول فاشلة متكررة. يرجى الانتظار 15 دقيقة',
+      });
+      return;
+    }
+
     const rows = await db
       .select({
         user: users,
@@ -505,6 +599,7 @@ export function createApiRouter() {
 
     const record = rows[0];
     if (!record || !record.user.isActive) {
+      await db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' });
       res.status(401).json({
         error: 'Invalid email or password',
         errorAr: 'البريد الإلكتروني أو كلمة المرور غير صحيحة',
@@ -524,6 +619,7 @@ export function createApiRouter() {
     }
 
     if (!passwordValid) {
+      await db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: false, reason: 'INVALID_PASSWORD' });
       res.status(401).json({
         error: 'Invalid email or password',
         errorAr: 'البريد الإلكتروني أو كلمة المرور غير صحيحة',
@@ -553,15 +649,19 @@ export function createApiRouter() {
       return;
     }
 
-    const token = signSessionToken({
+    const signed = signSessionToken({
       userId: record.user.id,
       email: record.user.email,
       roleCode,
     });
-    setSessionCookie(res, token);
+    await Promise.all([
+      persistSessionRecord(record.user.id, signed.jti, signed.expiresAt, body.expectedPortal || roleCode, req),
+      db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: true, reason: 'OK' }),
+    ]);
+    setSessionCookie(res, signed.token);
 
     res.json({
-      token,
+      token: signed.token,
       user: {
         id: record.user.id,
         email: record.user.email,
@@ -631,15 +731,16 @@ export function createApiRouter() {
         await db.update(users).set({ uid: decoded.uid }).where(eq(users.id, userRecord.id));
       }
 
-      const token = signSessionToken({
+      const signed = signSessionToken({
         userId: userRecord.id,
         email: userRecord.email,
         roleCode: roleCode || 'CUSTOMER',
       });
-      setSessionCookie(res, token);
+      await persistSessionRecord(userRecord.id, signed.jti, signed.expiresAt, 'FIREBASE', req);
+      setSessionCookie(res, signed.token);
 
       res.json({
-        token,
+        token: signed.token,
         user: {
           id: userRecord.id,
           email: userRecord.email,
@@ -655,7 +756,10 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/auth/logout', (_req, res) => {
+  router.post('/auth/logout', optionalAuth, async (req: AuthRequest, res) => {
+    if (req.authJti) {
+      await db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenJti, req.authJti));
+    }
     clearSessionCookie(res);
     res.json({ ok: true });
   });
@@ -915,16 +1019,22 @@ export function createApiRouter() {
       }
     }
 
+    const defaults = await getPlatformDeliveryDefaults();
+    const currencyCode = store.currencyCode || defaults.currencyCode;
     const pricing = calculateOrderPricing({
+      currencyCode,
       items: pricedItems,
       baseDeliveryFee: Number(store.deliveryFee),
       distanceKm,
-      commissionRateBps: merchant?.commissionRateBps ?? 1500,
+      extraPerKmFee: defaults.extraPerKmFee,
+      minDriverEarning: defaults.minDriverEarning,
+      commissionRateBps: merchant?.commissionRateBps ?? defaults.defaultCommissionBps,
       coupon: couponRule,
     });
 
     res.json({
       distanceKm,
+      currencyCode,
       pricing,
     });
   });
@@ -971,12 +1081,13 @@ export function createApiRouter() {
       await db.update(addresses).set({ isDefault: false }).where(eq(addresses.customerId, customer.id));
     }
 
+    const defaults = await getPlatformDeliveryDefaults();
     const [created] = await db
       .insert(addresses)
       .values({
         customerId: customer.id,
         label: body.label.trim(),
-        city: (body.city || 'الرياض').trim(),
+        city: (body.city || defaults.defaultCity).trim(),
         district: body.district.trim(),
         street: body.street.trim(),
         building: (body.building || '').trim(),
@@ -1182,8 +1293,22 @@ export function createApiRouter() {
       paymentMethod?: string;
       couponCode?: string;
       notes?: string;
+      idempotencyKey?: string;
       items?: Array<{ productId: number; quantity: number; selectedOptionIds?: string[] }>;
     };
+
+    const idempotencyKey = String(body.idempotencyKey || req.headers['idempotency-key'] || '').trim().slice(0, 120);
+    if (idempotencyKey) {
+      const [existingOrder] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.customerId, customer.id), eq(orders.idempotencyKey, idempotencyKey)))
+        .limit(1);
+      if (existingOrder) {
+        res.status(200).json({ order: existingOrder, deduplicated: true });
+        return;
+      }
+    }
 
     if (!body.storeId || !Array.isArray(body.items) || body.items.length === 0) {
       res.status(400).json({ error: 'Store and at least one item are required', errorAr: 'يجب اختيار المتجر ومنتج واحد على الأقل' });
@@ -1196,7 +1321,7 @@ export function createApiRouter() {
       return;
     }
     const [merchant] = await db.select().from(merchants).where(eq(merchants.id, store.merchantId)).limit(1);
-    if (!merchant || merchant.verificationStatus !== 'APPROVED' || !store.isOpen || !merchant.isOpen) {
+    if (!merchant || merchant.verificationStatus !== 'APPROVED' || !store.isOpen || !merchant.isOpen || store.isTemporarilyClosed) {
       res.status(400).json({ error: 'Store is currently closed or unavailable', errorAr: 'المتجر مغلق حالياً أو غير متاح' });
       return;
     }
@@ -1281,10 +1406,14 @@ export function createApiRouter() {
       });
     }
 
+    const defaults = await getPlatformDeliveryDefaults();
+    const currencyCode = store.currencyCode || defaults.currencyCode;
+    const symAr = currencyCode === 'YER' ? 'ر.ي' : currencyCode;
+
     if (subtotal < Number(store.minOrderAmount)) {
       res.status(400).json({
-        error: `Minimum order is ${store.minOrderAmount} SAR`,
-        errorAr: `الحد الأدنى للطلب من هذا المتجر هو ${store.minOrderAmount} ر.س`,
+        error: `Minimum order is ${store.minOrderAmount} ${currencyCode}`,
+        errorAr: `الحد الأدنى للطلب من هذا المتجر هو ${store.minOrderAmount} ${symAr}`,
       });
       return;
     }
@@ -1316,28 +1445,67 @@ export function createApiRouter() {
     }
 
     const pricing = calculateOrderPricing({
+      currencyCode,
       items: pricedItems,
       baseDeliveryFee: Number(store.deliveryFee),
       distanceKm,
+      extraPerKmFee: defaults.extraPerKmFee,
+      minDriverEarning: defaults.minDriverEarning,
       commissionRateBps: merchant.commissionRateBps,
       coupon: couponRule,
     });
 
-    const paymentMethod = body.paymentMethod === 'CARD' ? 'CARD' : 'COD';
+    const requestedMethod = String(body.paymentMethod || 'COD').toUpperCase();
+    const paymentMethod = ['COD', 'WALLET', 'CARD'].includes(requestedMethod) ? requestedMethod : 'COD';
     const orderNumber = `MW-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+    const deliveryOtpCode = defaults.deliveryOtpRequired ? String(crypto.randomInt(1000, 9999)) : '';
+
+    if (paymentMethod === 'WALLET') {
+      const custWallet = await ensureWalletForUser(authUser.id, currencyCode);
+      if (Number(custWallet.balance) < pricing.totalAmount) {
+        res.status(400).json({
+          error: 'Insufficient wallet balance',
+          errorAr: 'رصيد المحفظة غير كافٍ لإتمام هذا الطلب',
+        });
+        return;
+      }
+    }
 
     const createdOrder = await db.transaction(async (tx) => {
+      if (paymentMethod === 'WALLET') {
+        const [wRow] = await tx.select().from(wallets).where(eq(wallets.userId, authUser.id)).limit(1);
+        const currentBal = Number(wRow?.balance ?? 0);
+        if (!wRow || currentBal < pricing.totalAmount) {
+          throw new Error('INSUFFICIENT_WALLET');
+        }
+        await tx
+          .update(wallets)
+          .set({ balance: (currentBal - pricing.totalAmount).toFixed(2), updatedAt: new Date() })
+          .where(eq(wallets.id, wRow.id));
+
+        await tx.insert(walletTransactions).values({
+          walletId: wRow.id,
+          type: 'DEBIT',
+          amount: pricing.totalAmount.toFixed(2),
+          referenceType: 'ORDER',
+          referenceId: orderNumber,
+          note: `دفع طلب رقم ${orderNumber}`,
+        });
+      }
+
       const [insertedOrder] = await tx
         .insert(orders)
         .values({
           orderNumber,
+          idempotencyKey,
           customerId: customer.id,
           merchantId: merchant.id,
           storeId: store.id,
           addressId: resolvedAddressId,
           status: 'PENDING',
           paymentMethod,
-          paymentStatus: 'UNPAID',
+          paymentStatus: paymentMethod === 'WALLET' ? 'PAID' : 'UNPAID',
+          currencyCode,
           subtotal: pricing.subtotal.toFixed(2),
           deliveryFee: pricing.deliveryFee.toFixed(2),
           discountAmount: pricing.discountAmount.toFixed(2),
@@ -1350,6 +1518,7 @@ export function createApiRouter() {
           deliveryAddressText,
           deliveryLat,
           deliveryLng,
+          deliveryOtpCode,
         })
         .returning();
 
@@ -1387,8 +1556,9 @@ export function createApiRouter() {
         orderId: insertedOrder.id,
         method: paymentMethod,
         amount: pricing.totalAmount.toFixed(2),
-        currency: 'SAR',
-        status: 'PENDING',
+        currency: currencyCode,
+        status: paymentMethod === 'WALLET' ? 'CAPTURED' : 'PENDING',
+        verifiedAt: paymentMethod === 'WALLET' ? new Date() : null,
       });
 
       await tx.insert(commissions).values({
@@ -1405,8 +1575,8 @@ export function createApiRouter() {
           userId: merchant.ownerUserId,
           titleAr: `طلب جديد ${orderNumber}`,
           titleEn: `New Order ${orderNumber}`,
-          bodyAr: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(2)} ر.س بانتظار المراجعة.`,
-          bodyEn: `New order worth ${pricing.totalAmount.toFixed(2)} SAR awaiting acceptance.`,
+          bodyAr: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(0)} ${symAr} بانتظار المراجعة.`,
+          bodyEn: `New order worth ${pricing.totalAmount.toFixed(0)} ${currencyCode} awaiting acceptance.`,
           type: 'ORDER',
         });
       }
@@ -1414,14 +1584,18 @@ export function createApiRouter() {
       return insertedOrder;
     });
 
-    wsHub.broadcast('order:created', {
-      orderId: createdOrder.id,
-      orderNumber: createdOrder.orderNumber,
-      storeId: store.id,
-      merchantId: merchant.id,
-      status: createdOrder.status,
-      totalAmount: createdOrder.totalAmount,
-    });
+    wsHub.broadcast(
+      'order:created',
+      {
+        orderId: createdOrder.id,
+        orderNumber: createdOrder.orderNumber,
+        storeId: store.id,
+        merchantId: merchant.id,
+        status: createdOrder.status,
+        totalAmount: createdOrder.totalAmount,
+      },
+      { storeId: store.id, userIds: [authUser.id] },
+    );
 
     res.status(201).json({ order: createdOrder, pricing });
   });
@@ -1510,11 +1684,16 @@ export function createApiRouter() {
       return resOrder;
     });
 
-    wsHub.broadcast('order:status_changed', {
-      orderId: order.id,
-      orderNumber: order.orderNumber,
-      status: 'CANCELLED',
-    });
+    wsHub.broadcast(
+      'order:status_changed',
+      {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        storeId: order.storeId,
+        status: 'CANCELLED',
+      },
+      { storeId: order.storeId, userIds: [authUser.id] },
+    );
 
     res.json({ order: updated });
   });
@@ -1747,6 +1926,7 @@ export function createApiRouter() {
         : 'restaurant';
       const slug = slugify(sNameEn);
       const [defaultZone] = await db.select().from(deliveryZones).limit(1);
+      const defaults = await getPlatformDeliveryDefaults();
 
       const result = await db.transaction(async (tx) => {
         let merchant = existingMerchant;
@@ -1763,9 +1943,9 @@ export function createApiRouter() {
               type: sType,
               descriptionAr: String(body.descriptionAr || '').trim(),
               descriptionEn: String(body.descriptionEn || '').trim(),
-              imageUrl: String(body.imageUrl || '/src/assets/images/store_riyadh_grill_1797203239927.jpg'),
+              imageUrl: String(body.imageUrl || ''),
               verificationStatus: 'PENDING',
-              commissionRateBps: 1500,
+              commissionRateBps: defaults.defaultCommissionBps,
               isOpen: true,
             })
             .returning();
@@ -1782,15 +1962,17 @@ export function createApiRouter() {
             type: sType,
             descriptionAr: String(body.descriptionAr || '').trim(),
             descriptionEn: String(body.descriptionEn || '').trim(),
-            imageUrl: String(body.imageUrl || '/src/assets/images/store_riyadh_grill_1797203239927.jpg'),
+            imageUrl: String(body.imageUrl || ''),
             addressText: body.addressText!.trim(),
-            city: String(body.city || 'الرياض').trim(),
-            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : 24.7136,
-            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : 46.6753,
+            country: defaults.countryNameAr,
+            city: String(body.city || defaults.defaultCity).trim(),
+            currencyCode: defaults.currencyCode,
+            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : defaults.defaultLat,
+            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : defaults.defaultLng,
             workingHours: String(body.workingHours || '08:00 - 23:59').trim(),
             deliveryRadiusKm: Number(body.deliveryRadiusKm) || 18,
-            deliveryFee: (Number(body.deliveryFee) || 9).toFixed(2),
-            minOrderAmount: (Number(body.minOrderAmount) || 15).toFixed(2),
+            deliveryFee: (Number(body.deliveryFee) || defaults.baseDeliveryFee).toFixed(2),
+            minOrderAmount: (Number(body.minOrderAmount) || (defaults.currencyCode === 'YER' ? 1500 : 15)).toFixed(2),
             prepTimeMins: Number(body.prepTimeMins) || 20,
             isOpen: true,
           })
@@ -1799,7 +1981,7 @@ export function createApiRouter() {
         return { merchant, store: createdStore };
       });
 
-      wsHub.broadcast('catalog:updated', { storeId: result.store.id });
+      wsHub.broadcast('catalog:updated', { storeId: result.store.id }, { publicEvent: true });
       res.status(201).json(result);
     },
   );
@@ -1816,7 +1998,17 @@ export function createApiRouter() {
         descriptionAr?: string;
         descriptionEn?: string;
         addressText?: string;
+        city?: string;
+        district?: string;
+        lat?: number;
+        lng?: number;
         workingHours?: string;
+        holidayDatesJson?: string[];
+        isTemporarilyClosed?: boolean;
+        closureReason?: string;
+        acceptedPaymentMethodsJson?: string[];
+        imageUrl?: string;
+        logoUrl?: string;
         deliveryRadiusKm?: number;
         deliveryFee?: number;
         minOrderAmount?: number;
@@ -1841,7 +2033,17 @@ export function createApiRouter() {
       if (typeof body.descriptionAr === 'string') updates.descriptionAr = body.descriptionAr.trim();
       if (typeof body.descriptionEn === 'string') updates.descriptionEn = body.descriptionEn.trim();
       if (body.addressText?.trim()) updates.addressText = body.addressText.trim();
+      if (body.city?.trim()) updates.city = body.city.trim();
+      if (typeof body.district === 'string') updates.district = body.district.trim();
+      if (Number.isFinite(Number(body.lat))) updates.lat = Number(body.lat);
+      if (Number.isFinite(Number(body.lng))) updates.lng = Number(body.lng);
       if (body.workingHours?.trim()) updates.workingHours = body.workingHours.trim();
+      if (Array.isArray(body.holidayDatesJson)) updates.holidayDatesJson = body.holidayDatesJson.map(String);
+      if (typeof body.isTemporarilyClosed === 'boolean') updates.isTemporarilyClosed = body.isTemporarilyClosed;
+      if (typeof body.closureReason === 'string') updates.closureReason = body.closureReason.trim();
+      if (Array.isArray(body.acceptedPaymentMethodsJson)) updates.acceptedPaymentMethodsJson = body.acceptedPaymentMethodsJson.map(String);
+      if (typeof body.imageUrl === 'string') updates.imageUrl = body.imageUrl.trim();
+      if (typeof body.logoUrl === 'string') updates.logoUrl = body.logoUrl.trim();
       if (Number.isFinite(Number(body.deliveryRadiusKm))) updates.deliveryRadiusKm = Number(body.deliveryRadiusKm);
       if (Number.isFinite(Number(body.deliveryFee))) updates.deliveryFee = Number(body.deliveryFee).toFixed(2);
       if (Number.isFinite(Number(body.minOrderAmount))) updates.minOrderAmount = Number(body.minOrderAmount).toFixed(2);
@@ -1855,7 +2057,14 @@ export function createApiRouter() {
         .where(eq(stores.id, scope.store.id))
         .returning();
 
-      wsHub.broadcast('catalog:updated', { storeId: updated.id });
+      await db.insert(staffActivityLogs).values({
+        storeId: scope.store.id,
+        userId: req.authUser!.id,
+        action: 'STORE_SETTINGS_UPDATED',
+        detailsJson: updates as Record<string, unknown>,
+      });
+
+      wsHub.broadcast('catalog:updated', { storeId: updated.id }, { publicEvent: true });
       res.json({ store: updated });
     },
   );
@@ -1902,7 +2111,15 @@ export function createApiRouter() {
         nameEn?: string;
         descriptionAr?: string;
         descriptionEn?: string;
+        ingredientsAr?: string;
+        ingredientsEn?: string;
+        allergens?: string;
         price?: number;
+        compareAtPrice?: number | null;
+        optionsJson?: Array<{ id: string; nameAr: string; nameEn: string; priceDelta: number; groupAr?: string; groupEn?: string; required?: boolean }>;
+        availableFrom?: string;
+        availableTo?: string;
+        sortOrder?: number;
         stockQty?: number;
         imageUrl?: string;
         isAvailable?: boolean;
@@ -1953,14 +2170,29 @@ export function createApiRouter() {
           nameEn: (body.nameEn || body.nameAr).trim(),
           descriptionAr: String(body.descriptionAr || '').trim(),
           descriptionEn: String(body.descriptionEn || '').trim(),
+          ingredientsAr: String(body.ingredientsAr || '').trim(),
+          ingredientsEn: String(body.ingredientsEn || '').trim(),
+          allergens: String(body.allergens || '').trim(),
           price: Number(body.price).toFixed(2),
+          compareAtPrice: Number(body.compareAtPrice) > 0 ? Number(body.compareAtPrice).toFixed(2) : null,
+          optionsJson: Array.isArray(body.optionsJson) ? body.optionsJson : [],
+          availableFrom: String(body.availableFrom || '').trim(),
+          availableTo: String(body.availableTo || '').trim(),
+          sortOrder: Number(body.sortOrder) || 0,
           stockQty: Math.max(0, Math.round(Number(body.stockQty ?? 50))),
-          imageUrl: String(body.imageUrl || scope.store.imageUrl || '/src/assets/images/product_shawarma_box_1797203242660.jpg'),
+          imageUrl: String(body.imageUrl || scope.store.imageUrl || ''),
           isAvailable: body.isAvailable !== false,
         })
         .returning();
 
-      wsHub.broadcast('catalog:updated', { storeId: scope.store.id, productId: created.id });
+      await db.insert(staffActivityLogs).values({
+        storeId: scope.store.id,
+        userId: req.authUser!.id,
+        action: 'PRODUCT_CREATED',
+        detailsJson: { productId: created.id, nameAr: created.nameAr },
+      });
+
+      wsHub.broadcast('catalog:updated', { storeId: scope.store.id, productId: created.id }, { publicEvent: true });
       res.status(201).json({ product: created });
     },
   );
@@ -1993,7 +2225,14 @@ export function createApiRouter() {
         nameEn?: string;
         descriptionAr?: string;
         descriptionEn?: string;
+        ingredientsAr?: string;
+        ingredientsEn?: string;
+        allergens?: string;
         price?: number;
+        compareAtPrice?: number | null;
+        optionsJson?: Array<{ id: string; nameAr: string; nameEn: string; priceDelta: number; groupAr?: string; groupEn?: string; required?: boolean }>;
+        imageUrl?: string;
+        sortOrder?: number;
         stockQty?: number;
         isAvailable?: boolean;
       };
@@ -2003,12 +2242,21 @@ export function createApiRouter() {
       if (body.nameEn?.trim()) updates.nameEn = body.nameEn.trim();
       if (typeof body.descriptionAr === 'string') updates.descriptionAr = body.descriptionAr.trim();
       if (typeof body.descriptionEn === 'string') updates.descriptionEn = body.descriptionEn.trim();
+      if (typeof body.ingredientsAr === 'string') updates.ingredientsAr = body.ingredientsAr.trim();
+      if (typeof body.ingredientsEn === 'string') updates.ingredientsEn = body.ingredientsEn.trim();
+      if (typeof body.allergens === 'string') updates.allergens = body.allergens.trim();
       if (Number(body.price) > 0) updates.price = Number(body.price).toFixed(2);
+      if (body.compareAtPrice !== undefined) {
+        updates.compareAtPrice = Number(body.compareAtPrice) > 0 ? Number(body.compareAtPrice).toFixed(2) : null;
+      }
+      if (Array.isArray(body.optionsJson)) updates.optionsJson = body.optionsJson;
+      if (typeof body.imageUrl === 'string') updates.imageUrl = body.imageUrl.trim();
+      if (Number.isFinite(Number(body.sortOrder))) updates.sortOrder = Number(body.sortOrder);
       if (Number.isFinite(Number(body.stockQty))) updates.stockQty = Math.max(0, Math.round(Number(body.stockQty)));
       if (typeof body.isAvailable === 'boolean') updates.isAvailable = body.isAvailable;
 
       const [updated] = await db.update(products).set(updates).where(eq(products.id, productId)).returning();
-      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id });
+      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
       res.json({ product: updated });
     },
   );
@@ -2035,7 +2283,7 @@ export function createApiRouter() {
       }
 
       await db.delete(products).where(eq(products.id, productId));
-      wsHub.broadcast('catalog:updated', { storeId: existing.storeId });
+      wsHub.broadcast('catalog:updated', { storeId: existing.storeId }, { publicEvent: true });
       res.json({ ok: true });
     },
   );
@@ -2143,12 +2391,17 @@ export function createApiRouter() {
       dispatchOffer = await dispatchOrderToNextDriver(order.id);
     }
 
-    wsHub.broadcast('order:status_changed', {
-      orderId: updated.id,
-      orderNumber: updated.orderNumber,
-      storeId: updated.storeId,
-      status: updated.status,
-    });
+    const [custUserRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, order.customerId)).limit(1);
+    wsHub.broadcast(
+      'order:status_changed',
+      {
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        storeId: updated.storeId,
+        status: updated.status,
+      },
+      { storeId: updated.storeId, userIds: custUserRow?.userId ? [custUserRow.userId] : [] },
+    );
 
     res.json({ order: updated, dispatchOffer });
   }
@@ -2431,7 +2684,7 @@ export function createApiRouter() {
         speedKmh: Number(body.speedKmh) || 0,
       });
 
-      wsHub.broadcast('driver:location_updated', {
+      await wsHub.broadcastDriverLocation(drv.id, {
         driverId: drv.id,
         orderId: body.orderId ?? null,
         lat,
@@ -2440,6 +2693,62 @@ export function createApiRouter() {
       });
 
       res.json({ driver: updated });
+    },
+  );
+
+  // Batch GPS flush endpoint for Driver offline queue sync
+  router.post(
+    '/driver/location/batch',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const points = (req.body as { points?: Array<{ lat: number; lng: number; heading?: number; speedKmh?: number; orderId?: number; recordedAt?: string }> })?.points;
+      if (!Array.isArray(points) || points.length === 0) {
+        res.status(400).json({ error: 'points array is required' });
+        return;
+      }
+
+      const validPoints = points
+        .filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
+        .slice(-50);
+
+      if (validPoints.length === 0) {
+        res.status(400).json({ error: 'No valid GPS points' });
+        return;
+      }
+
+      await db.insert(driverLocations).values(
+        validPoints.map((p) => ({
+          driverId: drv.id,
+          orderId: p.orderId ? Number(p.orderId) : null,
+          lat: Number(p.lat),
+          lng: Number(p.lng),
+          heading: Number(p.heading) || 0,
+          speedKmh: Number(p.speedKmh) || 0,
+          recordedAt: p.recordedAt ? new Date(p.recordedAt) : new Date(),
+        })),
+      );
+
+      const latest = validPoints[validPoints.length - 1];
+      const now = new Date();
+      const [updated] = await db
+        .update(drivers)
+        .set({ currentLat: Number(latest.lat), currentLng: Number(latest.lng), lastLocationAt: now })
+        .where(eq(drivers.id, drv.id))
+        .returning();
+
+      await wsHub.broadcastDriverLocation(drv.id, {
+        driverId: drv.id,
+        orderId: latest.orderId ?? null,
+        lat: Number(latest.lat),
+        lng: Number(latest.lng),
+        recordedAt: now.toISOString(),
+      });
+
+      res.json({ synced: validPoints.length, driver: updated });
     },
   );
 
@@ -2553,12 +2862,22 @@ export function createApiRouter() {
         return;
       }
 
-      wsHub.broadcast('order:status_changed', {
-        orderId: result.order.id,
-        orderNumber: result.order.orderNumber,
-        status: result.order.status,
-        driverId: drv.id,
-      });
+      const [custRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, result.order.customerId)).limit(1);
+      wsHub.broadcast(
+        'order:status_changed',
+        {
+          orderId: result.order.id,
+          orderNumber: result.order.orderNumber,
+          storeId: result.order.storeId,
+          status: result.order.status,
+          driverId: drv.id,
+        },
+        {
+          storeId: result.order.storeId,
+          driverId: drv.id,
+          userIds: custRow?.userId ? [custRow.userId] : [],
+        },
+      );
 
       res.json({ order: result.order });
     },
@@ -2611,7 +2930,13 @@ export function createApiRouter() {
       const drv = await getOrRequireDriver(req, res);
       if (!drv) return;
 
-      const targetStatus = String((req.body as { status?: string })?.status || '').toUpperCase() as OrderStatus;
+      const body = req.body as {
+        status?: string;
+        deliveryOtp?: string;
+        proofOfDeliveryUrl?: string;
+        proofNote?: string;
+      };
+      const targetStatus = String(body.status || '').toUpperCase() as OrderStatus;
       const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
       if (!order || order.driverId !== drv.id) {
         res.status(403).json({ error: 'Forbidden: Order is not assigned to you' });
@@ -2624,16 +2949,31 @@ export function createApiRouter() {
         return;
       }
 
+      if (targetStatus === 'DELIVERED' && order.deliveryOtpCode) {
+        if (String(body.deliveryOtp || '').trim() !== order.deliveryOtpCode) {
+          res.status(400).json({
+            error: 'Invalid delivery verification OTP',
+            errorAr: 'رمز تأكيد التسليم غير صحيح',
+          });
+          return;
+        }
+      }
+
+      const drvWallet = await ensureWalletForUser(req.authUser!.id, order.currencyCode);
+
       const [updated] = await db.transaction(async (tx) => {
-        const rows = await tx
-          .update(orders)
-          .set({
-            status: targetStatus,
-            paymentStatus: targetStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus,
-            updatedAt: new Date(),
-          })
-          .where(eq(orders.id, order.id))
-          .returning();
+        const patch: Partial<typeof orders.$inferInsert> = {
+          status: targetStatus,
+          paymentStatus: targetStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus,
+          updatedAt: new Date(),
+        };
+        if (targetStatus === 'DELIVERED') {
+          if (order.deliveryOtpCode) patch.deliveryOtpVerified = true;
+          if (body.proofOfDeliveryUrl?.trim()) patch.proofOfDeliveryUrl = body.proofOfDeliveryUrl.trim();
+          if (body.proofNote?.trim()) patch.proofNote = body.proofNote.trim();
+        }
+
+        const rows = await tx.update(orders).set(patch).where(eq(orders.id, order.id)).returning();
 
         if (targetStatus === 'DELIVERED') {
           await tx
@@ -2644,6 +2984,39 @@ export function createApiRouter() {
             .update(drivers)
             .set({ totalDeliveries: sql`${drivers.totalDeliveries} + 1` })
             .where(eq(drivers.id, drv.id));
+
+          // Accrue loyalty points to customer
+          await tx
+            .update(customers)
+            .set({ loyaltyPoints: sql`${customers.loyaltyPoints} + 10` })
+            .where(eq(customers.id, order.customerId));
+
+          // Credit driver wallet earning & record COD cash collected if applicable
+          const earning = Number(order.driverEarning || 0);
+          if (earning > 0) {
+            await tx
+              .update(wallets)
+              .set({ balance: (Number(drvWallet.balance) + earning).toFixed(2), updatedAt: new Date() })
+              .where(eq(wallets.id, drvWallet.id));
+            await tx.insert(walletTransactions).values({
+              walletId: drvWallet.id,
+              type: 'EARNING',
+              amount: earning.toFixed(2),
+              referenceType: 'ORDER',
+              referenceId: order.orderNumber,
+              note: `مستحقات توصيل طلب ${order.orderNumber}`,
+            });
+          }
+          if (order.paymentMethod === 'COD') {
+            await tx.insert(walletTransactions).values({
+              walletId: drvWallet.id,
+              type: 'CASH_COLLECTED',
+              amount: Number(order.totalAmount).toFixed(2),
+              referenceType: 'ORDER',
+              referenceId: order.orderNumber,
+              note: `تحصيل نقدي عند الاستلام للطلب ${order.orderNumber}`,
+            });
+          }
         }
 
         await tx.insert(statusHistory).values({
@@ -2652,7 +3025,7 @@ export function createApiRouter() {
           toStatus: targetStatus,
           changedByUserId: req.authUser!.id,
           changedByRole: 'DRIVER',
-          note: `تم تحديث حالة التوصيل إلى ${targetStatus}`,
+          note: body.proofNote?.trim() || `تم تحديث حالة التوصيل إلى ${targetStatus}`,
         });
 
         const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
@@ -2670,12 +3043,22 @@ export function createApiRouter() {
         return rows;
       });
 
-      wsHub.broadcast('order:status_changed', {
-        orderId: updated.id,
-        orderNumber: updated.orderNumber,
-        status: updated.status,
-        driverId: drv.id,
-      });
+      const [custAfter] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
+      wsHub.broadcast(
+        'order:status_changed',
+        {
+          orderId: updated.id,
+          orderNumber: updated.orderNumber,
+          storeId: updated.storeId,
+          status: updated.status,
+          driverId: drv.id,
+        },
+        {
+          storeId: updated.storeId,
+          driverId: drv.id,
+          userIds: custAfter?.userId ? [custAfter.userId] : [],
+        },
+      );
 
       res.json({ order: updated });
     },
@@ -2813,7 +3196,10 @@ export function createApiRouter() {
     const body = req.body as {
       nameAr?: string;
       nameEn?: string;
+      country?: string;
       city?: string;
+      district?: string;
+      currencyCode?: string;
       centerLat?: number;
       centerLng?: number;
       radiusKm?: number;
@@ -2824,17 +3210,21 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Zone name and coordinates are required' });
       return;
     }
+    const defaults = await getPlatformDeliveryDefaults();
     const [created] = await db
       .insert(deliveryZones)
       .values({
         nameAr: body.nameAr.trim(),
         nameEn: (body.nameEn || body.nameAr).trim(),
-        city: (body.city || 'الرياض').trim(),
+        country: (body.country || defaults.countryNameAr).trim(),
+        city: (body.city || defaults.defaultCity).trim(),
+        district: (body.district || '').trim(),
+        currencyCode: (body.currencyCode || defaults.currencyCode).trim().toUpperCase(),
         centerLat: Number(body.centerLat),
         centerLng: Number(body.centerLng),
         radiusKm: Number(body.radiusKm) || 18,
-        baseFee: (Number(body.baseFee) || 9).toFixed(2),
-        perKmFee: (Number(body.perKmFee) || 1.5).toFixed(2),
+        baseFee: (Number(body.baseFee) || defaults.baseDeliveryFee).toFixed(2),
+        perKmFee: (Number(body.perKmFee) || defaults.extraPerKmFee).toFixed(2),
         isActive: true,
       })
       .returning();
@@ -2923,10 +3313,18 @@ export function createApiRouter() {
   });
 
   router.post('/admin/finance/settlements', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
-    const body = req.body as { merchantId?: number; totalGross?: number; totalCommission?: number };
-    const merchantId = Number(body.merchantId);
-    if (!merchantId) {
-      res.status(400).json({ error: 'merchantId is required' });
+    const body = req.body as {
+      entityType?: string;
+      entityId?: number;
+      merchantId?: number;
+      driverId?: number;
+      totalGross?: number;
+      totalCommission?: number;
+    };
+    const entityType = body.entityType === 'DRIVER' || body.driverId ? 'DRIVER' : 'MERCHANT';
+    const entityId = Number(entityType === 'DRIVER' ? body.driverId || body.entityId : body.merchantId || body.entityId);
+    if (!entityId) {
+      res.status(400).json({ error: 'merchantId or driverId is required' });
       return;
     }
     const gross = Number(body.totalGross || 0);
@@ -2936,9 +3334,9 @@ export function createApiRouter() {
     const [created] = await db
       .insert(settlements)
       .values({
-        merchantId,
-        entityType: 'MERCHANT',
-        entityId: merchantId,
+        merchantId: entityType === 'MERCHANT' ? entityId : null,
+        entityType,
+        entityId,
         periodStart: new Date(Date.now() - 7 * 86400000),
         periodEnd: new Date(),
         totalGross: gross.toFixed(2),
@@ -2949,7 +3347,7 @@ export function createApiRouter() {
       })
       .returning();
 
-    await logAudit(req.authUser!.id, 'SETTLEMENT_PAID', 'SETTLEMENT', created.id, { merchantId, netPayout: created.netPayout }, req.ip ?? '');
+    await logAudit(req.authUser!.id, 'SETTLEMENT_PAID', 'SETTLEMENT', created.id, { entityType, entityId, netPayout: created.netPayout }, req.ip ?? '');
     res.status(201).json({ settlement: created });
   });
 
@@ -3082,6 +3480,28 @@ export function createApiRouter() {
   router.get('/admin/audit-logs', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
     const logs = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100);
     res.json({ logs });
+  });
+
+  // Register modular enterprise routers
+  registerUploadsAndExtraAuthRoutes(router);
+  registerEnterpriseAddonRoutes(router);
+  registerSysAdminRoutes(router);
+
+  // Express error logger into system_errors table
+  router.use(async (err: Error, req: AuthRequest, res: express.Response, _next: express.NextFunction) => {
+    console.error('API Error:', err);
+    try {
+      await db.insert(systemErrors).values({
+        route: req.originalUrl.slice(0, 250),
+        method: req.method,
+        statusCode: 500,
+        message: String(err.message || 'Internal server error').slice(0, 500),
+        userId: req.authUser?.id ?? null,
+      });
+    } catch {
+      // ignore error logging failure
+    }
+    res.status(500).json({ error: 'Internal server error', errorAr: 'حدث خطأ غير متوقع في الخادم' });
   });
 
   return router;

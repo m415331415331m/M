@@ -2,24 +2,44 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   DollarSign,
+  FileCheck2,
+  Headphones,
   LogOut,
   MapPin,
+  Radar,
+  Server,
   Settings,
   Shield,
   ShoppingBag,
   Store,
   Tag,
   Truck,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
-import type { AuthUserDto, DeliveryZoneDto, OrderDto, StoreDto, SupportTicketDto } from '../types/ecosystem';
+import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
+import type { AuthUserDto, DeliveryZoneDto, OrderDto, SiteConfigDto, StoreDto, SupportTicketDto } from '../types/ecosystem';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
+import { formatMoney } from '../core/i18n';
 
 type Lang = 'ar' | 'en';
-type AdminTab = 'overview' | 'orders' | 'merchants' | 'drivers' | 'zones' | 'finance' | 'coupons' | 'users' | 'settings';
+type AdminTab =
+  | 'overview'
+  | 'live_ops'
+  | 'orders'
+  | 'merchants'
+  | 'drivers'
+  | 'customers'
+  | 'documents'
+  | 'zones'
+  | 'finance'
+  | 'coupons'
+  | 'tickets'
+  | 'users'
+  | 'settings';
 
 export function AdminPortalApp() {
   const [lang, setLang] = useState<Lang>('ar');
@@ -34,6 +54,7 @@ export function AdminPortalApp() {
   const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '', fullName: 'سعيد المعمري' });
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
 
   const [dashboard, setDashboard] = useState<{
     kpis: {
@@ -69,31 +90,85 @@ export function AdminPortalApp() {
     auditLogs: Array<{ id: number; action: string; entityType: string; entityId: string; createdAt: string; ipAddress: string }>;
   } | null>(null);
 
+  const [liveOps, setLiveOps] = useState<{
+    activeOrders: OrderDto[];
+    onlineDrivers: Array<{ id: number; fullName: string; currentLat: number | null; currentLng: number | null; plateNumber: string }>;
+    stores: StoreDto[];
+  } | null>(null);
+
+  const [customersList, setCustomersList] = useState<
+    Array<{ id: number; userId: number; fullName: string; email: string; phone: string; ordersCount: number; totalSpent: number; loyaltyPoints: number }>
+  >([]);
+  const [walletAdj, setWalletAdj] = useState<{ userId: string; amount: string; note: string }>({ userId: '', amount: '', note: '' });
+  const [kycDocs, setKycDocs] = useState<
+    Array<{ id: number; entityType: string; entityId: number; docType: string; fileUrl: string; status: string; ownerName: string; ownerEmail: string }>
+  >([]);
+
   const [finance, setFinance] = useState<{
     payments: Array<{ id: number; orderId: number; method: string; amount: string; status: string }>;
     commissions: Array<{ id: number; orderId: number; merchantId: number; grossAmount: string; commissionAmount: string; netMerchantAmount: string }>;
-    settlements: Array<{ id: number; merchantId: number; netPayout: string; status: string; createdAt: string }>;
+    settlements: Array<{ id: number; entityType: string; entityId: number; merchantId: number | null; netPayout: string; status: string; createdAt: string }>;
     refunds: Array<{ id: number; orderId: number; amount: string; reason: string; createdAt: string }>;
   } | null>(null);
 
   const [adminUsers, setAdminUsers] = useState<Array<{ id: number; email: string; fullName: string; roleCode: string; isActive: boolean }>>([]);
   const [adminCoupons, setAdminCoupons] = useState<Array<{ id: number; code: string; discountType: string; discountValue: string; usedCount: number; isActive: boolean }>>([]);
   const [tickets, setTickets] = useState<SupportTicketDto[]>([]);
+  const [ticketReply, setTicketReply] = useState<Record<number, string>>({});
+
   const [settingsForm, setSettingsForm] = useState({
-    baseDeliveryFeeSar: 9,
-    extraPerKmSar: 1.5,
+    countryCode: 'YE',
+    countryNameAr: 'اليمن',
+    countryNameEn: 'Yemen',
+    defaultCity: 'صنعاء',
+    defaultLat: 15.3694,
+    defaultLng: 44.191,
+    currencyCode: 'YER',
+    currencySymbolAr: 'ر.ي',
+    currencySymbolEn: 'YER',
+    phonePrefix: '+967',
+    baseDeliveryFee: 1000,
+    extraPerKmFee: 300,
+    minDriverEarning: 500,
     defaultCommissionBps: 1500,
     driverOfferTimeoutSec: 90,
-    supportPhone: '920001122',
   });
 
-  const [newZone, setNewZone] = useState({ nameAr: '', nameEn: '', city: 'الرياض', centerLat: '24.7136', centerLng: '46.6753', radiusKm: '18', baseFee: '9' });
-  const [newCoupon, setNewCoupon] = useState({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '40' });
-  const [settlementForm, setSettlementForm] = useState({ merchantId: '', totalGross: '', totalCommission: '' });
+  const [companyForm, setCompanyForm] = useState({
+    brandNameAr: 'مواصل',
+    brandNameEn: 'MAWASIL',
+    taglineAr: '',
+    taglineEn: '',
+    aboutAr: '',
+    aboutEn: '',
+    visionAr: '',
+    visionEn: '',
+    missionAr: '',
+    missionEn: '',
+    supportEmail: '',
+    supportPhone: '',
+    hqAddressAr: '',
+    hqAddressEn: '',
+    crNumber: '',
+  });
+
+  const [newZone, setNewZone] = useState({
+    nameAr: '',
+    nameEn: '',
+    city: 'صنعاء',
+    centerLat: '15.3694',
+    centerLng: '44.191',
+    radiusKm: '18',
+    baseFee: '1000',
+    perKmFee: '300',
+  });
+  const [newCoupon, setNewCoupon] = useState({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '2000' });
+  const [settlementForm, setSettlementForm] = useState({ entityType: 'MERCHANT', entityId: '', totalGross: '', totalCommission: '' });
   const [refundForm, setRefundForm] = useState({ orderId: '', amount: '', reason: '' });
   const [reassignDriverId, setReassignDriverId] = useState<Record<number, string>>({});
 
   const isAr = lang === 'ar';
+  const currency = settingsForm.currencyCode || siteConfig?.deliveryDefaults.currencyCode || 'YER';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
 
   useEffect(() => {
@@ -103,10 +178,14 @@ export function AdminPortalApp() {
 
   const loadAdminData = useCallback(async () => {
     try {
-      const boot = await apiRequest<{ needsClaim: boolean; defaultAdminEmail: string }>('/api/auth/admin/bootstrap-status');
+      const [boot, cfgRes, session] = await Promise.all([
+        apiRequest<{ needsClaim: boolean; defaultAdminEmail: string }>('/api/auth/admin/bootstrap-status'),
+        apiRequest<SiteConfigDto>('/api/public/site-config'),
+        apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session'),
+      ]);
       setBootstrap(boot);
+      setSiteConfig(cfgRes);
 
-      const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session');
       if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
         setUser(null);
         setLoading(false);
@@ -114,22 +193,34 @@ export function AdminPortalApp() {
       }
       setUser(session.user);
 
-      const [dashRes, finRes, usersRes, coupRes, tickRes, settRes] = await Promise.all([
+      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes] = await Promise.all([
         apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard'),
+        apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops'),
+        apiRequest<{ customers: typeof customersList }>('/api/admin/customers'),
+        apiRequest<{ documents: typeof kycDocs }>('/api/admin/documents'),
         apiRequest<NonNullable<typeof finance>>('/api/admin/finance'),
         apiRequest<{ users: typeof adminUsers }>('/api/admin/users'),
         apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons'),
         apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets'),
-        apiRequest<{ settings: Array<{ key: string; valueJson: typeof settingsForm }> }>('/api/admin/settings'),
+        apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings'),
       ]);
+
       setDashboard(dashRes);
+      setLiveOps(liveRes);
+      setCustomersList(custRes.customers ?? []);
+      setKycDocs(docsRes.documents ?? []);
       setFinance(finRes);
       setAdminUsers(usersRes.users ?? []);
       setAdminCoupons(coupRes.coupons ?? []);
       setTickets(tickRes.tickets ?? []);
+
       const defaults = settRes.settings.find((s) => s.key === 'delivery_defaults');
       if (defaults?.valueJson) {
-        setSettingsForm((prev) => ({ ...prev, ...defaults.valueJson }));
+        setSettingsForm((prev) => ({ ...prev, ...(defaults.valueJson as Partial<typeof settingsForm>) }));
+      }
+      const company = settRes.settings.find((s) => s.key === 'company_profile');
+      if (company?.valueJson) {
+        setCompanyForm((prev) => ({ ...prev, ...(company.valueJson as Partial<typeof companyForm>) }));
       }
     } catch {
       setUser(null);
@@ -214,6 +305,9 @@ export function AdminPortalApp() {
             <a href="/" className="text-stone-300 hover:text-white">
               {t('موقع العملاء', 'Customer Storefront')}
             </a>
+            <a href="/company" className="text-stone-300 hover:text-white">
+              {t('الشركة', 'Company')}
+            </a>
             <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-stone-700 cursor-pointer">
               {isAr ? 'English' : 'العربية'}
             </button>
@@ -230,7 +324,7 @@ export function AdminPortalApp() {
             <p className="text-xs text-stone-500 mt-1">
               {bootstrap.needsClaim
                 ? t('أنشئ كلمة مرور قوية لحساب المدير العام الأول ليتم حفظها مشفرة على الخادم.', 'Claim and hash the initial Super Admin password on the server.')
-                : t('صلاحية مخصصة لمراقبة المنظومة والاعتمادات والتسويات المالية.', 'Restricted governance console for operations, verifications, and ledger.')}
+                : t('صلاحية مخصصة لمراقبة المنظومة والاعتمادات والتسويات المالية.', 'Restricted governance console for live ops, KYC, and ledger.')}
             </p>
           </div>
 
@@ -284,19 +378,51 @@ export function AdminPortalApp() {
 
   const navItems: Array<{ id: AdminTab; ar: string; en: string; icon: React.ReactNode }> = [
     { id: 'overview', ar: 'نظرة عامة', en: 'Overview', icon: <Activity className="w-4 h-4" /> },
+    { id: 'live_ops', ar: 'غرفة العمليات المباشرة', en: 'Live Ops Map', icon: <Radar className="w-4 h-4" /> },
     { id: 'orders', ar: 'الطلبات والتوجيه', en: 'Orders & Dispatch', icon: <ShoppingBag className="w-4 h-4" /> },
     { id: 'merchants', ar: 'التجار والمتاجر', en: 'Merchants & Stores', icon: <Store className="w-4 h-4" /> },
-    { id: 'drivers', ar: 'المندوبون', en: 'Drivers Fleet', icon: <Truck className="w-4 h-4" /> },
-    { id: 'zones', ar: 'مناطق التوصيل', en: 'Delivery Zones', icon: <MapPin className="w-4 h-4" /> },
-    { id: 'finance', ar: 'المالية والتسويات', en: 'Finance & Ledger', icon: <DollarSign className="w-4 h-4" /> },
-    { id: 'coupons', ar: 'الكوبونات والدعم', en: 'Coupons & Support', icon: <Tag className="w-4 h-4" /> },
-    { id: 'users', ar: 'المستخدمون والسجل', en: 'Users & Audit', icon: <Users className="w-4 h-4" /> },
-    { id: 'settings', ar: 'إعدادات المنصة', en: 'Settings', icon: <Settings className="w-4 h-4" /> },
+    { id: 'drivers', ar: 'المندوبون والأسطول', en: 'Drivers Fleet', icon: <Truck className="w-4 h-4" /> },
+    { id: 'customers', ar: 'العملاء والمحافظ', en: 'Customers & Wallets', icon: <UserCheck className="w-4 h-4" /> },
+    { id: 'documents', ar: 'توثيق الوثائق KYC', en: 'KYC Documents', icon: <FileCheck2 className="w-4 h-4" /> },
+    { id: 'zones', ar: 'المدن والمناطق', en: 'Cities & Zones', icon: <MapPin className="w-4 h-4" /> },
+    { id: 'finance', ar: 'المالية والتسويات', en: 'Finance & CSV', icon: <DollarSign className="w-4 h-4" /> },
+    { id: 'coupons', ar: 'كوبونات المنصة', en: 'Coupons', icon: <Tag className="w-4 h-4" /> },
+    { id: 'tickets', ar: 'تذاكر الدعم الفني', en: 'Support Tickets', icon: <Headphones className="w-4 h-4" /> },
+    { id: 'users', ar: 'الحسابات والتدقيق', en: 'Users & Audit', icon: <Users className="w-4 h-4" /> },
+    { id: 'settings', ar: 'إعدادات المنصة والشركة', en: 'Settings & Profile', icon: <Settings className="w-4 h-4" /> },
   ];
+
+  // Build markers for Live Ops Map from real records only
+  const liveMapMarkers: MapMarkerPoint[] = [];
+  if (liveOps) {
+    liveOps.stores.forEach((st) => {
+      liveMapMarkers.push({ id: `store-${st.id}`, lat: st.lat, lng: st.lng, label: isAr ? st.nameAr : st.nameEn, kind: 'branch' });
+    });
+    liveOps.onlineDrivers.forEach((d) => {
+      if (d.currentLat !== null && d.currentLng !== null) {
+        liveMapMarkers.push({
+          id: `drv-${d.id}`,
+          lat: d.currentLat,
+          lng: d.currentLng,
+          label: `${d.fullName} (${d.plateNumber})`,
+          kind: 'courier',
+        });
+      }
+    });
+    liveOps.activeOrders.forEach((o) => {
+      liveMapMarkers.push({
+        id: `ord-${o.id}`,
+        lat: o.deliveryLat,
+        lng: o.deliveryLng,
+        label: o.orderNumber,
+        kind: 'customer',
+      });
+    });
+  }
 
   return (
     <div className="min-h-screen bg-[#F7F6F3] text-[#141519] flex flex-col lg:flex-row">
-      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-6 flex flex-col justify-between shrink-0">
+      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0">
         <div className="space-y-6">
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
@@ -312,7 +438,7 @@ export function AdminPortalApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
                   tab === item.id ? 'bg-[#C59B27] text-[#0D0E11] font-bold' : 'text-stone-300 hover:bg-white/10'
                 }`}
               >
@@ -321,6 +447,14 @@ export function AdminPortalApp() {
               </button>
             ))}
           </nav>
+
+          <a
+            href="/sysadmin"
+            className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-stone-700 text-xs text-[#D4AF37] hover:bg-white/5"
+          >
+            <Server className="w-4 h-4" />
+            <span>{t('إدارة النظام التقنية', 'System Admin Console')}</span>
+          </a>
         </div>
 
         <div className="space-y-2 pt-6 border-t border-stone-800 text-xs">
@@ -345,7 +479,15 @@ export function AdminPortalApp() {
         {/* OVERVIEW */}
         {tab === 'overview' && dashboard && (
           <div className="space-y-6">
-            <h1 className="text-2xl font-bold">{t('مركز القيادة التنفيذي — بيانات حقيقية مباشرة', 'Executive Operations Overview')}</h1>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="text-2xl font-bold">{t('مركز القيادة التنفيذي — بيانات حقيقية مباشرة', 'Executive Operations Overview')}</h1>
+              <a
+                href="/api/admin/reports/export"
+                className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"
+              >
+                {t('تصدير تقرير العمليات CSV', 'Export Operations CSV')}
+              </a>
+            </div>
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('إجمالي الطلبات', 'Total Orders')}</div>
@@ -357,43 +499,78 @@ export function AdminPortalApp() {
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('الإيرادات المحققة', 'Delivered Revenue')}</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{dashboard.kpis.totalRevenue} {t('ر.س', 'SAR')}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{formatMoney(dashboard.kpis.totalRevenue, lang, currency)}</div>
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('عمولات المنصة', 'Commissions')}</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812]">{dashboard.kpis.totalCommission} {t('ر.س', 'SAR')}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812]">
+                  {formatMoney(dashboard.kpis.totalCommission, lang, currency)}
+                </div>
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('المندوبون المتصلون', 'Online Drivers')}</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1">
+                  {dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}
+                </div>
               </div>
             </div>
 
             <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
               <h2 className="text-base font-bold">{t('أحدث الطلبات في المنظومة', 'Latest Platform Orders')}</h2>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-start">
-                  <thead>
-                    <tr className="border-b border-stone-200 text-stone-500">
-                      <th className="py-2 text-start">{t('رقم الطلب', 'Order #')}</th>
-                      <th className="py-2 text-start">{t('الحالة', 'Status')}</th>
-                      <th className="py-2 text-start">{t('المبلغ', 'Amount')}</th>
-                      <th className="py-2 text-start">{t('العمولة', 'Commission')}</th>
-                      <th className="py-2 text-start">{t('العنوان', 'Address')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100">
-                    {dashboard.orders.slice(0, 12).map((o) => (
-                      <tr key={o.id}>
-                        <td className="py-2.5 font-mono font-semibold">{o.orderNumber}</td>
-                        <td className="py-2.5">{ORDER_STATUS_LABELS[o.status as OrderStatus]?.[lang] ?? o.status}</td>
-                        <td className="py-2.5 font-mono tabular-nums">{o.totalAmount} SAR</td>
-                        <td className="py-2.5 font-mono tabular-nums">{o.commissionAmount} SAR</td>
-                        <td className="py-2.5 truncate max-w-xs">{o.deliveryAddressText}</td>
+              {dashboard.orders.length === 0 ? (
+                <p className="text-xs text-stone-500">{t('لا توجد طلبات مسجلة بعد.', 'No orders recorded yet.')}</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-start">
+                    <thead>
+                      <tr className="border-b border-stone-200 text-stone-500">
+                        <th className="py-2 text-start">{t('رقم الطلب', 'Order #')}</th>
+                        <th className="py-2 text-start">{t('الحالة', 'Status')}</th>
+                        <th className="py-2 text-start">{t('المبلغ', 'Amount')}</th>
+                        <th className="py-2 text-start">{t('العمولة', 'Commission')}</th>
+                        <th className="py-2 text-start">{t('العنوان', 'Address')}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {dashboard.orders.slice(0, 15).map((o) => (
+                        <tr key={o.id}>
+                          <td className="py-2.5 font-mono font-semibold">{o.orderNumber}</td>
+                          <td className="py-2.5">{ORDER_STATUS_LABELS[o.status as OrderStatus]?.[lang] ?? o.status}</td>
+                          <td className="py-2.5 font-mono tabular-nums">{formatMoney(o.totalAmount, lang, o.currencyCode || currency)}</td>
+                          <td className="py-2.5 font-mono tabular-nums">{formatMoney(o.commissionAmount, lang, o.currencyCode || currency)}</td>
+                          <td className="py-2.5 truncate max-w-xs">{o.deliveryAddressText}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* LIVE OPS CENTER */}
+        {tab === 'live_ops' && liveOps && (
+          <div className="space-y-4">
+            <h1 className="text-xl font-bold">{t('خريطة العمليات المباشرة (GPS الفعلي)', 'Live Operations Map (Real GPS)')}</h1>
+            <LiveMap
+              center={[settingsForm.defaultLat || 15.3694, settingsForm.defaultLng || 44.191]}
+              markers={liveMapMarkers}
+              lang={lang}
+              heightClass="h-[440px]"
+            />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="font-bold">{t('طلبات نشطة على الخريطة', 'Active Orders')}</div>
+                <div className="text-2xl font-mono mt-1">{liveOps.activeOrders.length}</div>
+              </div>
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="font-bold">{t('مندوبون متصلون الآن', 'Online Drivers')}</div>
+                <div className="text-2xl font-mono mt-1">{liveOps.onlineDrivers.length}</div>
+              </div>
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="font-bold">{t('المتاجر المسجلة', 'Registered Stores')}</div>
+                <div className="text-2xl font-mono mt-1">{liveOps.stores.length}</div>
               </div>
             </div>
           </div>
@@ -402,47 +579,70 @@ export function AdminPortalApp() {
         {/* ORDERS & DISPATCH */}
         {tab === 'orders' && dashboard && (
           <div className="space-y-4">
-            <h1 className="text-xl font-bold">{t('إدارة الطلبات وإعادة التوجيه', 'Orders & Manual Dispatch Override')}</h1>
-            {dashboard.orders.map((ord) => (
-              <div key={ord.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
-                <div>
-                  <div className="font-mono font-bold text-sm">{ord.orderNumber}</div>
-                  <div className="text-stone-600">
-                    {ORDER_STATUS_LABELS[ord.status as OrderStatus]?.[lang] ?? ord.status} · {ord.totalAmount} SAR · Driver #{ord.driverId ?? 'None'}
+            <h1 className="text-xl font-bold">{t('إدارة الطلبات وإعادة التوجيه والتدخل الإداري', 'Orders, Dispatch & Override')}</h1>
+            {dashboard.orders.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                {t('لا توجد طلبات حتى الآن.', 'No orders yet.')}
+              </div>
+            ) : (
+              dashboard.orders.map((ord) => (
+                <div key={ord.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+                  <div>
+                    <div className="font-mono font-bold text-sm">{ord.orderNumber}</div>
+                    <div className="text-stone-600">
+                      {ORDER_STATUS_LABELS[ord.status as OrderStatus]?.[lang] ?? ord.status} ·{' '}
+                      {formatMoney(ord.totalAmount, lang, ord.currencyCode || currency)} · Driver #{ord.driverId ?? 'None'}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={reassignDriverId[ord.id] ?? ''}
+                      onChange={(e) => setReassignDriverId({ ...reassignDriverId, [ord.id]: e.target.value })}
+                      className="px-3 py-1.5 border border-stone-300 rounded-lg"
+                    >
+                      <option value="">{t('توجيه تلقائي لأقرب مندوب', 'Auto Dispatch Nearest Driver')}</option>
+                      {dashboard.drivers
+                        .filter((d) => d.verificationStatus === 'APPROVED')
+                        .map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.fullName} ({d.isOnline ? 'Online' : 'Offline'})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/orders/${ord.id}/reassign`, {
+                          method: 'POST',
+                          body: { driverId: reassignDriverId[ord.id] ? Number(reassignDriverId[ord.id]) : undefined },
+                        });
+                        setSuccessMsg(t('تم إرسال عرض التوجيه للمندوب', 'Dispatch offer sent'));
+                        await loadAdminData();
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer"
+                    >
+                      {t('توجيه', 'Dispatch')}
+                    </button>
+                    {!['DELIVERED', 'CANCELLED'].includes(ord.status) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiRequest(`/api/admin/orders/${ord.id}/override-status`, {
+                            method: 'POST',
+                            body: { status: 'CANCELLED', reason: 'Admin operational cancellation' },
+                          });
+                          setSuccessMsg(t('تم إلغاء الطلب إدارياً', 'Order cancelled by admin'));
+                          await loadAdminData();
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
+                      >
+                        {t('إلغاء إداري', 'Force Cancel')}
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={reassignDriverId[ord.id] ?? ''}
-                    onChange={(e) => setReassignDriverId({ ...reassignDriverId, [ord.id]: e.target.value })}
-                    className="px-3 py-1.5 border border-stone-300 rounded-lg"
-                  >
-                    <option value="">{t('توجيه تلقائي لأقرب مندوب', 'Auto Dispatch Nearest Driver')}</option>
-                    {dashboard.drivers
-                      .filter((d) => d.verificationStatus === 'APPROVED')
-                      .map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.fullName} ({d.isOnline ? 'Online' : 'Offline'})
-                        </option>
-                      ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiRequest(`/api/admin/orders/${ord.id}/reassign`, {
-                        method: 'POST',
-                        body: { driverId: reassignDriverId[ord.id] ? Number(reassignDriverId[ord.id]) : undefined },
-                      });
-                      setSuccessMsg(t('تم إرسال عرض التوجيه للمندوب', 'Dispatch offer sent'));
-                      await loadAdminData();
-                    }}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer"
-                  >
-                    {t('توجيه', 'Dispatch')}
-                  </button>
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         )}
 
@@ -450,38 +650,44 @@ export function AdminPortalApp() {
         {tab === 'merchants' && dashboard && (
           <div className="space-y-4">
             <h1 className="text-xl font-bold">{t('اعتماد المتاجر والشركاء', 'Merchants & Store Verifications')}</h1>
-            {dashboard.merchants.map((m) => (
-              <div key={m.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between gap-4 text-sm">
-                <div>
-                  <div className="font-bold">{isAr ? m.nameAr : m.nameEn}</div>
-                  <div className="text-xs text-stone-500">
-                    CR: {m.crNumber || '-'} · {t('الحالة', 'Status')}: {m.verificationStatus} · {t('العمولة', 'Fee')}: {(m.commissionRateBps / 100).toFixed(1)}%
+            {dashboard.merchants.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                {t('لا يوجد تجار مسجلون بعد. يمكن للتجار التسجيل عبر /merchant.', 'No merchants registered yet. Partners can apply at /merchant.')}
+              </div>
+            ) : (
+              dashboard.merchants.map((m) => (
+                <div key={m.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between gap-4 text-sm">
+                  <div>
+                    <div className="font-bold">{isAr ? m.nameAr : m.nameEn}</div>
+                    <div className="text-xs text-stone-500">
+                      CR: {m.crNumber || '-'} · {t('الحالة', 'Status')}: {m.verificationStatus} · {t('العمولة', 'Fee')}: {(m.commissionRateBps / 100).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/merchants/${m.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
+                    >
+                      {t('اعتماد', 'Approve')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/merchants/${m.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
+                    >
+                      {t('رفض', 'Reject')}
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiRequest(`/api/admin/merchants/${m.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
-                      await loadAdminData();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
-                  >
-                    {t('اعتماد', 'Approve')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiRequest(`/api/admin/merchants/${m.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
-                      await loadAdminData();
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
-                  >
-                    {t('رفض', 'Reject')}
-                  </button>
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         )}
 
@@ -489,43 +695,169 @@ export function AdminPortalApp() {
         {tab === 'drivers' && dashboard && (
           <div className="space-y-4">
             <h1 className="text-xl font-bold">{t('اعتماد المندوبين وحالة GPS الفعلية', 'Drivers Fleet & Real GPS Status')}</h1>
-            {dashboard.drivers.map((d) => (
-              <div key={d.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm">
-                <div>
-                  <div className="font-bold">{d.fullName}</div>
-                  <div className="text-xs text-stone-500">
-                    {d.email} · {d.vehicleType} ({d.plateNumber}) · {d.verificationStatus} · {d.isOnline ? t('متصل', 'Online') : t('غير متصل', 'Offline')}
-                  </div>
-                  <div className="text-xs font-mono text-stone-500 mt-1">
-                    {d.currentLat !== null && d.currentLng !== null
-                      ? `GPS: ${d.currentLat.toFixed(5)}, ${d.currentLng.toFixed(5)}`
-                      : t('لا توجد إحداثيات GPS فعلية مرسلة بعد', 'No real GPS ping recorded yet')}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
-                      await loadAdminData();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
-                  >
-                    {t('اعتماد المندوب', 'Approve')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
-                      await loadAdminData();
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
-                  >
-                    {t('رفض', 'Reject')}
-                  </button>
-                </div>
+            {dashboard.drivers.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                {t('لا يوجد مندوبون مسجلون حتى الآن.', 'No drivers registered yet.')}
               </div>
-            ))}
+            ) : (
+              dashboard.drivers.map((d) => (
+                <div key={d.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm">
+                  <div>
+                    <div className="font-bold">{d.fullName}</div>
+                    <div className="text-xs text-stone-500">
+                      {d.email} · {d.vehicleType} ({d.plateNumber}) · {d.verificationStatus} · {d.isOnline ? t('متصل', 'Online') : t('غير متصل', 'Offline')}
+                    </div>
+                    <div className="text-xs font-mono text-stone-500 mt-1">
+                      {d.currentLat !== null && d.currentLng !== null
+                        ? `GPS: ${d.currentLat.toFixed(5)}, ${d.currentLng.toFixed(5)}`
+                        : t('لا توجد إحداثيات GPS فعلية مرسلة بعد', 'No real GPS ping recorded yet')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
+                    >
+                      {t('اعتماد المندوب', 'Approve')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
+                    >
+                      {t('رفض', 'Reject')}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* CUSTOMERS & WALLET ADJUSTMENTS */}
+        {tab === 'customers' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 space-y-3">
+              <h1 className="text-xl font-bold">{t('دليل العملاء ونقاط الولاء', 'Customers Directory & Loyalty')}</h1>
+              {customersList.map((c) => (
+                <div key={c.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-bold text-sm">{c.fullName}</div>
+                    <div className="text-stone-500">{c.email} · {c.phone}</div>
+                  </div>
+                  <div className="text-end font-mono">
+                    <div>{t('الطلبات:', 'Orders:')} {c.ordersCount}</div>
+                    <div>{t('الإنفاق:', 'Spent:')} {formatMoney(c.totalSpent, lang, currency)}</div>
+                    <div className="text-[#A67812]">{t('النقاط:', 'Points:')} {c.loyaltyPoints}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/admin/wallets/credit', {
+                  method: 'POST',
+                  body: {
+                    userId: Number(walletAdj.userId),
+                    amount: Number(walletAdj.amount),
+                    note: walletAdj.note,
+                  },
+                });
+                setWalletAdj({ userId: '', amount: '', note: '' });
+                setSuccessMsg(t('تم تعديل رصيد المحفظة بنجاح', 'Wallet adjusted'));
+              }}
+              className="lg:col-span-4 p-5 bg-white rounded-xl border border-stone-200 space-y-3 h-fit"
+            >
+              <h2 className="text-sm font-bold">{t('شحن / تعديل محفظة مستخدم', 'Credit / Debit User Wallet')}</h2>
+              <select
+                required
+                value={walletAdj.userId}
+                onChange={(e) => setWalletAdj({ ...walletAdj, userId: e.target.value })}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              >
+                <option value="">{t('اختر الحساب', 'Select User')}</option>
+                {adminUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName} ({u.roleCode})
+                  </option>
+                ))}
+              </select>
+              <input
+                required
+                type="number"
+                value={walletAdj.amount}
+                onChange={(e) => setWalletAdj({ ...walletAdj, amount: e.target.value })}
+                placeholder={t(`المبلغ (${currency}) (+ شحن / - خصم)`, `Amount (${currency})`)}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+              />
+              <input
+                value={walletAdj.note}
+                onChange={(e) => setWalletAdj({ ...walletAdj, note: e.target.value })}
+                placeholder={t('السبب / رقم الحوالة', 'Reason / Reference')}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+                {t('تنفيذ العملية', 'Apply Adjustment')}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* KYC DOCUMENTS REVIEW */}
+        {tab === 'documents' && (
+          <div className="space-y-4">
+            <h1 className="text-xl font-bold">{t('مراجعة واعتماد مستندات التجار والمندوبين (KYC)', 'Merchant & Driver KYC Documents Queue')}</h1>
+            {kycDocs.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                {t('لا توجد مستندات مرفوعة للمراجعة بعد.', 'No uploaded KYC documents yet.')}
+              </div>
+            ) : (
+              kycDocs.map((d) => (
+                <div key={d.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-wrap items-center justify-between gap-4 text-xs">
+                  <div>
+                    <div className="font-bold text-sm">
+                      {d.entityType} #{d.entityId} — {d.docType}
+                    </div>
+                    <div className="text-stone-500">
+                      {d.ownerName} ({d.ownerEmail}) · <strong>{d.status}</strong>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <a href={d.fileUrl} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded border border-stone-300 underline">
+                      {t('فتح المستند', 'Open File')}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/documents/${d.id}/review`, { method: 'POST', body: { status: 'APPROVED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
+                    >
+                      {t('اعتماد', 'Approve')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/documents/${d.id}/review`, { method: 'POST', body: { status: 'REJECTED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded border border-red-300 text-red-700 font-semibold cursor-pointer"
+                    >
+                      {t('رفض', 'Reject')}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         )}
 
@@ -535,13 +867,29 @@ export function AdminPortalApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/admin/zones', { method: 'POST', body: newZone });
-                setNewZone({ nameAr: '', nameEn: '', city: 'الرياض', centerLat: '24.7136', centerLng: '46.6753', radiusKm: '18', baseFee: '9' });
+                await apiRequest('/api/admin/zones', {
+                  method: 'POST',
+                  body: {
+                    ...newZone,
+                    currencyCode: currency,
+                    country: settingsForm.countryNameAr,
+                  },
+                });
+                setNewZone({
+                  nameAr: '',
+                  nameEn: '',
+                  city: settingsForm.defaultCity || 'صنعاء',
+                  centerLat: String(settingsForm.defaultLat || 15.3694),
+                  centerLng: String(settingsForm.defaultLng || 44.191),
+                  radiusKm: '18',
+                  baseFee: String(settingsForm.baseDeliveryFee || 1000),
+                  perKmFee: String(settingsForm.extraPerKmFee || 300),
+                });
                 await loadAdminData();
               }}
               className="lg:col-span-5 p-5 bg-white rounded-xl border border-stone-200 space-y-3 h-fit"
             >
-              <h2 className="text-base font-bold">{t('إضافة منطقة توصيل', 'Add Delivery Zone')}</h2>
+              <h2 className="text-base font-bold">{t('إضافة مدينة / منطقة توصيل', 'Add City / Delivery Zone')}</h2>
               <input
                 required
                 value={newZone.nameAr}
@@ -553,6 +901,13 @@ export function AdminPortalApp() {
                 value={newZone.nameEn}
                 onChange={(e) => setNewZone({ ...newZone, nameEn: e.target.value })}
                 placeholder={t('اسم المنطقة (إنجليزي)', 'Zone Name (EN)')}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+              />
+              <input
+                required
+                value={newZone.city}
+                onChange={(e) => setNewZone({ ...newZone, city: e.target.value })}
+                placeholder={t('المدينة', 'City')}
                 className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
               />
               <div className="grid grid-cols-2 gap-2">
@@ -571,6 +926,38 @@ export function AdminPortalApp() {
                   className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  value={newZone.baseFee}
+                  onChange={(e) => setNewZone({ ...newZone, baseFee: e.target.value })}
+                  placeholder={t(`الرسوم الأساسية (${currency})`, `Base Fee (${currency})`)}
+                  className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                />
+                <input
+                  type="number"
+                  value={newZone.perKmFee}
+                  onChange={(e) => setNewZone({ ...newZone, perKmFee: e.target.value })}
+                  placeholder={t(`لكل كم (${currency})`, `Per KM (${currency})`)}
+                  className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                />
+              </div>
+              <LiveMap
+                center={[Number(newZone.centerLat) || 15.3694, Number(newZone.centerLng) || 44.191]}
+                markers={[
+                  {
+                    id: 'z-center',
+                    lat: Number(newZone.centerLat) || 15.3694,
+                    lng: Number(newZone.centerLng) || 44.191,
+                    label: newZone.nameAr || 'Zone',
+                    kind: 'branch',
+                  },
+                ]}
+                lang={lang}
+                heightClass="h-44"
+                interactivePick
+                onPickLocation={(lat, lng) => setNewZone((prev) => ({ ...prev, centerLat: String(lat), centerLng: String(lng) }))}
+              />
               <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-xs cursor-pointer">
                 {t('حفظ المنطقة', 'Create Zone')}
               </button>
@@ -578,14 +965,38 @@ export function AdminPortalApp() {
 
             <div className="lg:col-span-7 space-y-3">
               {dashboard.zones.map((z) => (
-                <div key={z.id} className="p-4 bg-white rounded-xl border border-stone-200 flex justify-between text-sm">
+                <div key={z.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-sm">
                   <div>
                     <div className="font-bold">{isAr ? z.nameAr : z.nameEn}</div>
                     <div className="text-xs text-stone-500 font-mono">
-                      {z.city} · {z.radiusKm} km · Base {z.baseFee} SAR
+                      {z.city} · {z.radiusKm} km · Base {formatMoney(z.baseFee, lang, z.currencyCode || currency)}
                     </div>
                   </div>
-                  <span className="text-xs text-emerald-700 font-semibold">{z.isActive ? t('نشطة', 'Active') : t('معطلة', 'Inactive')}</span>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/zones/${z.id}`, {
+                          method: 'PATCH',
+                          body: { isActive: !z.isActive },
+                        });
+                        await loadAdminData();
+                      }}
+                      className="px-2.5 py-1 rounded border border-stone-300 cursor-pointer"
+                    >
+                      {z.isActive ? t('تعطيل', 'Disable') : t('تفعيل', 'Enable')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/zones/${z.id}`, { method: 'DELETE' });
+                        await loadAdminData();
+                      }}
+                      className="px-2.5 py-1 rounded border border-red-300 text-red-700 cursor-pointer"
+                    >
+                      {t('حذف', 'Delete')}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -595,30 +1006,50 @@ export function AdminPortalApp() {
         {/* FINANCE */}
         {tab === 'finance' && finance && dashboard && (
           <div className="space-y-6">
+            <div className="flex justify-between items-center">
+              <h1 className="text-xl font-bold">{t('المالية والتسويات والاستردادات', 'Finance, Settlements & Refunds')}</h1>
+              <a href="/api/admin/reports/export" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold">
+                {t('تصدير CSV', 'Export CSV')}
+              </a>
+            </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
                   await apiRequest('/api/admin/finance/settlements', { method: 'POST', body: settlementForm });
-                  setSettlementForm({ merchantId: '', totalGross: '', totalCommission: '' });
+                  setSettlementForm({ entityType: 'MERCHANT', entityId: '', totalGross: '', totalCommission: '' });
                   setSuccessMsg(t('تم تسجيل التسوية المالية', 'Settlement recorded'));
                   await loadAdminData();
                 }}
                 className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
               >
-                <h2 className="text-base font-bold">{t('إنشاء تسوية مالية لتاجر', 'Record Merchant Settlement')}</h2>
+                <h2 className="text-base font-bold">{t('إنشاء تسوية مالية (تاجر أو مندوب)', 'Record Merchant / Driver Settlement')}</h2>
                 <select
-                  required
-                  value={settlementForm.merchantId}
-                  onChange={(e) => setSettlementForm({ ...settlementForm, merchantId: e.target.value })}
+                  value={settlementForm.entityType}
+                  onChange={(e) => setSettlementForm({ ...settlementForm, entityType: e.target.value, entityId: '' })}
                   className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
                 >
-                  <option value="">{t('اختر التاجر', 'Select Merchant')}</option>
-                  {dashboard.merchants.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {isAr ? m.nameAr : m.nameEn}
-                    </option>
-                  ))}
+                  <option value="MERCHANT">{t('تسوية لتاجر', 'Merchant Settlement')}</option>
+                  <option value="DRIVER">{t('تسوية لمندوب', 'Driver Settlement')}</option>
+                </select>
+                <select
+                  required
+                  value={settlementForm.entityId}
+                  onChange={(e) => setSettlementForm({ ...settlementForm, entityId: e.target.value })}
+                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                >
+                  <option value="">{t('اختر المستفيد', 'Select Account')}</option>
+                  {settlementForm.entityType === 'MERCHANT'
+                    ? dashboard.merchants.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {isAr ? m.nameAr : m.nameEn}
+                        </option>
+                      ))
+                    : dashboard.drivers.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.fullName}
+                        </option>
+                      ))}
                 </select>
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -626,7 +1057,7 @@ export function AdminPortalApp() {
                     type="number"
                     value={settlementForm.totalGross}
                     onChange={(e) => setSettlementForm({ ...settlementForm, totalGross: e.target.value })}
-                    placeholder={t('إجمالي المبيعات', 'Gross SAR')}
+                    placeholder={t(`الإجمالي (${currency})`, `Gross (${currency})`)}
                     className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
                   />
                   <input
@@ -634,7 +1065,7 @@ export function AdminPortalApp() {
                     type="number"
                     value={settlementForm.totalCommission}
                     onChange={(e) => setSettlementForm({ ...settlementForm, totalCommission: e.target.value })}
-                    placeholder={t('العمولة المستقطعة', 'Commission SAR')}
+                    placeholder={t(`العمولة (${currency})`, `Commission (${currency})`)}
                     className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
                   />
                 </div>
@@ -668,7 +1099,7 @@ export function AdminPortalApp() {
                     type="number"
                     value={refundForm.amount}
                     onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })}
-                    placeholder={t('المبلغ', 'Amount SAR')}
+                    placeholder={t(`المبلغ (${currency})`, `Amount (${currency})`)}
                     className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
                   />
                 </div>
@@ -689,79 +1120,120 @@ export function AdminPortalApp() {
               <h3 className="text-sm font-bold">{t('سجل التسويات والعمولات', 'Recent Settlements')}</h3>
               {finance.settlements.map((s) => (
                 <div key={s.id} className="flex justify-between py-2 border-b border-stone-100">
-                  <span>Merchant #{s.merchantId} · {s.status}</span>
-                  <span className="font-mono font-bold">{s.netPayout} SAR</span>
+                  <span>
+                    {s.entityType} #{s.entityId} · {s.status}
+                  </span>
+                  <span className="font-mono font-bold">{formatMoney(s.netPayout, lang, currency)}</span>
                 </div>
               ))}
             </div>
           </div>
         )}
 
-        {/* COUPONS & SUPPORT */}
+        {/* COUPONS */}
         {tab === 'coupons' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-4">
-              <h2 className="text-base font-bold">{t('كوبونات المنصة', 'Platform Coupons')}</h2>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  await apiRequest('/api/admin/coupons', { method: 'POST', body: newCoupon });
-                  setNewCoupon({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '40' });
-                  await loadAdminData();
-                }}
-                className="flex gap-2"
+          <div className="max-w-2xl p-5 bg-white rounded-xl border border-stone-200 space-y-4">
+            <h2 className="text-base font-bold">{t('كوبونات المنصة العامة', 'Platform-wide Coupons')}</h2>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/admin/coupons', { method: 'POST', body: newCoupon });
+                setNewCoupon({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '2000' });
+                await loadAdminData();
+              }}
+              className="flex flex-wrap gap-2"
+            >
+              <input
+                required
+                value={newCoupon.code}
+                onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value })}
+                placeholder="YEMEN20"
+                className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono uppercase"
+              />
+              <select
+                value={newCoupon.discountType}
+                onChange={(e) => setNewCoupon({ ...newCoupon, discountType: e.target.value })}
+                className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
               >
-                <input
-                  required
-                  value={newCoupon.code}
-                  onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value })}
-                  placeholder="GOLD20"
-                  className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono uppercase"
-                />
-                <input
-                  required
-                  type="number"
-                  value={newCoupon.discountValue}
-                  onChange={(e) => setNewCoupon({ ...newCoupon, discountValue: e.target.value })}
-                  className="w-20 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
-                />
-                <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer">
-                  {t('إضافة', 'Add')}
-                </button>
-              </form>
-              <div className="space-y-2 text-xs">
-                {adminCoupons.map((c) => (
-                  <div key={c.id} className="p-2.5 rounded bg-stone-50 flex justify-between">
-                    <span className="font-mono font-bold">{c.code}</span>
-                    <span>{c.discountValue} {c.discountType === 'PERCENT' ? '%' : 'SAR'} · Used {c.usedCount}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-3">
-              <h2 className="text-base font-bold">{t('تذاكر الدعم والشكاوى', 'Support Tickets')}</h2>
-              {tickets.map((tk) => (
-                <div key={tk.id} className="p-3 rounded-lg border border-stone-200 text-xs flex justify-between items-center gap-3">
-                  <div>
-                    <div className="font-bold">{tk.subject}</div>
-                    <div className="text-stone-500">{tk.contactName} · {tk.status}</div>
-                  </div>
-                  {tk.status !== 'RESOLVED' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/tickets/${tk.id}`, { method: 'PATCH', body: { status: 'RESOLVED' } });
-                        await loadAdminData();
-                      }}
-                      className="px-3 py-1.5 rounded bg-[#0D0E11] text-white font-semibold cursor-pointer"
-                    >
-                      {t('إغلاق التذكرة', 'Resolve')}
-                    </button>
-                  )}
+                <option value="PERCENT">%</option>
+                <option value="FIXED">{currency}</option>
+              </select>
+              <input
+                required
+                type="number"
+                value={newCoupon.discountValue}
+                onChange={(e) => setNewCoupon({ ...newCoupon, discountValue: e.target.value })}
+                className="w-24 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+              />
+              <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer">
+                {t('إضافة', 'Add')}
+              </button>
+            </form>
+            <div className="space-y-2 text-xs">
+              {adminCoupons.map((c) => (
+                <div key={c.id} className="p-2.5 rounded bg-stone-50 flex justify-between">
+                  <span className="font-mono font-bold">{c.code}</span>
+                  <span>
+                    {c.discountValue} {c.discountType === 'PERCENT' ? '%' : currency} · Used {c.usedCount}
+                  </span>
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* DEDICATED SUPPORT TICKETS */}
+        {tab === 'tickets' && (
+          <div className="space-y-4">
+            <h1 className="text-xl font-bold">{t('تذاكر الدعم الفني والشكاوى والردود', 'Dedicated Support Tickets & Replies')}</h1>
+            {tickets.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                {t('لا توجد تذاكر دعم مفتوحة حالياً.', 'No support tickets yet.')}
+              </div>
+            ) : (
+              tickets.map((tk) => (
+                <div key={tk.id} className="p-5 bg-white rounded-xl border border-stone-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-sm">#{tk.id} · {tk.subject}</div>
+                      <div className="text-stone-500">
+                        {tk.contactName} ({tk.contactEmail}) · {tk.priority} · <strong>{tk.status}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-stone-700 bg-stone-50 p-3 rounded-lg">{tk.message}</p>
+                  {tk.adminReply && (
+                    <div className="text-emerald-900 bg-emerald-50 p-3 rounded-lg border border-emerald-200">
+                      <strong>{t('الرد الإداري:', 'Admin Reply:')}</strong> {tk.adminReply}
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      value={ticketReply[tk.id] ?? ''}
+                      onChange={(e) => setTicketReply({ ...ticketReply, [tk.id]: e.target.value })}
+                      placeholder={t('اكتب رد الإدارة للعميل أو التاجر...', 'Write official reply...')}
+                      className="flex-1 px-3 py-2 border border-stone-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!ticketReply[tk.id]?.trim()) return;
+                        await apiRequest(`/api/admin/tickets/${tk.id}/reply`, {
+                          method: 'POST',
+                          body: { reply: ticketReply[tk.id], status: 'RESOLVED' },
+                        });
+                        setTicketReply((prev) => ({ ...prev, [tk.id]: '' }));
+                        setSuccessMsg(t('تم إرسال الرد وإغلاق التذكرة', 'Reply sent'));
+                        await loadAdminData();
+                      }}
+                      className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer"
+                    >
+                      {t('إرسال الرد وحل التذكرة', 'Reply & Resolve')}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         )}
 
@@ -775,7 +1247,9 @@ export function AdminPortalApp() {
                   <div key={u.id} className="p-3 rounded-lg border border-stone-100 flex items-center justify-between">
                     <div>
                       <div className="font-bold">{u.fullName}</div>
-                      <div className="text-stone-500">{u.email} · {u.roleCode}</div>
+                      <div className="text-stone-500">
+                        {u.email} · {u.roleCode}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -808,64 +1282,135 @@ export function AdminPortalApp() {
           </div>
         )}
 
-        {/* SETTINGS */}
+        {/* SETTINGS & COMPANY PROFILE */}
         {tab === 'settings' && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await apiRequest('/api/admin/settings', {
-                method: 'POST',
-                body: { key: 'delivery_defaults', valueJson: settingsForm },
-              });
-              setSuccessMsg(t('تم حفظ إعدادات المنصة', 'Platform settings saved'));
-            }}
-            className="max-w-xl p-6 bg-white rounded-xl border border-stone-200 space-y-4"
-          >
-            <h2 className="text-lg font-bold">{t('إعدادات التسعير والتوجيه المركزية', 'Central Delivery & Commission Settings')}</h2>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span>{t('الرسوم الأساسية للتوصيل (ر.س)', 'Base Delivery Fee (SAR)')}</span>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/admin/settings', {
+                  method: 'POST',
+                  body: { key: 'delivery_defaults', valueJson: settingsForm },
+                });
+                setSuccessMsg(t('تم حفظ إعدادات المنصة والتسعير', 'Platform defaults saved'));
+              }}
+              className="p-6 bg-white rounded-xl border border-stone-200 space-y-4"
+            >
+              <h2 className="text-lg font-bold">{t('إعدادات السوق والعملة والتسعير (اليمن)', 'Regional, Currency & Pricing Defaults')}</h2>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <label className="space-y-1">
+                  <span>{t('المدينة الافتراضية', 'Default City')}</span>
+                  <input
+                    value={settingsForm.defaultCity}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, defaultCity: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span>{t('رمز العملة', 'Currency Code')}</span>
+                  <input
+                    value={settingsForm.currencyCode}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, currencyCode: e.target.value.toUpperCase() })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span>{t(`الرسوم الأساسية (${currency})`, `Base Fee (${currency})`)}</span>
+                  <input
+                    type="number"
+                    value={settingsForm.baseDeliveryFee}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, baseDeliveryFee: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span>{t(`رسوم كل كم إضافي (${currency})`, `Extra Per KM (${currency})`)}</span>
+                  <input
+                    type="number"
+                    value={settingsForm.extraPerKmFee}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, extraPerKmFee: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span>{t('العمولة الافتراضية (bps)', 'Commission (bps)')}</span>
+                  <input
+                    type="number"
+                    value={settingsForm.defaultCommissionBps}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, defaultCommissionBps: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span>{t('مهلة قبول المندوب (ثانية)', 'Offer Timeout (sec)')}</span>
+                  <input
+                    type="number"
+                    value={settingsForm.driverOfferTimeoutSec}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, driverOfferTimeoutSec: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  />
+                </label>
+              </div>
+              <button type="submit" className="px-6 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+                {t('حفظ الإعدادات الإقليمية', 'Save Regional Defaults')}
+              </button>
+            </form>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/admin/settings', {
+                  method: 'POST',
+                  body: { key: 'company_profile', valueJson: companyForm },
+                });
+                setSuccessMsg(t('تم حفظ بيانات الشركة الرسمية', 'Company profile saved'));
+              }}
+              className="p-6 bg-white rounded-xl border border-stone-200 space-y-3"
+            >
+              <h2 className="text-lg font-bold">{t('الملف الرسمي للشركة (/company)', 'Official Corporate Profile (/company)')}</h2>
+              <div className="grid grid-cols-2 gap-2 text-xs">
                 <input
-                  type="number"
-                  step="0.5"
-                  value={settingsForm.baseDeliveryFeeSar}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, baseDeliveryFeeSar: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  value={companyForm.brandNameAr}
+                  onChange={(e) => setCompanyForm({ ...companyForm, brandNameAr: e.target.value })}
+                  placeholder={t('اسم الشركة (عربي)', 'Brand Name (AR)')}
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
-              </label>
-              <label className="space-y-1">
-                <span>{t('رسوم كل كم إضافي (ر.س)', 'Extra Per KM (SAR)')}</span>
                 <input
-                  type="number"
-                  step="0.5"
-                  value={settingsForm.extraPerKmSar}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, extraPerKmSar: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  value={companyForm.brandNameEn}
+                  onChange={(e) => setCompanyForm({ ...companyForm, brandNameEn: e.target.value })}
+                  placeholder={t('اسم الشركة (إنجليزي)', 'Brand Name (EN)')}
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
-              </label>
-              <label className="space-y-1">
-                <span>{t('العمولة الافتراضية (bps)', 'Default Commission (bps)')}</span>
                 <input
-                  type="number"
-                  value={settingsForm.defaultCommissionBps}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, defaultCommissionBps: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  value={companyForm.supportEmail}
+                  onChange={(e) => setCompanyForm({ ...companyForm, supportEmail: e.target.value })}
+                  placeholder={t('بريد التواصل الرسمي', 'Official Email')}
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
-              </label>
-              <label className="space-y-1">
-                <span>{t('مهلة قبول عرض المندوب (ثانية)', 'Driver Offer Timeout (sec)')}</span>
                 <input
-                  type="number"
-                  value={settingsForm.driverOfferTimeoutSec}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, driverOfferTimeoutSec: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  value={companyForm.supportPhone}
+                  onChange={(e) => setCompanyForm({ ...companyForm, supportPhone: e.target.value })}
+                  placeholder={t('هاتف خدمة العملاء', 'Support Phone')}
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
-              </label>
-            </div>
-            <button type="submit" className="px-6 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
-              {t('حفظ الإعدادات', 'Save Settings')}
-            </button>
-          </form>
+              </div>
+              <input
+                value={companyForm.hqAddressAr}
+                onChange={(e) => setCompanyForm({ ...companyForm, hqAddressAr: e.target.value })}
+                placeholder={t('عنوان المقر الرسمي (اختياري)', 'Official HQ Address')}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <textarea
+                value={companyForm.aboutAr}
+                onChange={(e) => setCompanyForm({ ...companyForm, aboutAr: e.target.value })}
+                placeholder={t('نبذة عن الشركة', 'About Company (AR)')}
+                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+              />
+              <button type="submit" className="px-6 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+                {t('حفظ ملف الشركة', 'Save Corporate Profile')}
+              </button>
+            </form>
+          </div>
         )}
       </main>
     </div>

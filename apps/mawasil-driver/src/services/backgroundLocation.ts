@@ -1,6 +1,11 @@
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
-import { driverApi, getDriverToken } from '../api/client';
+import {
+  driverApi,
+  flushOfflineGpsQueue,
+  getDriverToken,
+  pushOfflineGpsPoint,
+} from '../api/client';
 
 export const DRIVER_LOCATION_TASK = 'MAWASIL_DRIVER_BG_GPS';
 
@@ -13,18 +18,23 @@ TaskManager.defineTask(DRIVER_LOCATION_TASK, async ({ data, error }) => {
   const latest = locations?.[locations.length - 1];
   if (!latest) return;
 
+  const payload = {
+    lat: latest.coords.latitude,
+    lng: latest.coords.longitude,
+    heading: latest.coords.heading ?? 0,
+    speedKmh: latest.coords.speed ? Math.max(0, latest.coords.speed * 3.6) : 0,
+    recordedAt: new Date(latest.timestamp || Date.now()).toISOString(),
+  };
+
   try {
+    await flushOfflineGpsQueue();
     await driverApi('/api/driver/location', {
       method: 'POST',
-      body: {
-        lat: latest.coords.latitude,
-        lng: latest.coords.longitude,
-        heading: latest.coords.heading ?? 0,
-        speedKmh: latest.coords.speed ? Math.max(0, latest.coords.speed * 3.6) : 0,
-      },
+      body: payload,
     });
   } catch {
-    // Retry on next location update
+    // Store offline when signal drops so the batch sync endpoint catches up on reconnect
+    await pushOfflineGpsPoint(payload);
   }
 });
 

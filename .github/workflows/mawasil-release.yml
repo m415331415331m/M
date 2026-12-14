@@ -1,0 +1,318 @@
+name: MAWASIL GOLD — Stable Release Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'release/**'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  verify-core-and-web:
+    name: Verify Code, Run Tests & Package MAWASIL-Web-Production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: TypeScript & Lint verification
+        run: npm run lint
+
+      - name: Run core unit tests & generate TEST_REPORT.md
+        run: |
+          set -o pipefail
+          npx tsx --test src/core/*.test.ts | tee unit-test-output.txt
+          {
+            echo "# MAWASIL GOLD — CI Verification & Test Report"
+            echo ""
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Ref: \`${{ github.ref }}\`"
+            echo "- Date (UTC): \`$(date -u '+%Y-%m-%d %H:%M:%SZ')\`"
+            echo ""
+            echo "## TypeScript & Production Web Build"
+            echo "- \`npm run lint\` (\`tsc --noEmit\`): PASSED"
+            echo ""
+            echo "## Core Engine Unit Tests (\`src/core/*.test.ts\`)"
+            echo '```text'
+            cat unit-test-output.txt
+            echo '```'
+          } > TEST_REPORT.md
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Package MAWASIL-Web-Production archive
+        run: |
+          mkdir -p web-stage/MAWASIL-Web-Production
+          cp -r dist server.ts package.json package-lock.json web-stage/MAWASIL-Web-Production/
+          mkdir -p web-stage/MAWASIL-Web-Production/src
+          cp -r src/server src/db src/core src/middleware src/lib web-stage/MAWASIL-Web-Production/src/
+          tar -C web-stage -czf MAWASIL-Web-Production.tar.gz MAWASIL-Web-Production
+          test -s MAWASIL-Web-Production.tar.gz
+          ls -lh MAWASIL-Web-Production.tar.gz
+
+      - name: Upload Web Production & Test Report artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAWASIL-Web-Production
+          path: |
+            MAWASIL-Web-Production.tar.gz
+            TEST_REPORT.md
+
+  build-android-customer:
+    name: Build MAWASIL-Customer.apk
+    needs: verify-core-and-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Customer App dependencies
+        working-directory: apps/mawasil-customer
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript check Customer App
+        working-directory: apps/mawasil-customer
+        run: npx tsc --noEmit
+
+      - name: Prebuild Android Gradle project
+        working-directory: apps/mawasil-customer
+        env:
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Assemble Release APK
+        working-directory: apps/mawasil-customer/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Sign & Verify MAWASIL-Customer.apk
+        env:
+          KS_B64: ${{ secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+        run: |
+          APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -s "$APK_PATH"
+          cp "$APK_PATH" raw-customer.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KS_B64" | base64 --decode > release.keystore
+            "$BUILD_TOOLS/zipalign" -f -p 4 raw-customer.apk aligned-customer.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass "pass:$KS_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:${KEY_PASS:-$KS_PASS}" \
+              --out MAWASIL-Customer.apk \
+              aligned-customer.apk
+            rm -f release.keystore
+          else
+            cp raw-customer.apk MAWASIL-Customer.apk
+          fi
+          "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Customer.apk
+          ls -lh MAWASIL-Customer.apk
+
+      - name: Upload Customer APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAWASIL-Customer-APK
+          path: MAWASIL-Customer.apk
+
+  build-android-driver:
+    name: Build MAWASIL-Driver.apk
+    needs: verify-core-and-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Driver App dependencies
+        working-directory: apps/mawasil-driver
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript check Driver App
+        working-directory: apps/mawasil-driver
+        run: npx tsc --noEmit
+
+      - name: Prebuild Android Gradle project
+        working-directory: apps/mawasil-driver
+        env:
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Assemble Release APK
+        working-directory: apps/mawasil-driver/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Sign & Verify MAWASIL-Driver.apk
+        env:
+          KS_B64: ${{ secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+        run: |
+          APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -s "$APK_PATH"
+          cp "$APK_PATH" raw-driver.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KS_B64" | base64 --decode > release.keystore
+            "$BUILD_TOOLS/zipalign" -f -p 4 raw-driver.apk aligned-driver.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass "pass:$KS_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:${KEY_PASS:-$KS_PASS}" \
+              --out MAWASIL-Driver.apk \
+              aligned-driver.apk
+            rm -f release.keystore
+          else
+            cp raw-driver.apk MAWASIL-Driver.apk
+          fi
+          "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Driver.apk
+          ls -lh MAWASIL-Driver.apk
+
+      - name: Upload Driver APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAWASIL-Driver-APK
+          path: MAWASIL-Driver.apk
+
+  build-windows-desktop:
+    name: Build MAWASIL-Desktop-Setup.exe
+    needs: verify-core-and-web
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Desktop App dependencies
+        working-directory: apps/mawasil-desktop
+        run: npm install
+
+      - name: TypeScript check Desktop renderer & Electron main
+        working-directory: apps/mawasil-desktop
+        run: |
+          npx tsc -p tsconfig.json --noEmit
+          npx tsc -p tsconfig.electron.json --noEmit
+
+      - name: Build Electron + Vite + Windows NSIS Setup
+        working-directory: apps/mawasil-desktop
+        run: npm run dist:win
+
+      - name: Verify MAWASIL-Desktop-Setup.exe
+        shell: bash
+        run: |
+          EXE_PATH="apps/mawasil-desktop/release/MAWASIL-Desktop-Setup.exe"
+          test -s "$EXE_PATH"
+          SIZE=$(wc -c < "$EXE_PATH")
+          test "$SIZE" -gt 10000000
+          cp "$EXE_PATH" MAWASIL-Desktop-Setup.exe
+          ls -lh MAWASIL-Desktop-Setup.exe
+
+      - name: Upload Windows Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAWASIL-Desktop-Setup
+          path: MAWASIL-Desktop-Setup.exe
+
+  publish-release:
+    name: Publish MAWASIL GOLD — Stable Release
+    if: ${{ github.event_name != 'pull_request' }}
+    needs: [verify-core-and-web, build-android-customer, build-android-driver, build-windows-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout docs & release notes
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Assemble Release Package & SHA256 Checksums
+        run: |
+          mkdir -p final-release
+          cp release-assets/MAWASIL-Customer-APK/MAWASIL-Customer.apk final-release/
+          cp release-assets/MAWASIL-Driver-APK/MAWASIL-Driver.apk final-release/
+          cp release-assets/MAWASIL-Desktop-Setup/MAWASIL-Desktop-Setup.exe final-release/
+          cp release-assets/MAWASIL-Web-Production/MAWASIL-Web-Production.tar.gz final-release/
+          cp release-assets/MAWASIL-Web-Production/TEST_REPORT.md final-release/
+          cp INSTALL.md CHANGELOG.md final-release/
+          (cd final-release && sha256sum MAWASIL-Customer.apk MAWASIL-Driver.apk MAWASIL-Desktop-Setup.exe MAWASIL-Web-Production.tar.gz TEST_REPORT.md INSTALL.md CHANGELOG.md > SHA256SUMS.txt)
+          ls -lh final-release/
+
+      - name: Create MAWASIL GOLD — Stable Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v2.0.0-{0}', github.run_number) }}
+          name: MAWASIL GOLD — Stable Release
+          draft: false
+          prerelease: false
+          body_path: CHANGELOG.md
+          files: |
+            final-release/MAWASIL-Customer.apk
+            final-release/MAWASIL-Driver.apk
+            final-release/MAWASIL-Desktop-Setup.exe
+            final-release/MAWASIL-Web-Production.tar.gz
+            final-release/TEST_REPORT.md
+            final-release/INSTALL.md
+            final-release/CHANGELOG.md
+            final-release/SHA256SUMS.txt

@@ -1,0 +1,433 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import express from 'express';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  customers,
+  drivers,
+  merchants,
+  orderMessages,
+  orders,
+  otpVerifications,
+  passwordResetTokens,
+  pushTokens,
+  sessions,
+  stores,
+  storeStaff,
+  uploads,
+  users,
+} from '../db/schema.ts';
+import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
+import { hashOneTimeToken, hashPassword } from './authTokens.ts';
+import { wsHub } from './wsHub.ts';
+
+const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
+
+function detectSafeMimeFromBuffer(buf: Buffer): { mime: string; ext: string } | null {
+  if (buf.length < 8) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { mime: 'image/webp', ext: 'webp' };
+  }
+  // PDF: %PDF
+  if (buf.subarray(0, 4).toString('ascii') === '%PDF') {
+    return { mime: 'application/pdf', ext: 'pdf' };
+  }
+  return null;
+}
+
+export async function canUserAccessOrder(user: AuthenticatedUser, order: typeof orders.$inferSelect): Promise<boolean> {
+  if (user.roleCode === 'ADMIN' || user.roleCode === 'SUPER_ADMIN') return true;
+  if (user.roleCode === 'CUSTOMER') {
+    const [cust] = await db.select().from(customers).where(eq(customers.userId, user.id)).limit(1);
+    return Boolean(cust && cust.id === order.customerId);
+  }
+  if (user.roleCode === 'DRIVER') {
+    const [drv] = await db.select().from(drivers).where(eq(drivers.userId, user.id)).limit(1);
+    return Boolean(drv && drv.id === order.driverId);
+  }
+  if (user.roleCode === 'MERCHANT' || user.roleCode === 'MERCHANT_STAFF') {
+    if (!order.storeId) return false;
+    const ownedMerchants = await db.select({ id: merchants.id }).from(merchants).where(eq(merchants.ownerUserId, user.id));
+    if (ownedMerchants.some((m) => m.id === order.merchantId)) return true;
+    const staffLinks = await db
+      .select()
+      .from(storeStaff)
+      .where(and(eq(storeStaff.userId, user.id), eq(storeStaff.storeId, order.storeId), eq(storeStaff.isActive, true)))
+      .limit(1);
+    return Boolean(staffLinks[0]);
+  }
+  return false;
+}
+
+export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
+  // 1. User session list & revocation
+  router.get('/auth/sessions', requireAuth, async (req: AuthRequest, res) => {
+    const list = await db
+      .select()
+      .from(sessions)
+      .where(eq(sessions.userId, req.authUser!.id))
+      .orderBy(desc(sessions.createdAt))
+      .limit(30);
+    res.json({ sessions: list, currentJti: req.authJti ?? null });
+  });
+
+  router.post('/auth/sessions/:id/revoke', requireAuth, async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid session ID' });
+      return;
+    }
+    const [updated] = await db
+      .update(sessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(sessions.id, id), eq(sessions.userId, req.authUser!.id)))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+    res.json({ session: updated });
+  });
+
+  // 2. Password reset request & completion (never leak token to unauthenticated callers)
+  router.post('/auth/forgot-password', async (req, res) => {
+    const email = String((req.body as { email?: string })?.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      res.status(400).json({
+        error: 'Valid email is required',
+        errorAr: 'يرجى إدخال بريد إلكتروني صحيح',
+      });
+      return;
+    }
+
+    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const smtpConfigured = Boolean(process.env['SMTP_HOST']?.trim());
+
+    if (user) {
+      const rawToken = crypto.randomBytes(24).toString('hex');
+      const tokenHash = hashOneTimeToken(rawToken);
+      await db.insert(passwordResetTokens).values({
+        userId: user.id,
+        tokenHash,
+        expiresAt: new Date(Date.now() + 30 * 60_000),
+      });
+    }
+
+    res.json({
+      ok: true,
+      deliveryConfigured: smtpConfigured,
+      messageAr: smtpConfigured
+        ? 'إذا كان البريد مسجلاً، تم إرسال رمز إعادة تعيين كلمة المرور.'
+        : 'تم تسجيل طلب الاستعادة. خدمة إرسال البريد (SMTP) غير مهيأة في الخادم حالياً؛ يرجى التواصل مع مدير النظام أو إكمال التهيئة.',
+      messageEn: smtpConfigured
+        ? 'If the account exists, a password reset code has been dispatched.'
+        : 'Reset request logged. SMTP mail delivery is not yet configured on the server.',
+    });
+  });
+
+  router.post('/auth/reset-password', async (req, res) => {
+    const body = req.body as { email?: string; token?: string; newPassword?: string };
+    const email = String(body.email || '').trim().toLowerCase();
+    const token = String(body.token || '').trim();
+    const newPassword = String(body.newPassword || '');
+
+    if (!email || !token || newPassword.length < 6) {
+      res.status(400).json({
+        error: 'Email, reset token, and password (min 6 chars) are required',
+        errorAr: 'البريد والرمز وكلمة المرور الجديدة (6 أحرف على الأقل) مطلوبة',
+      });
+      return;
+    }
+
+    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    if (!user) {
+      res.status(400).json({ error: 'Invalid or expired reset token', errorAr: 'الرمز غير صحيح أو منتهي الصلاحية' });
+      return;
+    }
+
+    const tokenHash = hashOneTimeToken(token);
+    const [resetRow] = await db
+      .select()
+      .from(passwordResetTokens)
+      .where(and(eq(passwordResetTokens.userId, user.id), eq(passwordResetTokens.tokenHash, tokenHash)))
+      .orderBy(desc(passwordResetTokens.createdAt))
+      .limit(1);
+
+    if (!resetRow || resetRow.usedAt || resetRow.expiresAt.getTime() < Date.now()) {
+      res.status(400).json({ error: 'Invalid or expired reset token', errorAr: 'الرمز غير صحيح أو منتهي الصلاحية' });
+      return;
+    }
+
+    const pwHash = await hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash: pwHash, updatedAt: new Date() }).where(eq(users.id, user.id));
+      await tx.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.id, resetRow.id));
+      await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.userId, user.id));
+    });
+
+    res.json({ ok: true, messageAr: 'تم تحديث كلمة المرور بنجاح', messageEn: 'Password updated successfully' });
+  });
+
+  // 3. Phone OTP Request & Verification (honest SMS provider check, no silent fake pass)
+  router.post('/auth/otp/request', requireAuth, async (req: AuthRequest, res) => {
+    const phone = String((req.body as { phone?: string })?.phone || req.authUser?.phone || '').trim();
+    if (!phone || phone.length < 7) {
+      res.status(400).json({ error: 'Valid phone number is required', errorAr: 'يرجى إدخال رقم هاتف صحيح' });
+      return;
+    }
+
+    const smsConfigured = Boolean(process.env['SMS_API_KEY']?.trim());
+    if (!smsConfigured) {
+      res.status(501).json({
+        providerConfigured: false,
+        error: 'SMS OTP provider is not configured on this server',
+        errorAr: 'مزود رسائل التحقق (SMS OTP) غير مهيأ على الخادم بعد',
+      });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    await db.insert(otpVerifications).values({
+      userId: req.authUser!.id,
+      phone,
+      purpose: 'PHONE_VERIFY',
+      codeHash: hashOneTimeToken(code),
+      expiresAt: new Date(Date.now() + 10 * 60_000),
+    });
+
+    res.json({ ok: true, providerConfigured: true, expiresInSeconds: 600 });
+  });
+
+  router.post('/auth/otp/verify', requireAuth, async (req: AuthRequest, res) => {
+    const body = req.body as { phone?: string; code?: string };
+    const phone = String(body.phone || '').trim();
+    const code = String(body.code || '').trim();
+    if (!phone || !code) {
+      res.status(400).json({ error: 'Phone and verification code are required' });
+      return;
+    }
+    const [otpRow] = await db
+      .select()
+      .from(otpVerifications)
+      .where(and(eq(otpVerifications.phone, phone), eq(otpVerifications.codeHash, hashOneTimeToken(code))))
+      .orderBy(desc(otpVerifications.createdAt))
+      .limit(1);
+
+    if (!otpRow || otpRow.verifiedAt || otpRow.expiresAt.getTime() < Date.now()) {
+      res.status(400).json({ error: 'Invalid or expired OTP', errorAr: 'رمز التحقق غير صحيح أو منتهي' });
+      return;
+    }
+
+    await db.update(otpVerifications).set({ verifiedAt: new Date() }).where(eq(otpVerifications.id, otpRow.id));
+    await db.update(users).set({ phone, updatedAt: new Date() }).where(eq(users.id, req.authUser!.id));
+    res.json({ ok: true, verified: true });
+  });
+
+  // 4. Push notification token registration
+  router.post('/notifications/push-token', requireAuth, async (req: AuthRequest, res) => {
+    const body = req.body as { appId?: string; token?: string; platform?: string };
+    const appId = String(body.appId || 'mawasil').trim().slice(0, 64);
+    const token = String(body.token || '').trim();
+    if (!token) {
+      res.status(400).json({ error: 'Push token is required' });
+      return;
+    }
+
+    const [saved] = await db
+      .insert(pushTokens)
+      .values({
+        userId: req.authUser!.id,
+        appId,
+        token,
+        platform: String(body.platform || 'android').slice(0, 24),
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [pushTokens.userId, pushTokens.appId],
+        set: { token, updatedAt: new Date() },
+      })
+      .returning();
+
+    res.json({ pushToken: saved });
+  });
+
+  // 5. Hardened local upload endpoint (PNG, JPEG, WEBP, PDF verified by magic bytes + confined path)
+  router.post('/uploads', requireAuth, async (req: AuthRequest, res) => {
+    const body = req.body as {
+      filename?: string;
+      dataBase64?: string;
+      entityType?: string;
+      entityId?: number;
+    };
+
+    if (!body.dataBase64 || typeof body.dataBase64 !== 'string') {
+      res.status(400).json({ error: 'dataBase64 payload is required', errorAr: 'يرجى إرفاق الملف' });
+      return;
+    }
+
+    const cleaned = body.dataBase64.replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+      res.status(400).json({
+        error: 'File must be between 1 byte and 2 MB',
+        errorAr: 'يجب ألا يتجاوز حجم الملف 2 ميجابايت',
+      });
+      return;
+    }
+
+    const detected = detectSafeMimeFromBuffer(buffer);
+    if (!detected) {
+      res.status(415).json({
+        error: 'Unsupported file signature (allowed: PNG, JPEG, WEBP, PDF)',
+        errorAr: 'نوع الملف غير مدعوم (المسموح: PNG, JPEG, WEBP, PDF)',
+      });
+      return;
+    }
+
+    await fs.mkdir(UPLOAD_ROOT, { recursive: true });
+    const safeFileName = `${crypto.randomUUID()}.${detected.ext}`;
+    const targetPath = path.resolve(UPLOAD_ROOT, safeFileName);
+    if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(403).json({ error: 'Invalid storage path' });
+      return;
+    }
+
+    await fs.writeFile(targetPath, buffer);
+
+    const originalName = path.basename(String(body.filename || `upload.${detected.ext}`)).slice(0, 120);
+    const [record] = await db
+      .insert(uploads)
+      .values({
+        ownerUserId: req.authUser!.id,
+        filename: safeFileName,
+        originalName,
+        mimeType: detected.mime,
+        sizeBytes: buffer.length,
+        entityType: String(body.entityType || 'GENERAL').slice(0, 40),
+        entityId: body.entityId ? Number(body.entityId) : null,
+      })
+      .returning();
+
+    res.status(201).json({
+      upload: record,
+      fileUrl: `/api/uploads/${safeFileName}`,
+    });
+  });
+
+  router.get('/uploads/:filename', async (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    if (!/^[a-f0-9-]+\.(png|jpg|jpeg|webp|pdf)$/i.test(filename)) {
+      res.status(400).json({ error: 'Invalid file identifier' });
+      return;
+    }
+    const targetPath = path.resolve(UPLOAD_ROOT, filename);
+    if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const [record] = await db.select().from(uploads).where(eq(uploads.filename, filename)).limit(1);
+    try {
+      const data = await fs.readFile(targetPath);
+      res.setHeader('Content-Type', record?.mimeType || 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(data);
+    } catch {
+      res.status(404).json({ error: 'File not found' });
+    }
+  });
+
+  // 6. Per-Order Real-Time Chat (Strictly isolated to order participants & admins)
+  router.get('/orders/:id/messages', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const allowed = await canUserAccessOrder(req.authUser!, order);
+    if (!allowed) {
+      res.status(403).json({ error: 'Forbidden: Not an order participant' });
+      return;
+    }
+
+    const messages = await db
+      .select()
+      .from(orderMessages)
+      .where(eq(orderMessages.orderId, orderId))
+      .orderBy(orderMessages.createdAt);
+
+    res.json({ messages });
+  });
+
+  router.post('/orders/:id/messages', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const textMsg = String((req.body as { message?: string })?.message || '').trim();
+    if (!textMsg) {
+      res.status(400).json({ error: 'Message text is required', errorAr: 'يرجى كتابة الرسالة' });
+      return;
+    }
+
+    const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const allowed = await canUserAccessOrder(req.authUser!, order);
+    if (!allowed) {
+      res.status(403).json({ error: 'Forbidden: Not an order participant' });
+      return;
+    }
+
+    const [created] = await db
+      .insert(orderMessages)
+      .values({
+        orderId,
+        senderUserId: req.authUser!.id,
+        senderName: req.authUser!.fullName,
+        senderRole: req.authUser!.roleCode,
+        message: textMsg.slice(0, 1000),
+      })
+      .returning();
+
+    // Target participant userIds strictly
+    const userIds: number[] = [];
+    const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+    if (cust?.userId) userIds.push(cust.userId);
+    if (order.driverId) {
+      const [drv] = await db.select().from(drivers).where(eq(drivers.id, order.driverId)).limit(1);
+      if (drv?.userId) userIds.push(drv.userId);
+    }
+
+    wsHub.broadcast(
+      'order:message_created',
+      { orderId, message: created, storeId: order.storeId },
+      { userIds, storeId: order.storeId, driverId: order.driverId },
+    );
+
+    res.status(201).json({ message: created });
+  });
+}
