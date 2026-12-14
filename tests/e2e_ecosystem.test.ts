@@ -507,6 +507,31 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       200,
     );
 
+    // 9b. Verify PENDING WALLET order cancellation automatically restores Wallet balance & Product stock
+    const walletBeforeCancel = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
+    const balBefore = Number(walletBeforeCancel.data.wallet.balance);
+    const cancelOrderRes = await api<{ order: { id: number; totalAmount: string } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'WALLET',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(cancelOrderRes.status, 201);
+    createdOrderIds.push(cancelOrderRes.data.order.id);
+    const cancelExec = await api<{ order: { status: string; paymentStatus: string } }>(
+      `/api/customer/orders/${cancelOrderRes.data.order.id}/cancel`,
+      { method: 'POST', token: custAToken },
+    );
+    assert.equal(cancelExec.status, 200);
+    assert.equal(cancelExec.data.order.status, 'CANCELLED');
+    assert.equal(cancelExec.data.order.paymentStatus, 'REFUNDED');
+    const walletAfterCancel = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
+    assert.equal(Number(walletAfterCancel.data.wallet.balance), balBefore, 'Wallet balance must be fully reimbursed on PENDING cancel');
+
     // 10. Session Revocation Test + WS Isolation Verification
     await new Promise((r) => setTimeout(r, 150));
     assert.ok(adminWsEvents.some((e) => e.event === 'order:created' && e.payload.orderId === orderId));

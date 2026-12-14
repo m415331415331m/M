@@ -1622,18 +1622,23 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await apiRequest('/api/merchant/stores', {
-                method: 'POST',
-                body: {
-                  ...newBranch,
-                  deliveryFee: Number(newBranch.deliveryFee),
-                  minOrderAmount: Number(newBranch.minOrderAmount),
-                  zoneId: zones.find((z) => z.city === newBranch.city)?.id,
-                },
-              });
-              setBranchModalOpen(false);
-              setSuccessMsg(t('تم إنشاء الفرع الجديد بنجاح', 'New branch created'));
-              await loadMerchantWorkspace();
+              try {
+                setErrorMsg('');
+                await apiRequest('/api/merchant/stores', {
+                  method: 'POST',
+                  body: {
+                    ...newBranch,
+                    deliveryFee: Number(newBranch.deliveryFee),
+                    minOrderAmount: Number(newBranch.minOrderAmount),
+                    zoneId: zones.find((z) => z.city === newBranch.city)?.id,
+                  },
+                });
+                setBranchModalOpen(false);
+                setSuccessMsg(t('تم إنشاء الفرع الجديد بنجاح', 'New branch created'));
+                await loadMerchantWorkspace();
+              } catch (err) {
+                setErrorMsg((err as Error).message);
+              }
             }}
             className="bg-white rounded-xl p-6 max-w-lg w-full space-y-3"
           >

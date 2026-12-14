@@ -26,7 +26,11 @@ type DesktopTab =
 
 export default function DesktopApp() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
-  const [serverUrl, setServerUrl] = useState('http://localhost:3000');
+  const [serverUrl, setServerUrl] = useState(() =>
+    typeof window !== 'undefined' && window.location.protocol === 'file:'
+      ? 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app'
+      : 'http://localhost:3000',
+  );
   const [token, setToken] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [tab, setTab] = useState<DesktopTab>('overview');

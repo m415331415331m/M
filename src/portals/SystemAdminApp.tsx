@@ -120,9 +120,9 @@ export function SystemAdminApp() {
         driverVersion: ov.appVersions?.driverAndroid?.version || '2.0.0',
         driverBuild: String(ov.appVersions?.driverAndroid?.build || 2),
         driverApkUrl: ov.appVersions?.driverAndroid?.apkUrl || '',
-        desktopVersion: ov.appVersions?.desktopWindows?.version || '2.0.0',
-        desktopBuild: String(ov.appVersions?.desktopWindows?.build || 2),
-        desktopUrl: ov.appVersions?.desktopWindows?.installerUrl || '',
+        desktopVersion: (ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop)?.version || '2.0.0',
+        desktopBuild: String((ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop)?.build || 2),
+        desktopUrl: ov.appVersions?.desktopWindows?.installerUrl || (ov.appVersions as Record<string, { installerUrl?: string; downloadUrl?: string }> | undefined)?.desktopWindows?.downloadUrl || '',
       });
     } catch {
       setUser(null);
@@ -566,15 +566,35 @@ export function SystemAdminApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/sysadmin/versions', {
-                  method: 'POST',
-                  body: {
-                    customerAndroid: { version: versionsForm.customerVersion, build: Number(versionsForm.customerBuild), apkUrl: versionsForm.customerApkUrl },
-                    driverAndroid: { version: versionsForm.driverVersion, build: Number(versionsForm.driverBuild), apkUrl: versionsForm.driverApkUrl },
-                    desktopWindows: { version: versionsForm.desktopVersion, build: Number(versionsForm.desktopBuild), installerUrl: versionsForm.desktopUrl },
-                  },
-                });
-                setSuccessMsg(t('تم تحديث إصدارات التطبيقات وروابط التنزيل', 'App versions updated'));
+                try {
+                  setErrorMsg('');
+                  await apiRequest('/api/sysadmin/versions', {
+                    method: 'POST',
+                    body: {
+                      customerAndroid: {
+                        version: versionsForm.customerVersion,
+                        build: Number(versionsForm.customerBuild),
+                        apkUrl: versionsForm.customerApkUrl,
+                        downloadUrl: versionsForm.customerApkUrl,
+                      },
+                      driverAndroid: {
+                        version: versionsForm.driverVersion,
+                        build: Number(versionsForm.driverBuild),
+                        apkUrl: versionsForm.driverApkUrl,
+                        downloadUrl: versionsForm.driverApkUrl,
+                      },
+                      desktopWindows: {
+                        version: versionsForm.desktopVersion,
+                        build: Number(versionsForm.desktopBuild),
+                        installerUrl: versionsForm.desktopUrl,
+                        downloadUrl: versionsForm.desktopUrl,
+                      },
+                    },
+                  });
+                  setSuccessMsg(t('تم تحديث إصدارات التطبيقات وروابط التنزيل', 'App versions updated'));
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                }
               }}
               className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
             >

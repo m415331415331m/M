@@ -22,10 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -86,21 +86,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Install Customer App dependencies
         working-directory: apps/mawasil-customer
@@ -113,6 +115,8 @@ jobs:
       - name: Prebuild Android Gradle project
         working-directory: apps/mawasil-customer
         env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
         run: npx expo prebuild --platform android --clean --no-install
 
@@ -163,21 +167,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Install Driver App dependencies
         working-directory: apps/mawasil-driver
@@ -190,6 +196,8 @@ jobs:
       - name: Prebuild Android Gradle project
         working-directory: apps/mawasil-driver
         env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
         run: npx expo prebuild --platform android --clean --no-install
 
@@ -240,10 +248,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -286,7 +294,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout docs & release notes
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4

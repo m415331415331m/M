@@ -1666,11 +1666,49 @@ export function createApiRouter() {
     }
 
     const [updated] = await db.transaction(async (tx) => {
+      const nextPaymentStatus =
+        order.paymentMethod === 'WALLET' && order.paymentStatus === 'PAID'
+          ? 'REFUNDED'
+          : order.paymentStatus;
+
       const resOrder = await tx
         .update(orders)
-        .set({ status: 'CANCELLED', updatedAt: new Date() })
+        .set({ status: 'CANCELLED', paymentStatus: nextPaymentStatus, updatedAt: new Date() })
         .where(eq(orders.id, order.id))
         .returning();
+
+      const cancelledItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+      for (const item of cancelledItems) {
+        if (item.productId) {
+          await tx
+            .update(products)
+            .set({ stockQty: sql`${products.stockQty} + ${item.quantity}` })
+            .where(eq(products.id, item.productId));
+        }
+      }
+
+      if (order.paymentMethod === 'WALLET' && order.paymentStatus === 'PAID') {
+        const custWallet = await ensureWalletForUser(authUser.id, order.currencyCode);
+        const refundAmt = Number(order.totalAmount || 0);
+        if (refundAmt > 0) {
+          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+          const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+          await tx
+            .update(wallets)
+            .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+            .where(eq(wallets.id, custWallet.id));
+
+          await tx.insert(walletTransactions).values({
+            walletId: custWallet.id,
+            type: 'CREDIT',
+            amount: refundAmt.toFixed(2),
+            referenceType: 'ORDER_CANCEL_REFUND',
+            referenceId: order.orderNumber,
+            note: `استرداد تلقائي لرصيد المحفظة عند إلغاء الطلب ${order.orderNumber}`,
+          });
+        }
+        await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, order.id));
+      }
 
       await tx.insert(statusHistory).values({
         orderId: order.id,
@@ -3366,23 +3404,37 @@ export function createApiRouter() {
       return;
     }
 
-    const valid = validateRefundAmount(Number(payment.amount), 0, amount);
+    const [agg] = await db
+      .select({ total: sql<string>`coalesce(sum(${refunds.amount}), 0)::text` })
+      .from(refunds)
+      .where(and(eq(refunds.orderId, orderId), eq(refunds.status, 'PROCESSED')));
+    const alreadyRefunded = Number(agg?.total ?? 0);
+
+    const valid = validateRefundAmount(Number(payment.amount), alreadyRefunded, amount, payment.currency || 'YER');
     if (!valid.valid) {
       res.status(400).json({ error: valid.reasonEn, errorAr: valid.reasonAr });
       return;
     }
 
-    const [refund] = await db
-      .insert(refunds)
-      .values({
-        paymentId: payment.id,
-        orderId,
-        amount: amount.toFixed(2),
-        reason: body.reason.trim(),
-        status: 'PROCESSED',
-        processedByUserId: req.authUser!.id,
-      })
-      .returning();
+    const [refund] = await db.transaction(async (tx) => {
+      const rows = await tx
+        .insert(refunds)
+        .values({
+          paymentId: payment.id,
+          orderId,
+          amount: amount.toFixed(2),
+          reason: body.reason!.trim(),
+          status: 'PROCESSED',
+          processedByUserId: req.authUser!.id,
+        })
+        .returning();
+
+      if (alreadyRefunded + amount >= Number(payment.amount)) {
+        await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.id, payment.id));
+        await tx.update(orders).set({ paymentStatus: 'REFUNDED', updatedAt: new Date() }).where(eq(orders.id, orderId));
+      }
+      return rows;
+    });
 
     await logAudit(req.authUser!.id, 'REFUND_PROCESSED', 'REFUND', refund.id, { orderId, amount }, req.ip ?? '');
     res.status(201).json({ refund });
@@ -3406,6 +3458,8 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Valid code and discount value required' });
       return;
     }
+    const defaults = await getPlatformDeliveryDefaults();
+    const defaultMaxDiscount = defaults.currencyCode === 'YER' ? 5000 : 50;
     const [created] = await db
       .insert(coupons)
       .values({
@@ -3413,7 +3467,7 @@ export function createApiRouter() {
         discountType: body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
         discountValue: Number(body.discountValue).toFixed(2),
         minOrderAmount: (Number(body.minOrderAmount) || 0).toFixed(2),
-        maxDiscount: (Number(body.maxDiscount) || 50).toFixed(2),
+        maxDiscount: (Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
         usageLimit: Math.max(1, Number(body.usageLimit) || 500),
         expiresAt: new Date(Date.now() + 365 * 86400000),
         isActive: true,

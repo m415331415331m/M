@@ -265,10 +265,10 @@ async function runIdempotentSeed(): Promise<void> {
       .values({
         key: 'app_versions',
         valueJson: {
-          customerAndroid: { version: '2.1.0', buildCode: 21, minRequired: '2.0.0', releaseNotes: 'SecureStore auth, Yemen YER pricing, order chat & wallet' },
-          driverAndroid: { version: '2.1.0', buildCode: 21, minRequired: '2.0.0', releaseNotes: 'Offline sync queue, KYC uploads, delivery OTP & proof' },
-          windowsDesktop: { version: '2.1.0', channel: 'stable', releaseNotes: 'Live Ops map, reports CSV/PDF, SysAdmin telemetry' },
-          centralApi: { version: '2.1.0', schema: 'v2-enterprise' },
+          customerAndroid: { version: '2.0.0', buildCode: 2, minRequired: '2.0.0', releaseNotes: 'SecureStore auth, Yemen YER pricing, order chat & wallet' },
+          driverAndroid: { version: '2.0.0', buildCode: 2, minRequired: '2.0.0', releaseNotes: 'Offline sync queue, KYC uploads, delivery OTP & proof' },
+          desktopWindows: { version: '2.0.0', build: 2, channel: 'stable', releaseNotes: 'Live Ops map, reports CSV/PDF, SysAdmin telemetry' },
+          centralApi: { version: '2.0.0', schema: 'v2-enterprise' },
         },
       })
       .onConflictDoNothing({ target: platformSettings.key });

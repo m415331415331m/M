@@ -632,6 +632,11 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       .where(eq(documents.id, docId))
       .returning();
 
+    if (!updated) {
+      res.status(404).json({ error: 'Document not found', errorAr: 'المستند غير موجود' });
+      return;
+    }
+
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: `DOCUMENT_${status}`,
@@ -668,6 +673,11 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       .set(patch)
       .where(eq(supportTickets.id, ticketId))
       .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Support ticket not found', errorAr: 'تذكرة الدعم غير موجودة' });
+      return;
+    }
 
     if (updated?.userId) {
       await db.insert(notifications).values({
@@ -806,11 +816,21 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     if (body.city) patch.city = String(body.city).trim();
     if (body.currencyCode) patch.currencyCode = String(body.currencyCode).trim().toUpperCase();
     if (typeof body.isActive === 'boolean') patch.isActive = body.isActive;
-    if (body.baseFee !== undefined) patch.baseFee = Number(body.baseFee).toFixed(2);
-    if (body.perKmFee !== undefined) patch.perKmFee = Number(body.perKmFee).toFixed(2);
-    if (body.radiusKm !== undefined) patch.radiusKm = Number(body.radiusKm);
+    if (body.baseFee !== undefined && Number.isFinite(Number(body.baseFee))) {
+      patch.baseFee = Number(body.baseFee).toFixed(2);
+    }
+    if (body.perKmFee !== undefined && Number.isFinite(Number(body.perKmFee))) {
+      patch.perKmFee = Number(body.perKmFee).toFixed(2);
+    }
+    if (body.radiusKm !== undefined && Number.isFinite(Number(body.radiusKm))) {
+      patch.radiusKm = Math.max(1, Number(body.radiusKm));
+    }
 
     const [updated] = await db.update(deliveryZones).set(patch).where(eq(deliveryZones.id, id)).returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Zone not found', errorAr: 'المنطقة غير موجودة' });
+      return;
+    }
     res.json({ zone: updated });
   });
 

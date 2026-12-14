@@ -2810,11 +2810,25 @@ export function CustomerWebsiteApp() {
             </p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               {[
-                { key: 'customerAndroid', title: 'MAWASIL CUSTOMER (Android)', pkg: 'com.mawasil.customer', src: '/apps/mawasil-customer' },
-                { key: 'driverAndroid', title: 'MAWASIL DRIVER (Android)', pkg: 'com.mawasil.driver', src: '/apps/mawasil-driver' },
-                { key: 'desktopWindows', title: 'MAWASIL DESKTOP (Windows)', pkg: 'com.mawasil.desktop', src: '/apps/mawasil-desktop' },
+                { key: 'customerAndroid', fallbackKey: 'customerAndroid', title: 'MAWASIL CUSTOMER (Android)', pkg: 'com.mawasil.customer', src: '/apps/mawasil-customer' },
+                { key: 'driverAndroid', fallbackKey: 'driverAndroid', title: 'MAWASIL DRIVER (Android)', pkg: 'com.mawasil.driver', src: '/apps/mawasil-driver' },
+                { key: 'desktopWindows', fallbackKey: 'windowsDesktop', title: 'MAWASIL DESKTOP (Windows)', pkg: 'com.mawasil.desktop', src: '/apps/mawasil-desktop' },
               ].map((appItem) => {
-                const verInfo = (siteConfig?.appVersions?.[appItem.key] ?? {}) as { version?: string; downloadUrl?: string; notes?: string };
+                const verInfo = (siteConfig?.appVersions?.[appItem.key] ??
+                  siteConfig?.appVersions?.[appItem.fallbackKey] ??
+                  {}) as {
+                  version?: string;
+                  downloadUrl?: string;
+                  apkUrl?: string;
+                  installerUrl?: string;
+                  releaseNotes?: string;
+                  notes?: string;
+                };
+                const rawUrl = (verInfo.downloadUrl || verInfo.apkUrl || verInfo.installerUrl || '').trim();
+                const safeDownloadUrl =
+                  rawUrl.startsWith('https://') || rawUrl.startsWith('http://') || rawUrl.startsWith('/')
+                    ? rawUrl
+                    : '';
                 return (
                   <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-3 flex flex-col justify-between">
                     <div className="space-y-2">
@@ -2822,13 +2836,13 @@ export function CustomerWebsiteApp() {
                       <h2 className="font-bold text-base text-[#0D0E11]">{appItem.title}</h2>
                       <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
                       <div className="text-xs text-stone-700">
-                        {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '1.0.0'}</span>
+                        {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.0.0'}</span>
                       </div>
                       <div className="text-[11px] text-stone-500 font-mono">{appItem.src}</div>
                     </div>
-                    {verInfo.downloadUrl ? (
+                    {safeDownloadUrl ? (
                       <a
-                        href={verInfo.downloadUrl}
+                        href={safeDownloadUrl}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"

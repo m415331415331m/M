@@ -546,18 +546,18 @@ export function CorporateWebsiteApp() {
               {/* Official Contact Metadata Card (strictly real configured values only) */}
               <div className="p-6 bg-white rounded-2xl border border-stone-200 space-y-3">
                 <h2 className="text-base font-bold text-[#0D0E11]">{t('بيانات التواصل المؤسسي المعتمدة', 'Configured Corporate Contact Details')}</h2>
-                {company.officialEmail || company.officialPhone || company.hqAddressAr || company.registrationNumber ? (
+                {company.officialEmail || company.supportEmail || company.officialPhone || company.supportPhone || company.hqAddressAr || company.registrationNumber || company.crNumber ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-stone-700">
-                    {company.officialEmail && (
+                    {(company.officialEmail || company.supportEmail) && (
                       <div className="flex items-center gap-2">
                         <Mail className="w-4 h-4 text-[#C59B27]" />
-                        <span>{company.officialEmail}</span>
+                        <span>{company.officialEmail || company.supportEmail}</span>
                       </div>
                     )}
-                    {company.officialPhone && (
+                    {(company.officialPhone || company.supportPhone) && (
                       <div className="flex items-center gap-2">
                         <Phone className="w-4 h-4 text-[#C59B27]" />
-                        <span dir="ltr">{company.officialPhone}</span>
+                        <span dir="ltr">{company.officialPhone || company.supportPhone}</span>
                       </div>
                     )}
                     {(company.hqAddressAr || company.hqAddressEn) && (
@@ -566,9 +566,9 @@ export function CorporateWebsiteApp() {
                         <span>{isAr ? company.hqAddressAr || company.hqAddressEn : company.hqAddressEn || company.hqAddressAr}</span>
                       </div>
                     )}
-                    {company.registrationNumber && (
+                    {(company.registrationNumber || company.crNumber) && (
                       <div className="sm:col-span-2 font-mono text-stone-500">
-                        {t('السجل التجاري:', 'CR Number:')} {company.registrationNumber}
+                        {t('السجل التجاري:', 'CR Number:')} {company.registrationNumber || company.crNumber}
                       </div>
                     )}
                   </div>

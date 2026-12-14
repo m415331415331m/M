@@ -1288,11 +1288,16 @@ export function AdminPortalApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/admin/settings', {
-                  method: 'POST',
-                  body: { key: 'delivery_defaults', valueJson: settingsForm },
-                });
-                setSuccessMsg(t('تم حفظ إعدادات المنصة والتسعير', 'Platform defaults saved'));
+                try {
+                  setErrorMsg('');
+                  await apiRequest('/api/admin/settings', {
+                    method: 'POST',
+                    body: { key: 'delivery_defaults', valueJson: settingsForm },
+                  });
+                  setSuccessMsg(t('تم حفظ إعدادات المنصة والتسعير', 'Platform defaults saved'));
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                }
               }}
               className="p-6 bg-white rounded-xl border border-stone-200 space-y-4"
             >
@@ -1359,11 +1364,23 @@ export function AdminPortalApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/admin/settings', {
-                  method: 'POST',
-                  body: { key: 'company_profile', valueJson: companyForm },
-                });
-                setSuccessMsg(t('تم حفظ بيانات الشركة الرسمية', 'Company profile saved'));
+                try {
+                  setErrorMsg('');
+                  await apiRequest('/api/admin/settings', {
+                    method: 'POST',
+                    body: {
+                      key: 'company_profile',
+                      valueJson: {
+                        ...companyForm,
+                        officialEmail: companyForm.supportEmail,
+                        officialPhone: companyForm.supportPhone,
+                      },
+                    },
+                  });
+                  setSuccessMsg(t('تم حفظ بيانات الشركة الرسمية', 'Company profile saved'));
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                }
               }}
               className="p-6 bg-white rounded-xl border border-stone-200 space-y-3"
             >
