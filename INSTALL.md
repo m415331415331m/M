@@ -6,7 +6,7 @@
 ```bash
 tar -xzf MAWASIL-Web-Production.tar.gz
 cd MAWASIL-Web-Production
-npm ci --omit=dev
+npm install --omit=dev --legacy-peer-deps
 npx drizzle-kit push --config=src/db/drizzle.config.ts
 npm run start
 ```

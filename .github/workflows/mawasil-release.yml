@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - mawasil-gold-release-fix
       - 'release/**'
     tags:
       - 'v*'
@@ -27,18 +28,22 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
-      - name: Install root dependencies
-        run: npm ci
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install root dependencies from bun.lock
+        run: bun install --frozen-lockfile
 
       - name: TypeScript & Lint verification
-        run: npm run lint
+        run: bun run lint
 
       - name: Run core unit tests & generate TEST_REPORT.md
         run: |
           set -o pipefail
-          npx tsx --test src/core/*.test.ts | tee unit-test-output.txt
+          bun x tsx --test src/core/*.test.ts | tee unit-test-output.txt
           {
             echo "# MAWASIL GOLD — CI Verification & Test Report"
             echo ""
@@ -47,7 +52,7 @@ jobs:
             echo "- Date (UTC): \`$(date -u '+%Y-%m-%d %H:%M:%SZ')\`"
             echo ""
             echo "## TypeScript & Production Web Build"
-            echo "- \`npm run lint\` (\`tsc --noEmit\`): PASSED"
+            echo "- \`bun run lint\` (\`tsc --noEmit\`): PASSED"
             echo ""
             echo "## Core Engine Unit Tests (\`src/core/*.test.ts\`)"
             echo '```text'
@@ -56,13 +61,12 @@ jobs:
           } > TEST_REPORT.md
 
       - name: Build production web bundle
-        run: npm run build
+        run: bun run build
 
       - name: Package MAWASIL-Web-Production archive
         run: |
-          mkdir -p web-stage/MAWASIL-Web-Production
-          cp -r dist server.ts package.json package-lock.json web-stage/MAWASIL-Web-Production/
           mkdir -p web-stage/MAWASIL-Web-Production/src
+          cp -r dist server.ts package.json bun.lock web-stage/MAWASIL-Web-Production/
           cp -r src/server src/db src/core src/middleware src/lib web-stage/MAWASIL-Web-Production/src/
           tar -C web-stage -czf MAWASIL-Web-Production.tar.gz MAWASIL-Web-Production
           test -s MAWASIL-Web-Production.tar.gz
@@ -100,7 +104,7 @@ jobs:
 
       - name: Install Customer App dependencies
         working-directory: apps/mawasil-customer
-        run: npm install --legacy-peer-deps
+        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
       - name: TypeScript check Customer App
         working-directory: apps/mawasil-customer
@@ -128,7 +132,8 @@ jobs:
           APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -s "$APK_PATH"
           cp "$APK_PATH" raw-customer.apk
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
             echo "$KS_B64" | base64 --decode > release.keystore
             "$BUILD_TOOLS/zipalign" -f -p 4 raw-customer.apk aligned-customer.apk
@@ -176,7 +181,7 @@ jobs:
 
       - name: Install Driver App dependencies
         working-directory: apps/mawasil-driver
-        run: npm install --legacy-peer-deps
+        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
       - name: TypeScript check Driver App
         working-directory: apps/mawasil-driver
@@ -204,7 +209,8 @@ jobs:
           APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -s "$APK_PATH"
           cp "$APK_PATH" raw-driver.apk
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
             echo "$KS_B64" | base64 --decode > release.keystore
             "$BUILD_TOOLS/zipalign" -f -p 4 raw-driver.apk aligned-driver.apk
@@ -243,7 +249,7 @@ jobs:
 
       - name: Install Desktop App dependencies
         working-directory: apps/mawasil-desktop
-        run: npm install
+        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
       - name: TypeScript check Desktop renderer & Electron main
         working-directory: apps/mawasil-desktop
@@ -253,6 +259,8 @@ jobs:
 
       - name: Build Electron + Vite + Windows NSIS Setup
         working-directory: apps/mawasil-desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run dist:win
 
       - name: Verify MAWASIL-Desktop-Setup.exe
@@ -273,7 +281,7 @@ jobs:
 
   publish-release:
     name: Publish MAWASIL GOLD — Stable Release
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
     needs: [verify-core-and-web, build-android-customer, build-android-driver, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
