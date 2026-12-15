@@ -9,11 +9,12 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { ShoppingBag } from 'lucide-react-native';
+import { Crown, ShoppingBag, X } from 'lucide-react-native';
 import { getMobileToken, getOfflineGpsQueue, mobileApi, setMobileToken } from './src/api/client';
 import { CustomerWorkspace } from './src/screens/CustomerWorkspace';
 import { DriverPendingScreen } from './src/screens/DriverPendingScreen';
 import { DriverWorkspace } from './src/screens/DriverWorkspace';
+import { PALETTE } from './src/theme';
 import {
   Address,
   AuthUser,
@@ -24,6 +25,7 @@ import {
   DriverOffer,
   DriverOrder,
   DriverProfile,
+  DriverTabKey,
   Lang,
   Product,
   SessionRecord,
@@ -65,6 +67,7 @@ export default function App() {
   const [cartModalVisible, setCartModalVisible] = useState(false);
 
   // Driver State
+  const [driverTab, setDriverTab] = useState<DriverTabKey>('home');
   const [driver, setDriver] = useState<DriverProfile | null>(null);
   const [driverActiveOrders, setDriverActiveOrders] = useState<DriverOrder[]>([]);
   const [driverHistoryOrders, setDriverHistoryOrders] = useState<DriverOrder[]>([]);
@@ -78,7 +81,6 @@ export default function App() {
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
 
   const loadAll = useCallback(async () => {
-    setLoading(true);
     try {
       const [cfg, zonesRes] = await Promise.all([
         mobileApi<SiteConfig>('/api/public/site-config'),
@@ -205,36 +207,53 @@ export default function App() {
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(''), 5500);
+    return () => clearTimeout(timer);
+  }, [message]);
+
   const handleSignOut = async () => {
     await mobileApi('/api/auth/logout', { method: 'POST' }).catch(() => {});
     await setMobileToken(null);
     setUser(null);
     setDriver(null);
     setCustomerOrders([]);
+    setCart([]);
     setCustomerTab('home');
+    setDriverTab('home');
     await loadAll();
   };
 
   const isDriverMode = user?.roleCode === 'DRIVER' && driver !== null;
   const isDriverApproved = isDriverMode && driver?.verificationStatus === 'APPROVED';
+  const totalCartItems = cart.reduce((s, c) => s + c.quantity, 0);
+  const isErrorMsg = /خطأ|فشل|غير|مرفوض|error|failed|invalid|denied|unavailable|required/i.test(message);
 
   return (
     <SafeAreaView style={[styles.container, isDriverMode && styles.containerDark]}>
       <StatusBar style="light" />
 
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.brand}>MAWASIL GOLD</Text>
-          <Text style={styles.roleCaption}>
-            {isDriverMode
-              ? t('وضع المندوب الميداني', 'Field Driver Mode')
-              : user
-                ? t('حساب العميل', 'Customer Account')
-                : t('تطبيق مواصل الموحد', 'Unified Delivery & Commerce')}
-          </Text>
+      <View style={[styles.header, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+        <View style={[styles.brandCluster, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+          <View style={styles.crestBox}>
+            <Crown color={PALETTE.gold} size={17} />
+          </View>
+          <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+            <Text style={styles.brand}>MAWASIL GOLD</Text>
+            <Text style={styles.roleCaption}>
+              {isDriverMode
+                ? driver?.isOnline
+                  ? t('مندوب توصيل · متصل بالشبكة', 'Courier · Online Dispatch')
+                  : t('مندوب توصيل · غير متصل', 'Courier · Offline')
+                : user
+                  ? `${user.fullName} · ${selectedCity || siteConfig?.deliveryDefaults.defaultCity || t('صنعاء', 'Sanaa')}`
+                  : t('التسوق والتوصيل الفاخر', 'Luxury Commerce & Delivery')}
+            </Text>
+          </View>
         </View>
 
-        <View style={styles.headerActions}>
+        <View style={[styles.headerActions, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
           <Pressable
             onPress={() => {
               const next = isAr ? 'en' : 'ar';
@@ -247,10 +266,13 @@ export default function App() {
           </Pressable>
 
           {!isDriverMode && (
-            <Pressable onPress={() => setCartModalVisible(true)} style={styles.cartBtn}>
-              <ShoppingBag color="#0D0E11" size={14} />
-              <Text style={styles.cartBtnText}>
-                {cart.reduce((s, c) => s + c.quantity, 0)}
+            <Pressable
+              onPress={() => setCartModalVisible(true)}
+              style={[styles.cartBtn, totalCartItems === 0 && styles.cartBtnIdle]}
+            >
+              <ShoppingBag color={totalCartItems > 0 ? PALETTE.obsidian : PALETTE.gold} size={15} />
+              <Text style={[styles.cartBtnText, totalCartItems === 0 && styles.cartBtnTextIdle]}>
+                {totalCartItems}
               </Text>
             </Pressable>
           )}
@@ -266,14 +288,27 @@ export default function App() {
       )}
 
       {!!message && (
-        <Pressable onPress={() => setMessage('')} style={styles.toastBanner}>
-          <Text style={styles.toastText}>{message}</Text>
+        <Pressable
+          onPress={() => setMessage('')}
+          style={[
+            styles.toastBanner,
+            isErrorMsg && styles.toastBannerError,
+            { flexDirection: isAr ? 'row-reverse' : 'row' },
+          ]}
+        >
+          <Text style={[styles.toastText, isErrorMsg && styles.toastTextError, { flex: 1, textAlign: isAr ? 'right' : 'left' }]}>
+            {message}
+          </Text>
+          <X color={isErrorMsg ? '#FCA5A5' : PALETTE.gold} size={15} />
         </Pressable>
       )}
 
       {loading ? (
         <View style={styles.centerBox}>
-          <ActivityIndicator color="#C59B27" size="large" />
+          <ActivityIndicator color={PALETTE.goldBtn} size="large" />
+          <Text style={[styles.loadingCaption, isDriverMode && { color: '#9CA3AF' }]}>
+            {t('جاري الاتصال بالخادم وتحديث البيانات...', 'Syncing live server state...')}
+          </Text>
         </View>
       ) : isDriverMode && driver ? (
         isDriverApproved ? (
@@ -281,6 +316,8 @@ export default function App() {
             lang={lang}
             user={user!}
             driver={driver}
+            activeTab={driverTab}
+            setActiveTab={setDriverTab}
             activeOrders={driverActiveOrders}
             historyOrders={driverHistoryOrders}
             offers={driverOffers}
@@ -350,45 +387,78 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#FAF9F7' },
-  containerDark: { backgroundColor: '#0D0E11' },
+  container: { flex: 1, backgroundColor: PALETTE.cream },
+  containerDark: { backgroundColor: PALETTE.obsidian },
   header: {
-    backgroundColor: '#0D0E11',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    flexDirection: 'row',
+    backgroundColor: PALETTE.obsidian,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     justifyContent: 'space-between',
     alignItems: 'center',
     borderBottomWidth: 1,
-    borderBottomColor: '#23262E',
+    borderBottomColor: '#222630',
   },
-  brand: { color: '#D4AF37', fontSize: 16, fontWeight: '700', letterSpacing: 0.4 },
+  brandCluster: { alignItems: 'center', gap: 10, flex: 1 },
+  crestBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#1B1A14',
+    borderWidth: 1,
+    borderColor: PALETTE.goldBtn,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brand: { color: PALETTE.gold, fontSize: 15, fontWeight: '800', letterSpacing: 0.6 },
   roleCaption: { color: '#9CA3AF', fontSize: 11, marginTop: 1 },
-  headerActions: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  headerActions: { gap: 8, alignItems: 'center' },
   langBtn: {
     minHeight: 38,
     minWidth: 44,
-    borderColor: '#3A3D45',
+    borderColor: '#373C47',
+    backgroundColor: '#151820',
     borderWidth: 1,
-    borderRadius: 8,
+    borderRadius: 10,
     paddingHorizontal: 10,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  langBtnText: { color: '#FAF9F7', fontSize: 12, fontWeight: '600' },
+  langBtnText: { color: '#FAF9F7', fontSize: 12, fontWeight: '700' },
   cartBtn: {
     minHeight: 38,
-    backgroundColor: '#C59B27',
-    borderRadius: 8,
-    paddingHorizontal: 12,
+    minWidth: 50,
+    backgroundColor: PALETTE.goldBtn,
+    borderRadius: 10,
+    paddingHorizontal: 11,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    gap: 5,
   },
-  cartBtnText: { color: '#0D0E11', fontSize: 13, fontWeight: '700' },
+  cartBtnIdle: {
+    backgroundColor: '#181A20',
+    borderWidth: 1,
+    borderColor: '#343844',
+  },
+  cartBtnText: { color: PALETTE.obsidian, fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  cartBtnTextIdle: { color: PALETTE.gold },
   maintBanner: { backgroundColor: '#7F1D1D', padding: 10 },
   maintText: { color: '#FEF2F2', fontSize: 12, textAlign: 'center', fontWeight: '700' },
-  toastBanner: { backgroundColor: '#FEF3C7', padding: 10, borderBottomWidth: 1, borderBottomColor: '#F59E0B' },
-  toastText: { color: '#141519', fontSize: 12, fontWeight: '600', textAlign: 'center' },
-  centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  toastBanner: {
+    backgroundColor: '#14171D',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: PALETTE.goldBtn,
+    alignItems: 'center',
+    gap: 10,
+  },
+  toastBannerError: {
+    backgroundColor: '#2B1215',
+    borderBottomColor: '#DC2626',
+  },
+  toastText: { color: '#FAF9F7', fontSize: 12, fontWeight: '600', lineHeight: 18 },
+  toastTextError: { color: '#FECACA' },
+  centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
+  loadingCaption: { color: PALETTE.inkMuted, fontSize: 13, fontWeight: '600' },
 });

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ImageBackground, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { ShieldAlert, UploadCloud, RefreshCw, LogOut } from 'lucide-react-native';
+import { CheckCircle2, FileText, LogOut, RefreshCw, Send, ShieldAlert, UploadCloud } from 'lucide-react-native';
 import { mobileApi } from '../api/client';
+import { PALETTE, UI_IMAGES } from '../theme';
 import { AuthUser, DriverDocument, DriverProfile, Lang } from '../types';
 
 interface DriverPendingScreenProps {
@@ -26,6 +27,8 @@ export function DriverPendingScreen({
 }: DriverPendingScreenProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
+  const textAlign = isAr ? 'right' : 'left';
+  const rowDir = isAr ? 'row-reverse' : 'row';
 
   const [docType, setDocType] = useState<'NATIONAL_ID' | 'DRIVING_LICENSE' | 'VEHICLE_REGISTRATION'>('NATIONAL_ID');
   const [uploading, setUploading] = useState(false);
@@ -70,91 +73,117 @@ export function DriverPendingScreen({
   };
 
   const isRejected = driver.verificationStatus === 'REJECTED';
+  const requiredDocs = [
+    { id: 'NATIONAL_ID' as const, ar: 'الهوية الوطنية', en: 'National ID' },
+    { id: 'DRIVING_LICENSE' as const, ar: 'رخصة القيادة', en: 'Driving License' },
+    { id: 'VEHICLE_REGISTRATION' as const, ar: 'استمارة المركبة', en: 'Vehicle Registration' },
+  ];
 
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-      <View style={[styles.statusCard, isRejected && styles.rejectedCard]}>
-        <View style={styles.statusHeader}>
-          <ShieldAlert color={isRejected ? '#FCA5A5' : '#D4AF37'} size={24} />
-          <Text style={styles.statusTitle}>
-            {isRejected
-              ? t('حساب المندوب مرفوض — يرجى استكمال الوثائق', 'Driver Account Rejected — Action Required')
-              : t('بانتظار مراجعة واعتماد الإدارة', 'Account Pending KYC Approval')}
-          </Text>
-        </View>
-        <Text style={styles.statusDesc}>
-          {isRejected
-            ? t(
-                'تم رفض طلب التفعيل من إدارة العمليات. يرجى إعادة رفع مستندات واضحة أو التواصل مع الدعم.',
-                'Your onboarding request was rejected. Re-upload clear KYC documents or contact operations support.',
-              )
-            : t(
-                'لا يمكنك استقبال طلبات التوصيل أو تفعيل حالة الاتصال إلا بعد رفع وثائق الهوية والمركبة واعتمادها من إدارة العمليات.',
-                'Dispatch offers and online shifts remain locked until your identity and vehicle documents are verified by Operations Admin.',
-              )}
-        </Text>
-        <Text style={styles.metaLine}>
-          {user.fullName} · {driver.vehicleType} ({driver.plateNumber || '—'})
-        </Text>
-        <Text style={styles.metaBadge}>
-          {t('حالة التحقق الحالية', 'Current KYC Status')}: {driver.verificationStatus}
-        </Text>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>{t('رفع مستندات التوثيق (KYC)', 'Upload KYC Verification Documents')}</Text>
-        <View style={styles.docTypeRow}>
-          {[
-            { id: 'NATIONAL_ID' as const, ar: 'الهوية الوطنية', en: 'National ID' },
-            { id: 'DRIVING_LICENSE' as const, ar: 'رخصة القيادة', en: 'Driving License' },
-            { id: 'VEHICLE_REGISTRATION' as const, ar: 'استمارة المركبة', en: 'Vehicle Reg.' },
-          ].map((dt) => (
-            <Pressable
-              key={dt.id}
-              onPress={() => setDocType(dt.id)}
-              style={[styles.typeBtn, docType === dt.id && styles.typeBtnActive]}
-            >
-              <Text style={[styles.typeText, docType === dt.id && styles.typeTextActive]}>
-                {isAr ? dt.ar : dt.en}
+      <ImageBackground
+        source={UI_IMAGES.courierCockpit}
+        resizeMode="cover"
+        style={styles.heroCard}
+        imageStyle={{ borderRadius: 20 }}
+      >
+        <View style={[styles.heroScrim, isRejected && styles.rejectedScrim]}>
+          <View style={[styles.statusHeader, { flexDirection: rowDir }]}>
+            <View style={[styles.alertCircle, isRejected && { backgroundColor: '#451A1A' }]}>
+              <ShieldAlert color={isRejected ? '#FCA5A5' : PALETTE.gold} size={22} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.statusTitle, { textAlign }]}>
+                {isRejected
+                  ? t('حساب المندوب مرفوض — يرجى تصحيح الوثائق', 'KYC Rejected — Re-submission Required')
+                  : t('بانتظار مراجعة واعتماد الإدارة', 'Pending Operations KYC Approval')}
               </Text>
-            </Pressable>
-          ))}
+              <Text style={[styles.metaLine, { textAlign }]}>
+                {user.fullName} · {driver.vehicleType} ({driver.plateNumber || '—'})
+              </Text>
+            </View>
+          </View>
+
+          <Text style={[styles.statusDesc, { textAlign }]}>
+            {isRejected
+              ? t(
+                  'تم رفض طلب التفعيل من إدارة العمليات. يرجى إعادة رفع مستندات واضحة أو مراسلة الدعم.',
+                  'Your onboarding was declined. Re-upload clear KYC documents or contact support.',
+                )
+              : t(
+                  'تبقى عروض التوصيل وحالة الاتصال مقفلة أمنياً حتى يتم التحقق من هويتك ورخصة القيادة واعتماد الحساب.',
+                  'Dispatch offers and online shifts remain locked until Operations Admin verifies your identity documents.',
+                )}
+          </Text>
+
+          <View style={[styles.kycPillRow, { flexDirection: rowDir }]}>
+            <Text style={styles.metaBadge}>
+              {t('الحالة الحالية', 'Current Status')}: {driver.verificationStatus}
+            </Text>
+          </View>
+        </View>
+      </ImageBackground>
+
+      {/* Checklist & Upload Card */}
+      <View style={styles.card}>
+        <Text style={[styles.cardTitle, { textAlign }]}>{t('قائمة وثائق التوثيق المطلوبة (KYC)', 'Required Verification Documents')}</Text>
+
+        <View style={{ gap: 8 }}>
+          {requiredDocs.map((item) => {
+            const matched = docs.find((d) => d.docType === item.id);
+            const active = docType === item.id;
+            const approved = matched?.status === 'APPROVED';
+
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() => setDocType(item.id)}
+                style={[styles.docChecklistRow, active && styles.docChecklistRowActive, { flexDirection: rowDir }]}
+              >
+                <View style={[styles.docLeft, { flexDirection: rowDir }]}>
+                  {approved ? (
+                    <CheckCircle2 color={PALETTE.emerald} size={18} />
+                  ) : (
+                    <FileText color={active ? PALETTE.gold : '#9CA3AF'} size={18} />
+                  )}
+                  <Text style={[styles.docName, active && { color: PALETTE.gold }]}>
+                    {isAr ? item.ar : item.en}
+                  </Text>
+                </View>
+                <Text style={[styles.docStatus, approved && { color: '#34D399' }]}>
+                  {matched ? matched.status : t('مطلوب الرفع', 'Missing')}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
-        <Pressable disabled={uploading} onPress={uploadKycDoc} style={styles.goldBtn}>
-          <UploadCloud color="#0D0E11" size={18} />
+        <Pressable disabled={uploading} onPress={uploadKycDoc} style={[styles.goldBtn, { flexDirection: rowDir }]}>
+          <UploadCloud color={PALETTE.obsidian} size={18} />
           <Text style={styles.goldBtnText}>
-            {uploading ? t('جاري الرفع...', 'Uploading...') : t('اختيار ورفع صورة المستند', 'Pick & Upload Document')}
+            {uploading
+              ? t('جاري رفع الصورة للخادم...', 'Uploading Document...')
+              : t('اختيار ورفع صورة المستند المحدد', 'Pick & Upload Selected Document')}
           </Text>
         </Pressable>
-
-        {docs.length === 0 ? (
-          <Text style={styles.muted}>{t('لم تقم برفع أي مستندات بعد.', 'No documents uploaded yet.')}</Text>
-        ) : (
-          docs.map((d) => (
-            <View key={d.id} style={styles.docRow}>
-              <Text style={styles.docName}>{d.docType}</Text>
-              <Text style={styles.docStatus}>{d.status}</Text>
-            </View>
-          ))
-        )}
       </View>
 
+      {/* Support Ticket */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>{t('استفسار أو مراسلة الإدارة', 'Contact Operations Support')}</Text>
+        <Text style={[styles.cardTitle, { textAlign }]}>{t('مراسلة إدارة العمليات', 'Contact Operations Support')}</Text>
         <TextInput
           value={supportForm.subject}
           onChangeText={(v) => setSupportForm({ ...supportForm, subject: v })}
           placeholder={t('الموضوع', 'Subject')}
           placeholderTextColor="#9CA3AF"
-          style={styles.input}
+          style={[styles.input, { textAlign }]}
         />
         <TextInput
           value={supportForm.message}
           onChangeText={(v) => setSupportForm({ ...supportForm, message: v })}
-          placeholder={t('تفاصيل الرسالة', 'Message')}
+          placeholder={t('تفاصيل الاستفسار', 'Message details')}
           placeholderTextColor="#9CA3AF"
-          style={styles.input}
+          style={[styles.input, { textAlign }]}
         />
         <Pressable
           onPress={async () => {
@@ -166,18 +195,19 @@ export function DriverPendingScreen({
               onMessage((err as Error).message);
             }
           }}
-          style={styles.outlineBtn}
+          style={[styles.outlineBtn, { flexDirection: rowDir, gap: 8 }]}
         >
-          <Text style={styles.outlineBtnText}>{t('إرسال تذكرة دعم', 'Send Ticket')}</Text>
+          <Send color="#FAF9F7" size={15} />
+          <Text style={styles.outlineBtnText}>{t('إرسال تذكرة دعم', 'Send Support Ticket')}</Text>
         </Pressable>
       </View>
 
-      <View style={styles.actionsRow}>
-        <Pressable onPress={() => onReload()} style={[styles.goldBtn, { flex: 1 }]}>
-          <RefreshCw color="#0D0E11" size={16} />
+      <View style={[styles.actionsRow, { flexDirection: rowDir }]}>
+        <Pressable onPress={() => onReload()} style={[styles.goldBtn, { flex: 1, flexDirection: rowDir }]}>
+          <RefreshCw color={PALETTE.obsidian} size={16} />
           <Text style={styles.goldBtnText}>{t('تحديث حالة الاعتماد', 'Refresh Status')}</Text>
         </Pressable>
-        <Pressable onPress={() => onSignOut()} style={[styles.rejectBtn, { flex: 1 }]}>
+        <Pressable onPress={() => onSignOut()} style={[styles.rejectBtn, { flex: 1, flexDirection: rowDir }]}>
           <LogOut color="#FCA5A5" size={16} />
           <Text style={styles.rejectBtnText}>{t('تسجيل الخروج', 'Sign Out')}</Text>
         </Pressable>
@@ -187,96 +217,96 @@ export function DriverPendingScreen({
 }
 
 const styles = StyleSheet.create({
-  scroll: { flex: 1, backgroundColor: '#0D0E11' },
-  content: { padding: 16, gap: 14 },
-  statusCard: {
-    backgroundColor: '#1B1A14',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#C59B27',
-    padding: 16,
-    gap: 8,
-  },
-  rejectedCard: { backgroundColor: '#2A1215', borderColor: '#EF4444' },
-  statusHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  statusTitle: { color: '#FAF9F7', fontSize: 16, fontWeight: '700', flex: 1 },
-  statusDesc: { color: '#D1D5DB', fontSize: 13, lineHeight: 20 },
-  metaLine: { color: '#9CA3AF', fontSize: 12 },
-  metaBadge: { color: '#D4AF37', fontSize: 13, fontWeight: '700' },
-  card: {
-    backgroundColor: '#16181D',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#272A33',
+  scroll: { flex: 1, backgroundColor: PALETTE.obsidian },
+  content: { padding: 14, gap: 14, paddingBottom: 28 },
+  heroCard: { minHeight: 196, borderRadius: 20, overflow: 'hidden', borderWidth: 1, borderColor: PALETTE.goldBtn },
+  heroScrim: {
+    flex: 1,
+    backgroundColor: 'rgba(13, 14, 17, 0.80)',
     padding: 16,
     gap: 10,
-  },
-  cardTitle: { color: '#FAF9F7', fontSize: 15, fontWeight: '700' },
-  muted: { color: '#9CA3AF', fontSize: 12 },
-  docTypeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  typeBtn: {
-    minHeight: 42,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#374151',
-    justifyContent: 'center',
-  },
-  typeBtnActive: { borderColor: '#D4AF37', backgroundColor: '#242014' },
-  typeText: { color: '#D1D5DB', fontSize: 12, fontWeight: '600' },
-  typeTextActive: { color: '#D4AF37', fontWeight: '700' },
-  docRow: {
-    flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#23262E',
   },
-  docName: { color: '#FAF9F7', fontSize: 13, fontWeight: '600' },
-  docStatus: { color: '#D4AF37', fontSize: 12, fontWeight: '700' },
+  rejectedScrim: { backgroundColor: 'rgba(42, 16, 18, 0.88)' },
+  statusHeader: { alignItems: 'center', gap: 12 },
+  alertCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#252114',
+    borderWidth: 1,
+    borderColor: PALETTE.goldBtn,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  statusTitle: { color: '#FAF9F7', fontSize: 16, fontWeight: '800' },
+  metaLine: { color: '#D1D5DB', fontSize: 12, marginTop: 2 },
+  statusDesc: { color: '#D1D5DB', fontSize: 12, lineHeight: 19 },
+  kycPillRow: { alignItems: 'center' },
+  metaBadge: { color: PALETTE.gold, fontSize: 12, fontWeight: '800' },
+  card: {
+    backgroundColor: PALETTE.obsidianSurface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: PALETTE.obsidianBorder,
+    padding: 16,
+    gap: 12,
+  },
+  cardTitle: { color: '#FAF9F7', fontSize: 15, fontWeight: '800' },
+  docChecklistRow: {
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2D313C',
+    backgroundColor: '#111318',
+    paddingHorizontal: 12,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  docChecklistRowActive: { borderColor: PALETTE.goldBtn, backgroundColor: '#1E1B12' },
+  docLeft: { alignItems: 'center', gap: 10 },
+  docName: { color: '#FAF9F7', fontSize: 13, fontWeight: '700' },
+  docStatus: { color: PALETTE.gold, fontSize: 11, fontWeight: '800' },
   input: {
     minHeight: 46,
-    backgroundColor: '#0D0E11',
+    backgroundColor: PALETTE.obsidian,
     borderWidth: 1,
     borderColor: '#374151',
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     color: '#FAF9F7',
     fontSize: 13,
   },
   goldBtn: {
-    minHeight: 46,
-    backgroundColor: '#C59B27',
-    borderRadius: 10,
-    flexDirection: 'row',
+    minHeight: 48,
+    backgroundColor: PALETTE.goldBtn,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 14,
   },
-  goldBtnText: { color: '#0D0E11', fontSize: 13, fontWeight: '700' },
+  goldBtnText: { color: PALETTE.obsidian, fontSize: 13, fontWeight: '800' },
   outlineBtn: {
-    minHeight: 44,
+    minHeight: 46,
     borderWidth: 1,
     borderColor: '#4B5563',
-    borderRadius: 10,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 14,
   },
-  outlineBtnText: { color: '#FAF9F7', fontSize: 13, fontWeight: '600' },
+  outlineBtnText: { color: '#FAF9F7', fontSize: 13, fontWeight: '700' },
   rejectBtn: {
-    minHeight: 46,
+    minHeight: 48,
     borderWidth: 1,
     borderColor: '#EF4444',
-    borderRadius: 10,
-    flexDirection: 'row',
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 14,
   },
-  rejectBtnText: { color: '#FCA5A5', fontSize: 13, fontWeight: '700' },
-  actionsRow: { flexDirection: 'row', gap: 10, marginBottom: 16 },
+  rejectBtnText: { color: '#FCA5A5', fontSize: 13, fontWeight: '800' },
+  actionsRow: { gap: 10, marginBottom: 10 },
 });

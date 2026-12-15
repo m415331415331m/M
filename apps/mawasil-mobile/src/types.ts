@@ -41,6 +41,22 @@ export interface DeliveryZone {
   currencyCode: string;
 }
 
+export interface StoreCategory {
+  id: number;
+  nameAr: string;
+  nameEn: string;
+  slug: string;
+  sortOrder?: number;
+}
+
+export interface StoreReview {
+  id: number;
+  merchantRating: number;
+  courierRating?: number;
+  comment: string;
+  createdAt?: string;
+}
+
 export interface Store {
   id: number;
   nameAr: string;
@@ -48,15 +64,22 @@ export interface Store {
   slug: string;
   type: string;
   city: string;
+  district?: string;
+  addressText?: string;
+  workingHours?: string;
   currencyCode: string;
   descriptionAr: string;
   descriptionEn: string;
   imageUrl: string;
+  logoUrl?: string;
   deliveryFee: string;
   minOrderAmount: string;
   prepTimeMins: number;
   ratingAvg: string;
   isOpen: boolean;
+  isTemporarilyClosed?: boolean;
+  closureReason?: string;
+  acceptedPaymentMethodsJson?: string[];
   lat: number;
   lng: number;
 }
@@ -73,6 +96,7 @@ export interface ProductOption {
 
 export interface Product {
   id: number;
+  categoryId?: number;
   nameAr: string;
   nameEn: string;
   descriptionAr: string;
@@ -80,11 +104,20 @@ export interface Product {
   ingredientsAr?: string;
   ingredientsEn?: string;
   allergens?: string;
+  imageUrl?: string;
   price: string;
   compareAtPrice?: string | null;
   stockQty: number;
   isAvailable: boolean;
   optionsJson?: ProductOption[];
+}
+
+export interface QuotePreview {
+  subtotal: number;
+  deliveryFee: number;
+  discountAmount: number;
+  totalAmount: number;
+  currencyCode?: string;
 }
 
 export interface CustomerOrder {
