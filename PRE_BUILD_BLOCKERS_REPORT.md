@@ -1,0 +1,13 @@
+# MAWASIL GOLD — Pre-Build Blockers & Release Readiness Report
+
+## Resolved Blockers (Fixed & Verified Prior to Release)
+1. **Desktop Merchant Branch & Staff `404` Errors**: `MerchantWorkspace.tsx` previously queried non-existent `GET /api/merchant/stores` and `GET /api/merchant/staff` and sent `DELETE` to `/api/merchant/staff/:id`. Fixed to read `stores` and `staff` from `/api/merchant/my-store` and toggle staff via `PATCH /api/merchant/staff/:id`; verified `0` console errors in Playwright.
+2. **Unverified Driver Offers Access**: `GET /api/driver/offers` previously returned `200 { offers: [] }` for pending KYC drivers instead of rejecting access. Fixed to return `403`, and updated `apps/mawasil-mobile/App.tsx` to skip operational polling until `driver.verificationStatus === 'APPROVED'`.
+3. **SysAdmin Over-Permissive Role Guard**: `/api/sysadmin/*` previously allowed `ADMIN` alongside `SUPER_ADMIN`. Fixed to `requireRole('SUPER_ADMIN')` and verified via E2E assertion.
+4. **Public Web Internal Portal Exposure**: `src/App.tsx`, `CustomerWebsiteApp.tsx`, and `CorporateWebsiteApp.tsx` previously rendered or linked to `/merchant`, `/admin`, and `/sysadmin`. Consolidated strictly to Public Storefront + Corporate Portal + `DesktopRequiredNotice` on restricted paths, and `expectedPortal: 'WEB'` enforced on login.
+5. **Cross-Origin Requests for Electron/Expo**: Added explicit `/api` CORS & `OPTIONS` preflight handling in `server.ts` for Electron (`file://`) and Expo (`localhost`) clients.
+6. **Legacy Mobile Apps Cleanup & CI Alignment**: Removed obsolete `apps/mawasil-customer` and `apps/mawasil-driver`; updated `.github/workflows/mawasil-release.yml`, `src/server/seed.ts` (`app_versions` migration), `CHANGELOG.md`, and `INSTALL.md` to `MAWASIL-Mobile.apk` (`com.mawasil.app`) and `MAWASIL-Desktop-Setup.exe` (`com.mawasil.desktop`).
+
+## Environment Capabilities & Binary Packaging Boundary
+- **Container Scope**: This Linux container validates backend TypeScript/Express/PostgreSQL, E2E integration, Web Vite production build, Desktop Electron + Vite TypeScript & renderer builds, Mobile TypeScript, Expo Metro web export, and `expo prebuild --platform android` configuration generation (`com.mawasil.app`).
+- **Native Binary Targets (Produced by CI)**: Final signed Android `.apk` (`MAWASIL-Mobile.apk`) and Windows NSIS installer (`MAWASIL-Desktop-Setup.exe`) require Android Gradle SDK (`ubuntu-latest`) and Windows Electron Builder (`windows-latest`), both configured cleanly in `.github/workflows/mawasil-release.yml` and ready to execute upon push/workflow dispatch to `https://github.com/m415331415331m/M`. No local `.git` remote push is possible from inside this container because `.git` is not initialized in the workspace.

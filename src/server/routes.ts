@@ -648,6 +648,27 @@ export function createApiRouter() {
       });
       return;
     }
+    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'Management accounts sign in through MAWASIL Desktop Console',
+        errorAr: 'حسابات المتاجر والإدارة تسجل الدخول عبر برنامج سطح المكتب MAWASIL Desktop',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'DESKTOP' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'Desktop console is restricted to Merchant, Operations Admin, and System Admin roles',
+        errorAr: 'تطبيق سطح المكتب مخصص للتجار وإدارة العمليات وإدارة النظام فقط',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'WEB' && roleCode !== 'CUSTOMER') {
+      res.status(403).json({
+        error: 'Public web portal is restricted to Customer accounts. Partners and staff use MAWASIL Desktop or Mobile.',
+        errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب MAWASIL Desktop، وللمندوب تطبيق الجوال.',
+      });
+      return;
+    }
 
     const signed = signSessionToken({
       userId: record.user.id,
@@ -2391,14 +2412,56 @@ export function createApiRouter() {
     }
 
     const [updated] = await db.transaction(async (tx) => {
+      const shouldRefundWallet =
+        targetStatus === 'REJECTED' &&
+        order.paymentMethod === 'WALLET' &&
+        order.paymentStatus === 'PAID';
+
       const patch: Partial<typeof orders.$inferInsert> = {
         status: targetStatus,
+        paymentStatus: shouldRefundWallet ? 'REFUNDED' : order.paymentStatus,
         updatedAt: new Date(),
       };
       if (options.prepMinutes) patch.prepMinutes = options.prepMinutes;
       if (options.rejectionReason) patch.rejectionReason = options.rejectionReason;
 
       const updatedRows = await tx.update(orders).set(patch).where(eq(orders.id, order.id)).returning();
+
+      if (targetStatus === 'REJECTED' && !['REJECTED', 'CANCELLED', 'DELIVERED'].includes(order.status)) {
+        const rejItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+        for (const item of rejItems) {
+          if (item.productId) {
+            await tx
+              .update(products)
+              .set({ stockQty: sql`${products.stockQty} + ${item.quantity}` })
+              .where(eq(products.id, item.productId));
+          }
+        }
+      }
+
+      const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+      if (shouldRefundWallet && cust?.userId) {
+        const custWallet = await ensureWalletForUser(cust.userId, order.currencyCode);
+        const refundAmt = Number(order.totalAmount || 0);
+        if (refundAmt > 0) {
+          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+          const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+          await tx
+            .update(wallets)
+            .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+            .where(eq(wallets.id, custWallet.id));
+
+          await tx.insert(walletTransactions).values({
+            walletId: custWallet.id,
+            type: 'CREDIT',
+            amount: refundAmt.toFixed(2),
+            referenceType: 'ORDER_REJECT_REFUND',
+            referenceId: order.orderNumber,
+            note: `استرداد تلقائي لرصيد المحفظة عند رفض الطلب ${order.orderNumber}`,
+          });
+        }
+        await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, order.id));
+      }
 
       await tx.insert(statusHistory).values({
         orderId: order.id,
@@ -2409,7 +2472,6 @@ export function createApiRouter() {
         note: options.note,
       });
 
-      const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
       if (cust?.userId) {
         await tx.insert(notifications).values({
           userId: cust.userId,
@@ -2537,6 +2599,9 @@ export function createApiRouter() {
         return;
       }
 
+      const defaults = await getPlatformDeliveryDefaults();
+      const defaultMaxDiscount = defaults.currencyCode === 'YER' ? 5000 : 50;
+
       const [created] = await db
         .insert(coupons)
         .values({
@@ -2545,7 +2610,7 @@ export function createApiRouter() {
           discountType: body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
           discountValue: Number(body.discountValue).toFixed(2),
           minOrderAmount: (Number(body.minOrderAmount) || 0).toFixed(2),
-          maxDiscount: (Number(body.maxDiscount) || 50).toFixed(2),
+          maxDiscount: (Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
           usageLimit: Math.max(1, Number(body.usageLimit) || 100),
           expiresAt: body.expiresAt ? new Date(body.expiresAt) : new Date(Date.now() + 90 * 86400000),
           isActive: true,
@@ -2797,6 +2862,13 @@ export function createApiRouter() {
     async (req: AuthRequest, res) => {
       const drv = await getOrRequireDriver(req, res);
       if (!drv) return;
+      if (drv.verificationStatus !== 'APPROVED') {
+        res.status(403).json({
+          error: 'Driver account is pending KYC approval',
+          errorAr: 'حساب المندوب بانتظار المراجعة والاعتماد',
+        });
+        return;
+      }
 
       const offers = await getDriverLatestOffers(drv.id);
       if (offers.length === 0) {
@@ -3540,6 +3612,14 @@ export function createApiRouter() {
   registerUploadsAndExtraAuthRoutes(router);
   registerEnterpriseAddonRoutes(router);
   registerSysAdminRoutes(router);
+
+  // Explicit JSON 404 handler so unmatched /api/* paths never fall through to SPA HTML
+  router.use((req, res) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      errorAr: 'مسار الواجهة البرمجية المطلوب غير موجود',
+    });
+  });
 
   // Express error logger into system_errors table
   router.use(async (err: Error, req: AuthRequest, res: express.Response, _next: express.NextFunction) => {

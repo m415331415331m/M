@@ -27,7 +27,7 @@ import { expireStaleOffersForOrder } from './dispatchService.ts';
 import { wsHub } from './wsHub.ts';
 
 export function registerSysAdminRoutes(router: express.Router) {
-  const onlySysAdmin = [requireAuth, requireRole('ADMIN', 'SUPER_ADMIN')] as const;
+  const onlySysAdmin = [requireAuth, requireRole('SUPER_ADMIN')] as const;
 
   router.get('/sysadmin/overview', ...onlySysAdmin, async (_req, res) => {
     const start = Date.now();

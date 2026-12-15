@@ -26,9 +26,9 @@ async function runIdempotentSeed(): Promise<void> {
   await db.transaction(async (tx) => {
     // 1. Standard RBAC roles
     const roleSeed = [
-      { code: 'CUSTOMER', nameAr: 'عميل', nameEn: 'Customer', description: 'Customer ordering via Web or MAWASIL CUSTOMER Android app' },
-      { code: 'DRIVER', nameAr: 'مندوب توصيل', nameEn: 'Driver', description: 'Field driver operating MAWASIL DRIVER Android app' },
-      { code: 'MERCHANT', nameAr: 'تاجر', nameEn: 'Merchant', description: 'Store owner operating MAWASIL MERCHANT portal' },
+      { code: 'CUSTOMER', nameAr: 'عميل', nameEn: 'Customer', description: 'Customer ordering via Web or unified MAWASIL Android app' },
+      { code: 'DRIVER', nameAr: 'مندوب توصيل', nameEn: 'Driver', description: 'Field driver operating unified MAWASIL Android app' },
+      { code: 'MERCHANT', nameAr: 'تاجر', nameEn: 'Merchant', description: 'Store owner operating MAWASIL Desktop console' },
       { code: 'MERCHANT_STAFF', nameAr: 'موظف متجر', nameEn: 'Merchant Staff', description: 'Store operations staff member' },
       { code: 'ADMIN', nameAr: 'مشرف عمليات', nameEn: 'Operations Admin', description: 'Platform operations administrator' },
       { code: 'SUPER_ADMIN', nameAr: 'المدير العام', nameEn: 'Super Admin', description: 'Full platform governance & system administration' },
@@ -265,13 +265,51 @@ async function runIdempotentSeed(): Promise<void> {
       .values({
         key: 'app_versions',
         valueJson: {
-          customerAndroid: { version: '2.0.0', buildCode: 2, minRequired: '2.0.0', releaseNotes: 'SecureStore auth, Yemen YER pricing, order chat & wallet' },
-          driverAndroid: { version: '2.0.0', buildCode: 2, minRequired: '2.0.0', releaseNotes: 'Offline sync queue, KYC uploads, delivery OTP & proof' },
-          desktopWindows: { version: '2.0.0', build: 2, channel: 'stable', releaseNotes: 'Live Ops map, reports CSV/PDF, SysAdmin telemetry' },
-          centralApi: { version: '2.0.0', schema: 'v2-enterprise' },
+          mobileAndroid: { version: '2.1.0', buildCode: 3, minRequired: '2.0.0', packageId: 'com.mawasil.app', releaseNotes: 'Unified Customer + Driver app with automatic role routing, SecureStore, offline GPS & KYC onboarding' },
+          desktopWindows: { version: '2.1.0', build: 3, channel: 'stable', packageId: 'com.mawasil.desktop', releaseNotes: 'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console' },
+          webPortal: { version: '2.1.0', releaseNotes: 'Customer & Corporate Public Web Storefront' },
+          centralApi: { version: '2.1.0', schema: 'v2-enterprise' },
         },
       })
       .onConflictDoNothing({ target: platformSettings.key });
+
+    const [existingVersions] = await tx
+      .select()
+      .from(platformSettings)
+      .where(eq(platformSettings.key, 'app_versions'))
+      .limit(1);
+    if (existingVersions?.valueJson && typeof existingVersions.valueJson === 'object') {
+      const current = existingVersions.valueJson as Record<string, any>;
+      if (!current.mobileAndroid || !current.desktopWindows) {
+        const legacyAndroid = current.customerAndroid || current.driverAndroid || {};
+        const legacyDesktop = current.windowsDesktop || {};
+        await tx
+          .update(platformSettings)
+          .set({
+            valueJson: {
+              mobileAndroid: {
+                version: legacyAndroid.version || '2.1.0',
+                buildCode: legacyAndroid.buildCode || 3,
+                minRequired: legacyAndroid.minRequired || '2.0.0',
+                packageId: 'com.mawasil.app',
+                downloadUrl: legacyAndroid.downloadUrl || undefined,
+                releaseNotes: 'Unified Customer + Driver app with automatic role routing, SecureStore, offline GPS & KYC onboarding',
+              },
+              desktopWindows: {
+                version: legacyDesktop.version || '2.1.0',
+                build: legacyDesktop.build || 3,
+                channel: legacyDesktop.channel || 'stable',
+                packageId: 'com.mawasil.desktop',
+                downloadUrl: legacyDesktop.downloadUrl || undefined,
+                releaseNotes: 'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console',
+              },
+              webPortal: current.webPortal || { version: '2.1.0', releaseNotes: 'Customer & Corporate Public Web Storefront' },
+              centralApi: current.centralApi || { version: '2.1.0', schema: 'v2-enterprise' },
+            },
+          })
+          .where(eq(platformSettings.key, 'app_versions'));
+      }
+    }
 
     // 6. Initialize scheduled jobs registry
     const jobs = [

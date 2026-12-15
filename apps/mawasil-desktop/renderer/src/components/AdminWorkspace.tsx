@@ -1,0 +1,612 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  ClipboardList,
+  DollarSign,
+  FileText,
+  LayoutDashboard,
+  MapPin,
+  MessageSquare,
+  Settings,
+  TicketPercent,
+  Users,
+} from 'lucide-react';
+import { ApiCallFn, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
+
+type AdminTab =
+  | 'overview'
+  | 'live-ops'
+  | 'orders'
+  | 'approvals'
+  | 'customers'
+  | 'coupons'
+  | 'tickets'
+  | 'finance'
+  | 'zones'
+  | 'settings'
+  | 'audit';
+
+interface AdminWorkspaceProps {
+  lang: Lang;
+  siteConfig: SiteConfigDto | null;
+  apiCall: ApiCallFn;
+  serverUrl: string;
+  token: string;
+  wsTick: number;
+  onStatus: (msg: string) => void;
+  onError: (msg: string) => void;
+}
+
+export function AdminWorkspace({
+  lang,
+  siteConfig,
+  apiCall,
+  serverUrl,
+  token,
+  wsTick,
+  onStatus,
+  onError,
+}: AdminWorkspaceProps) {
+  const isAr = lang === 'ar';
+  const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+  const currency = siteConfig?.deliveryDefaults.currencyCode || 'YER';
+  const defaultCity = siteConfig?.deliveryDefaults.defaultCity || 'صنعاء';
+  const defaultLat = siteConfig?.deliveryDefaults.defaultLat ?? 15.3694;
+  const defaultLng = siteConfig?.deliveryDefaults.defaultLng ?? 44.191;
+
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [dashboard, setDashboard] = useState<Record<string, any> | null>(null);
+  const [liveOps, setLiveOps] = useState<{
+    activeOrders: Array<{ id: number; orderNumber: string; status: string; deliveryAddressText: string }>;
+    onlineDrivers: Array<{ id: number; fullName: string; plateNumber: string; currentLat: number | null; currentLng: number | null }>;
+  } | null>(null);
+  const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
+  const [customers, setCustomers] = useState<Array<Record<string, any>>>([]);
+  const [usersList, setUsersList] = useState<Array<Record<string, any>>>([]);
+  const [coupons, setCoupons] = useState<Array<Record<string, any>>>([]);
+  const [tickets, setTickets] = useState<Array<Record<string, any>>>([]);
+  const [finance, setFinance] = useState<{
+    payments: Array<Record<string, any>>;
+    settlements: Array<Record<string, any>>;
+    refunds: Array<Record<string, any>>;
+  } | null>(null);
+
+  const [walletAdjust, setWalletAdjust] = useState({ userId: '', amount: '', note: '' });
+  const [ticketReplyMap, setTicketReplyMap] = useState<Record<number, string>>({});
+  const [zoneForm, setZoneForm] = useState({ nameAr: '', nameEn: '', city: defaultCity, baseFee: '1000', perKmFee: '300', radiusKm: '18' });
+  const [couponForm, setCouponForm] = useState({ code: '', discountType: 'PERCENT', discountValue: '15', minOrderAmount: '2000', maxDiscount: '5000' });
+  const [settlementForm, setSettlementForm] = useState({ entityType: 'MERCHANT', entityId: '', grossAmount: '', commissionAmount: '0', netPayout: '' });
+  const [refundForm, setRefundForm] = useState({ orderId: '', amount: '', reason: '' });
+  const [settingsForm, setSettingsForm] = useState({
+    defaultCity,
+    currencyCode: currency,
+    baseDeliveryFee: String(siteConfig?.deliveryDefaults.baseDeliveryFee ?? 1000),
+    extraPerKmFee: String(siteConfig?.deliveryDefaults.extraPerKmFee ?? 300),
+    defaultCommissionBps: String(siteConfig?.deliveryDefaults.defaultCommissionBps ?? 1500),
+    officialEmail: siteConfig?.companyProfile?.officialEmail || '',
+    officialPhone: siteConfig?.companyProfile?.officialPhone || '',
+    hqAddressAr: siteConfig?.companyProfile?.hqAddressAr || '',
+  });
+
+  const loadAdmin = useCallback(async () => {
+    try {
+      const [dash, live, docs, cust, usrs, cpns, tks, fin] = await Promise.all([
+        apiCall<Record<string, any>>('/api/admin/dashboard'),
+        apiCall<NonNullable<typeof liveOps>>('/api/admin/live-ops').catch(() => null),
+        apiCall<{ documents: typeof documents }>('/api/admin/documents').catch(() => ({ documents: [] })),
+        apiCall<{ customers: typeof customers }>('/api/admin/customers').catch(() => ({ customers: [] })),
+        apiCall<{ users: typeof usersList }>('/api/admin/users').catch(() => ({ users: [] })),
+        apiCall<{ coupons: typeof coupons }>('/api/admin/coupons').catch(() => ({ coupons: [] })),
+        apiCall<{ tickets: typeof tickets }>('/api/admin/tickets').catch(() => ({ tickets: [] })),
+        apiCall<NonNullable<typeof finance>>('/api/admin/finance').catch(() => null),
+      ]);
+      setDashboard(dash);
+      if (live) setLiveOps(live);
+      setDocuments(docs.documents ?? []);
+      setCustomers(cust.customers ?? []);
+      setUsersList(usrs.users ?? []);
+      setCoupons(cpns.coupons ?? []);
+      setTickets(tks.tickets ?? []);
+      if (fin) setFinance(fin);
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  }, [apiCall, onError]);
+
+  useEffect(() => {
+    loadAdmin();
+  }, [loadAdmin, wsTick]);
+
+  const handleExportCsv = async () => {
+    try {
+      const res = await fetch(`${serverUrl}/api/admin/reports/export`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const saved = await exportDesktopCsv('mawasil-operations-report.csv', text);
+      if (saved.saved) onStatus(t('تم تصدير تقرير العمليات بنجاح', 'Operations CSV exported'));
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const cardStyle: React.CSSProperties = {
+    background: '#16181D',
+    border: '1px solid #2A2D37',
+    borderRadius: 10,
+    padding: 16,
+  };
+  const inputStyle: React.CSSProperties = {
+    padding: '8px 10px',
+    borderRadius: 6,
+    background: '#0D0E11',
+    color: '#FAF9F7',
+    border: '1px solid #374151',
+    fontSize: 12,
+  };
+
+  const navItems: Array<{ id: AdminTab; ar: string; en: string; Icon: typeof LayoutDashboard }> = [
+    { id: 'overview', ar: 'نظرة عامة', en: 'Overview', Icon: LayoutDashboard },
+    { id: 'live-ops', ar: 'العمليات الحية والخريطة', en: 'Live Ops & Map', Icon: Activity },
+    { id: 'orders', ar: 'الطلبات والتوجيه', en: 'Orders & Dispatch', Icon: ClipboardList },
+    { id: 'approvals', ar: 'الاعتمادات ووثائق KYC', en: 'Approvals & KYC', Icon: CheckCircle2 },
+    { id: 'customers', ar: 'العملاء والمحافظ والحسابات', en: 'Users & Wallets', Icon: Users },
+    { id: 'coupons', ar: 'كوبونات المنصة', en: 'Platform Coupons', Icon: TicketPercent },
+    { id: 'tickets', ar: 'تذاكر الدعم', en: 'Support Tickets', Icon: MessageSquare },
+    { id: 'finance', ar: 'المالية والتسويات', en: 'Finance & Payouts', Icon: DollarSign },
+    { id: 'zones', ar: 'مناطق التغطية', en: 'Delivery Zones', Icon: MapPin },
+    { id: 'settings', ar: 'إعدادات المنصة والعملة', en: 'Platform Settings', Icon: Settings },
+    { id: 'audit', ar: 'سجل التدقيق', en: 'Audit Logs', Icon: FileText },
+  ];
+
+  return (
+    <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+      <aside style={{ width: 245, borderInlineEnd: '1px solid #262932', padding: 16, display: 'grid', gap: 6, alignContent: 'start' }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: '#D4AF37', padding: '4px 8px', textTransform: 'uppercase' }}>
+          {t('إدارة العمليات المركزية', 'Operations Admin')}
+        </div>
+        {navItems.map((it) => {
+          const IconComp = it.Icon;
+          const active = tab === it.id;
+          return (
+            <button
+              key={it.id}
+              type="button"
+              onClick={() => setTab(it.id)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                textAlign: 'start',
+                padding: '9px 12px',
+                borderRadius: 8,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 13,
+                background: active ? '#C59B27' : 'transparent',
+                color: active ? '#0D0E11' : '#D1D5DB',
+                fontWeight: active ? 700 : 500,
+              }}
+            >
+              <IconComp size={15} />
+              <span>{isAr ? it.ar : it.en}</span>
+            </button>
+          );
+        })}
+      </aside>
+
+      <main style={{ flex: 1, padding: 24, overflowY: 'auto', display: 'grid', gap: 16, alignContent: 'start' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontSize: 12, color: '#9CA3AF' }}>{defaultCity} · {currency}</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" onClick={handleExportCsv} style={{ padding: '7px 12px', background: '#1F2937', color: '#D4AF37', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              {t('تصدير CSV', 'Export CSV')}
+            </button>
+            <button type="button" onClick={() => (window.mawasilDesktop?.print ? window.mawasilDesktop.print() : window.print())} style={{ padding: '7px 12px', background: '#1F2937', color: '#FAF9F7', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              {t('طباعة', 'Print')}
+            </button>
+            <button type="button" onClick={() => loadAdmin()} style={{ padding: '7px 12px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              {t('تحديث', 'Refresh')}
+            </button>
+          </div>
+        </div>
+
+        {dashboard && tab === 'overview' && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14 }}>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('إجمالي الطلبات', 'Total Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.totalOrders}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('طلبات نشطة الآن', 'Active Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.activeOrders}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('الإيرادات المحققة', 'Delivered Revenue')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#D4AF37' }}>{formatMoneyDesktop(dashboard.kpis.totalRevenue, lang, currency)}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('المندوبون المتصلون', 'Online Drivers')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div></div>
+          </div>
+        )}
+
+        {tab === 'live-ops' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0 }}>{t('الطلبات النشطة حالياً', 'Active Orders Monitor')} ({liveOps?.activeOrders.length ?? 0})</h3>
+              {liveOps?.activeOrders.length ? (
+                <div style={{ display: 'grid', gap: 8 }}>
+                  {liveOps.activeOrders.map((o) => (
+                    <div key={o.id} style={{ padding: 10, borderRadius: 8, background: '#0D0E11', border: '1px solid #262932', fontSize: 12 }}>
+                      <strong>{o.orderNumber}</strong> · {o.status} · {o.deliveryAddressText}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ fontSize: 12, color: '#9CA3AF' }}>{t('لا توجد طلبات نشطة حالياً.', 'No active orders right now.')}</p>
+              )}
+            </div>
+
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0 }}>{t('إحداثيات المندوبين الحقيقية (GPS)', 'Live Driver Telemetry (Real GPS)')} ({liveOps?.onlineDrivers.length ?? 0})</h3>
+              {liveOps?.onlineDrivers.length ? (
+                <div style={{ display: 'grid', gap: 8 }}>
+                  {liveOps.onlineDrivers.map((d) => (
+                    <div key={d.id} style={{ padding: 10, borderRadius: 8, background: '#0D0E11', border: '1px solid #262932', fontSize: 12 }}>
+                      <strong>{d.fullName}</strong> ({d.plateNumber}) —{' '}
+                      {d.currentLat !== null && d.currentLng !== null
+                        ? `Lat: ${d.currentLat.toFixed(5)}, Lng: ${d.currentLng.toFixed(5)}`
+                        : t('بانتظار إرسال GPS الفعلي', 'Waiting for real GPS ping')}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ fontSize: 12, color: '#9CA3AF' }}>{t('لا يوجد مندوبون متصلون الآن.', 'No drivers online right now.')}</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {dashboard && tab === 'orders' && (
+          <div style={{ display: 'grid', gap: 10 }}>
+            {dashboard.orders.length === 0 ? (
+              <div style={cardStyle}>{t('لا توجد طلبات مسجلة.', 'No orders recorded.')}</div>
+            ) : (
+              dashboard.orders.map((ord: Record<string, any>) => (
+                <div key={ord.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{ord.orderNumber} · {ord.status}</div>
+                    <div style={{ fontSize: 12, color: '#9CA3AF' }}>{ord.deliveryAddressText} · {formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiCall(`/api/admin/orders/${ord.id}/reassign`, 'POST', {});
+                        onStatus(t(`تم تشغيل إعادة التوجيه للطلب ${ord.orderNumber}`, `Re-dispatched ${ord.orderNumber}`));
+                        await loadAdmin();
+                      }}
+                      style={{ padding: '7px 12px', background: '#C59B27', color: '#0D0E11', border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
+                    >
+                      {t('توجيه', 'Dispatch')}
+                    </button>
+                    {!['DELIVERED', 'CANCELLED'].includes(ord.status) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiCall(`/api/admin/orders/${ord.id}/override-status`, 'POST', {
+                            status: 'CANCELLED',
+                            reason: 'Cancelled via Desktop Operations Console',
+                          });
+                          onStatus(t(`تم إلغاء الطلب ${ord.orderNumber}`, `Cancelled ${ord.orderNumber}`));
+                          await loadAdmin();
+                        }}
+                        style={{ padding: '7px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}
+                      >
+                        {t('إلغاء إداري', 'Override Cancel')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {dashboard && tab === 'approvals' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <h3 style={{ margin: 0 }}>{t('اعتماد المتاجر', 'Merchant Approvals')}</h3>
+            {dashboard.merchants.map((m: Record<string, any>) => (
+              <div key={m.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>{isAr ? m.nameAr : m.nameEn} ({m.verificationStatus})</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/merchants/${m.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/merchants/${m.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+                </div>
+              </div>
+            ))}
+
+            <h3 style={{ margin: 0 }}>{t('اعتماد المندوبين', 'Driver Approvals')}</h3>
+            {dashboard.drivers.map((d: Record<string, any>) => (
+              <div key={d.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>{d.fullName} — {d.plateNumber} ({d.verificationStatus})</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+                </div>
+              </div>
+            ))}
+
+            <h3 style={{ margin: 0 }}>{t('طابور مراجعة وثائق التوثيق (KYC)', 'KYC Verification Documents Queue')}</h3>
+            {documents.map((doc) => (
+              <div key={doc.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ fontSize: 12 }}>
+                  <strong>{doc.entityType} #{doc.entityId}</strong> · {doc.docType} · {doc.ownerName} ({doc.status})
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/documents/${doc.id}/review`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '5px 10px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('قبول', 'Approve')}</button>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/documents/${doc.id}/review`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '5px 10px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('رفض', 'Reject')}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'customers' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0 }}>{t('تعديل رصيد محفظة مستخدم', 'Adjust User Wallet Balance')}</h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await apiCall('/api/admin/wallets/credit', 'POST', {
+                    userId: Number(walletAdjust.userId),
+                    amount: Number(walletAdjust.amount),
+                    note: walletAdjust.note,
+                  });
+                  setWalletAdjust({ userId: '', amount: '', note: '' });
+                  onStatus(t('تم تحديث رصيد المحفظة', 'Wallet updated'));
+                }}
+                style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+              >
+                <input required type="number" placeholder="User ID" value={walletAdjust.userId} onChange={(e) => setWalletAdjust({ ...walletAdjust, userId: e.target.value })} style={{ ...inputStyle, width: 120 }} />
+                <input required type="number" placeholder={t(`المبلغ (${currency})`, `Amount (${currency})`)} value={walletAdjust.amount} onChange={(e) => setWalletAdjust({ ...walletAdjust, amount: e.target.value })} style={{ ...inputStyle, width: 150 }} />
+                <input required placeholder={t('السبب / الملاحظة', 'Note')} value={walletAdjust.note} onChange={(e) => setWalletAdjust({ ...walletAdjust, note: e.target.value })} style={{ ...inputStyle, flex: 1 }} />
+                <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>{t('تطبيق', 'Apply')}</button>
+              </form>
+            </div>
+
+            <h3 style={{ margin: 0 }}>{t('العملاء المسجلون', 'Customers')} ({customers.length})</h3>
+            {customers.map((c) => (
+              <div key={c.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                <div><strong>#{c.userId} {c.fullName}</strong> · {c.email} · {c.phone}</div>
+                <div>{t('الطلبات:', 'Orders:')} {c.ordersCount} · {formatMoneyDesktop(c.totalSpent, lang, currency)} · Pts {c.loyaltyPoints}</div>
+              </div>
+            ))}
+
+            <h3 style={{ margin: 0 }}>{t('حسابات المستخدمين والأدوار', 'Platform User Accounts')} ({usersList.length})</h3>
+            {usersList.map((u) => (
+              <div key={u.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                <span><strong>#{u.id} {u.fullName}</strong> ({u.email}) · {u.roleCode} · {u.isActive ? t('نشط', 'Active') : t('معطل', 'Suspended')}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiCall(`/api/admin/users/${u.id}`, 'PATCH', { isActive: !u.isActive });
+                    await loadAdmin();
+                  }}
+                  style={{ padding: '5px 10px', background: u.isActive ? '#7F1D1D' : '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                >
+                  {u.isActive ? t('تعطيل', 'Suspend') : t('تفعيل', 'Activate')}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'coupons' && (
+          <div style={{ display: 'grid', gap: 14 }}>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiCall('/api/admin/coupons', 'POST', {
+                  code: couponForm.code,
+                  discountType: couponForm.discountType,
+                  discountValue: Number(couponForm.discountValue),
+                  minOrderAmount: Number(couponForm.minOrderAmount),
+                  maxDiscount: Number(couponForm.maxDiscount),
+                });
+                setCouponForm({ code: '', discountType: 'PERCENT', discountValue: '15', minOrderAmount: '2000', maxDiscount: '5000' });
+                await loadAdmin();
+                onStatus(t('تم إنشاء كوبون المنصة', 'Platform coupon created'));
+              }}
+              style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
+            >
+              <input required value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="GLOBAL2026" style={inputStyle} />
+              <select value={couponForm.discountType} onChange={(e) => setCouponForm({ ...couponForm, discountType: e.target.value })} style={inputStyle}>
+                <option value="PERCENT">PERCENT (%)</option>
+                <option value="FIXED">FIXED ({currency})</option>
+              </select>
+              <input required type="number" value={couponForm.discountValue} onChange={(e) => setCouponForm({ ...couponForm, discountValue: e.target.value })} placeholder="Value" style={{ ...inputStyle, width: 90 }} />
+              <input type="number" value={couponForm.minOrderAmount} onChange={(e) => setCouponForm({ ...couponForm, minOrderAmount: e.target.value })} placeholder="Min Order" style={{ ...inputStyle, width: 110 }} />
+              <input type="number" value={couponForm.maxDiscount} onChange={(e) => setCouponForm({ ...couponForm, maxDiscount: e.target.value })} placeholder="Max Discount" style={{ ...inputStyle, width: 110 }} />
+              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+                {t('إضافة كوبون عام', 'Create Platform Coupon')}
+              </button>
+            </form>
+            {coupons.map((cp) => (
+              <div key={cp.id} style={cardStyle}>
+                <strong>{cp.code}</strong> · {cp.discountType} ({cp.discountValue}) · Max {formatMoneyDesktop(cp.maxDiscount, lang, currency)} · Used {cp.usedCount}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'tickets' && (
+          <div style={{ display: 'grid', gap: 12 }}>
+            {tickets.map((tk) => (
+              <div key={tk.id} style={cardStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, fontWeight: 700 }}>
+                  <span>#{tk.id} {tk.subject}</span>
+                  <span>{tk.status}</span>
+                </div>
+                <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 4 }}>{tk.contactName} ({tk.contactEmail})</div>
+                <p style={{ fontSize: 12, marginTop: 8 }}>{tk.message}</p>
+                {tk.adminReply && <div style={{ fontSize: 12, color: '#D4AF37', marginBottom: 8 }}>{t('الرد:', 'Reply:')} {tk.adminReply}</div>}
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <input value={ticketReplyMap[tk.id] ?? ''} onChange={(e) => setTicketReplyMap({ ...ticketReplyMap, [tk.id]: e.target.value })} placeholder={t('اكتب رد الإدارة...', 'Write reply...')} style={{ ...inputStyle, flex: 1 }} />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const reply = ticketReplyMap[tk.id]?.trim();
+                      if (!reply) return;
+                      await apiCall(`/api/admin/tickets/${tk.id}/reply`, 'POST', { reply, status: 'RESOLVED' });
+                      setTicketReplyMap({ ...ticketReplyMap, [tk.id]: '' });
+                      await loadAdmin();
+                    }}
+                    style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                  >
+                    {t('إرسال الرد', 'Send Reply')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'finance' && (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('المدفوعات', 'Payments')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.payments.length ?? 0}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('التسويات المالية', 'Settlements')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.settlements.length ?? 0}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('المرتجعات', 'Refunds')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.refunds.length ?? 0}</div></div>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiCall('/api/admin/finance/settlements', 'POST', {
+                  entityType: settlementForm.entityType,
+                  entityId: Number(settlementForm.entityId),
+                  grossAmount: Number(settlementForm.grossAmount),
+                  commissionAmount: Number(settlementForm.commissionAmount),
+                  netPayout: Number(settlementForm.netPayout),
+                });
+                setSettlementForm({ entityType: 'MERCHANT', entityId: '', grossAmount: '', commissionAmount: '0', netPayout: '' });
+                await loadAdmin();
+                onStatus(t('تم تسجيل التسوية المالية', 'Settlement recorded'));
+              }}
+              style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
+            >
+              <select value={settlementForm.entityType} onChange={(e) => setSettlementForm({ ...settlementForm, entityType: e.target.value })} style={inputStyle}>
+                <option value="MERCHANT">MERCHANT</option>
+                <option value="DRIVER">DRIVER</option>
+              </select>
+              <input required type="number" placeholder="Entity ID" value={settlementForm.entityId} onChange={(e) => setSettlementForm({ ...settlementForm, entityId: e.target.value })} style={{ ...inputStyle, width: 100 }} />
+              <input required type="number" placeholder="Gross" value={settlementForm.grossAmount} onChange={(e) => setSettlementForm({ ...settlementForm, grossAmount: e.target.value })} style={{ ...inputStyle, width: 110 }} />
+              <input required type="number" placeholder="Net Payout" value={settlementForm.netPayout} onChange={(e) => setSettlementForm({ ...settlementForm, netPayout: e.target.value })} style={{ ...inputStyle, width: 110 }} />
+              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+                {t('تسجيل تسوية', 'Create Settlement')}
+              </button>
+            </form>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiCall('/api/admin/finance/refunds', 'POST', {
+                  orderId: Number(refundForm.orderId),
+                  amount: Number(refundForm.amount),
+                  reason: refundForm.reason,
+                });
+                setRefundForm({ orderId: '', amount: '', reason: '' });
+                await loadAdmin();
+                onStatus(t('تم تنفيذ الاسترداد المالي', 'Refund processed'));
+              }}
+              style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
+            >
+              <input required type="number" placeholder="Order ID" value={refundForm.orderId} onChange={(e) => setRefundForm({ ...refundForm, orderId: e.target.value })} style={{ ...inputStyle, width: 100 }} />
+              <input required type="number" placeholder="Amount" value={refundForm.amount} onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })} style={{ ...inputStyle, width: 110 }} />
+              <input required placeholder={t('سبب الاسترداد', 'Refund Reason')} value={refundForm.reason} onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })} style={{ ...inputStyle, flex: 1 }} />
+              <button type="submit" style={{ padding: '8px 14px', background: '#991B1B', color: '#fff', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+                {t('إصدار استرداد', 'Issue Refund')}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {dashboard && tab === 'zones' && (
+          <div style={{ display: 'grid', gap: 12 }}>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiCall('/api/admin/zones', 'POST', {
+                  ...zoneForm,
+                  currencyCode: currency,
+                  centerLat: defaultLat,
+                  centerLng: defaultLng,
+                  baseFee: Number(zoneForm.baseFee),
+                  perKmFee: Number(zoneForm.perKmFee),
+                  radiusKm: Number(zoneForm.radiusKm),
+                });
+                setZoneForm({ nameAr: '', nameEn: '', city: defaultCity, baseFee: '1000', perKmFee: '300', radiusKm: '18' });
+                await loadAdmin();
+              }}
+              style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
+            >
+              <input required placeholder={t('اسم النطاق (عربي)', 'Zone AR')} value={zoneForm.nameAr} onChange={(e) => setZoneForm({ ...zoneForm, nameAr: e.target.value })} style={inputStyle} />
+              <input required placeholder={t('الاسم (إنجليزي)', 'Zone EN')} value={zoneForm.nameEn} onChange={(e) => setZoneForm({ ...zoneForm, nameEn: e.target.value })} style={inputStyle} />
+              <input required placeholder={t('المدينة', 'City')} value={zoneForm.city} onChange={(e) => setZoneForm({ ...zoneForm, city: e.target.value })} style={{ ...inputStyle, width: 120 }} />
+              <input required type="number" placeholder={t('الرسوم الأساسية', 'Base Fee')} value={zoneForm.baseFee} onChange={(e) => setZoneForm({ ...zoneForm, baseFee: e.target.value })} style={{ ...inputStyle, width: 110 }} />
+              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('إضافة نطاق', 'Add Zone')}</button>
+            </form>
+
+            {dashboard.zones.map((z: Record<string, any>) => (
+              <div key={z.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div><strong>{isAr ? z.nameAr : z.nameEn}</strong> — {z.city} · {z.radiusKm} km · {formatMoneyDesktop(z.baseFee, lang, z.currencyCode || currency)}</div>
+                <button type="button" onClick={async () => { await apiCall(`/api/admin/zones/${z.id}`, 'DELETE'); await loadAdmin(); }} style={{ padding: '5px 10px', background: '#7F1D1D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('حذف', 'Delete')}</button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'settings' && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await apiCall('/api/admin/settings', 'PUT', {
+                deliveryDefaults: {
+                  defaultCity: settingsForm.defaultCity,
+                  currencyCode: settingsForm.currencyCode,
+                  baseDeliveryFee: Number(settingsForm.baseDeliveryFee),
+                  extraPerKmFee: Number(settingsForm.extraPerKmFee),
+                  defaultCommissionBps: Number(settingsForm.defaultCommissionBps),
+                },
+                companyProfile: {
+                  officialEmail: settingsForm.officialEmail,
+                  officialPhone: settingsForm.officialPhone,
+                  hqAddressAr: settingsForm.hqAddressAr,
+                },
+              });
+              onStatus(t('تم حفظ إعدادات المنصة المركزية', 'Platform settings updated'));
+            }}
+            style={{ ...cardStyle, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}
+          >
+            <h3 style={{ gridColumn: 'span 2', margin: 0 }}>{t('إعدادات المنصة والعملة والمقر', 'Regional, Currency & Company Settings')}</h3>
+            <input value={settingsForm.defaultCity} onChange={(e) => setSettingsForm({ ...settingsForm, defaultCity: e.target.value })} placeholder={t('المدينة الافتراضية', 'Default City')} style={inputStyle} />
+            <input value={settingsForm.currencyCode} onChange={(e) => setSettingsForm({ ...settingsForm, currencyCode: e.target.value.toUpperCase() })} placeholder="YER" style={inputStyle} />
+            <input type="number" value={settingsForm.baseDeliveryFee} onChange={(e) => setSettingsForm({ ...settingsForm, baseDeliveryFee: e.target.value })} placeholder="Base Fee" style={inputStyle} />
+            <input type="number" value={settingsForm.extraPerKmFee} onChange={(e) => setSettingsForm({ ...settingsForm, extraPerKmFee: e.target.value })} placeholder="Per KM Fee" style={inputStyle} />
+            <input type="number" value={settingsForm.defaultCommissionBps} onChange={(e) => setSettingsForm({ ...settingsForm, defaultCommissionBps: e.target.value })} placeholder="Commission BPS" style={inputStyle} />
+            <input value={settingsForm.officialEmail} onChange={(e) => setSettingsForm({ ...settingsForm, officialEmail: e.target.value })} placeholder={t('البريد الرسمي', 'Official Email')} style={inputStyle} />
+            <input value={settingsForm.officialPhone} onChange={(e) => setSettingsForm({ ...settingsForm, officialPhone: e.target.value })} placeholder={t('الهاتف الرسمي', 'Official Phone')} style={inputStyle} />
+            <input value={settingsForm.hqAddressAr} onChange={(e) => setSettingsForm({ ...settingsForm, hqAddressAr: e.target.value })} placeholder={t('عنوان المقر الرئيسي', 'HQ Address')} style={inputStyle} />
+            <button type="submit" style={{ gridColumn: 'span 2', padding: '10px 16px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+              {t('حفظ الإعدادات', 'Save Platform Settings')}
+            </button>
+          </form>
+        )}
+
+        {dashboard && tab === 'audit' && (
+          <div style={{ display: 'grid', gap: 8 }}>
+            {dashboard.auditLogs.map((l: Record<string, any>) => (
+              <div key={l.id} style={{ ...cardStyle, fontSize: 12 }}>
+                <strong>{l.action}</strong> · {l.entityType} #{l.entityId} · {new Date(l.createdAt).toLocaleString()}
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

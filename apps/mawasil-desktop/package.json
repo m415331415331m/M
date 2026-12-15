@@ -1,6 +1,6 @@
 {
   "name": "mawasil-desktop",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "main": "dist-electron/main.js",
   "scripts": {
     "build:electron": "tsc -p tsconfig.electron.json",
@@ -9,6 +9,7 @@
     "dist:win": "npm run build && electron-builder --win --x64 --config electron-builder.yml"
   },
   "dependencies": {
+    "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1"
   },

@@ -294,38 +294,38 @@ export function CorporateWebsiteApp() {
                 {[
                   {
                     icon: Globe2,
-                    title: t('موقع وتطبيق العميل', 'Customer Web & Android App'),
-                    desc: t('تصفح المتاجر المعتمدة، إدارة السلة والعناوين، الدفع عند الاستلام أو بالمحفظة، ومتابعة رمز التسليم وGPS الفعلي.', 'Browse approved stores, manage cart and addresses, COD/Wallet checkout, delivery OTP, and live GPS tracking.'),
+                    title: t('موقع وتطبيق العميل العام', 'Customer Web Storefront'),
+                    desc: t('تصفح المتاجر المعتمدة، إدارة السلة والعناوين، الدفع عند الاستلام أو بالمحفظة، وتتبع الطلبات عبر GPS الفعلي.', 'Browse approved stores, manage cart and addresses, COD/Wallet checkout, delivery OTP, and live GPS tracking.'),
                     href: '/',
                     cta: t('فتح المتجر', 'Open Storefront'),
                   },
                   {
-                    icon: Store,
-                    title: t('بوابة التاجر وشاشة المطبخ KDS', 'Merchant Portal & Kitchen Display'),
-                    desc: t('إدارة الفروع والمنتجات والإضافات، تنبيهات المطبخ الفورية، طباعة الفواتير، ورفع وثائق التوثيق.', 'Manage branches, products, add-on options, live KDS order screen, printable receipts, and KYC documents.'),
-                    href: '/merchant',
-                    cta: t('بوابة التاجر', 'Merchant Portal'),
+                    icon: Truck,
+                    title: t('تطبيق مواصل الموحد (أندرويد)', 'MAWASIL GOLD Unified Android App'),
+                    desc: t('تطبيق واحد للعميل والمندوب (com.mawasil.app): يتبدل تلقائياً لوضع التسوق أو استلام عروض التوصيل وGPS وإثبات التسليم بالرمز.', 'Single unified Android app (com.mawasil.app) serving Customers and Fleet Drivers with automatic role routing, offline GPS queue, and OTP proof.'),
+                    href: '/downloads',
+                    cta: t('تنزيل التطبيق', 'Download Android App'),
                   },
                   {
-                    icon: Truck,
-                    title: t('تطبيق المندوب المستقل', 'MAWASIL DRIVER Android App'),
-                    desc: t('عروض التوصيل المؤقتة بعدّاد الانتهاء، مشاركة الموقع مع طابور عدم الاتصال، وإثبات التسليم بالرمز والصورة.', 'Timed dispatch offers, offline-queued GPS sharing, and OTP + photo proof of delivery.'),
+                    icon: Store,
+                    title: t('برنامج مواصل لإدارة الشركة (Windows)', 'MAWASIL Windows Desktop Console'),
+                    desc: t('برنامج سطح المكتب الموحد للتجار وشاشة المطبخ KDS وإدارة العمليات وإدارة النظام بصلاحيات معزولة واتصال فوري.', 'Dedicated Windows Desktop console (com.mawasil.desktop) uniting Merchant Operations/KDS, Operations Admin, and System Admin.'),
                     href: '/downloads',
-                    cta: t('حالة الإصدارات', 'App Versions'),
+                    cta: t('تنزيل برنامج سطح المكتب', 'Download Desktop Console'),
                   },
                   {
                     icon: Compass,
-                    title: t('لوحة العمليات والإدارة', 'Operations Admin Console'),
-                    desc: t('خريطة عمليات حية للطلبات والمندوبين، اعتماد المتاجر والمستندات، إدارة النطاقات، والتقارير المالية CSV.', 'Live operations map, partner KYC approvals, delivery zone pricing, and CSV financial reporting.'),
-                    href: '/admin',
-                    cta: t('لوحة الإدارة', 'Admin Portal'),
+                    title: t('شراكة التجار والمطاعم', 'Merchant Partner Onboarding'),
+                    desc: t('انضم إلى شبكة مواصل المعتمدة عبر برنامج MAWASIL Desktop لرفع وثائق KYC وإدارة الفروع والقوائم والمبيعات.', 'Partner with MAWASIL GOLD, upload merchant KYC documents, manage branches/menus, and receive instant payouts.'),
+                    href: '/partner',
+                    cta: t('تقديم طلب شراكة', 'Partner Inquiry'),
                   },
                   {
                     icon: ShieldCheck,
-                    title: t('وحدة إدارة النظام السيادية', 'System Admin Console'),
-                    desc: t('مراقبة صحة الخادم وقاعدة البيانات، وضع الصيانة، سجل الجلسات، والنسخ الاحتياطي الموقّع بـ SHA-256.', 'Server/DB health telemetry, maintenance mode, active session revocation, and SHA-256 JSON backups.'),
-                    href: '/sysadmin',
-                    cta: t('إدارة النظام', 'System Admin'),
+                    title: t('أسطول مندوبي التوصيل', 'MAWASIL Driver Fleet'),
+                    desc: t('سجل كمندوب عبر تطبيق الأندرويد الموحد، ارفع وثائقك للتوثيق، واستلم طلبات التوصيل بالعملة المحلية.', 'Register through the unified Android app, submit KYC documents, and start earning per verified delivery.'),
+                    href: '/drive',
+                    cta: t('الانضمام للأسطول', 'Fleet Inquiry'),
                   },
                   {
                     icon: HelpCircle,
@@ -491,10 +491,10 @@ export function CorporateWebsiteApp() {
                 {route === 'partner' && (
                   <div className="pt-2">
                     <a
-                      href="/merchant"
+                      href="/downloads"
                       className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-sm font-bold hover:bg-[#1E2027]"
                     >
-                      <span>{t('فتح بوابة تسجيل وإدارة التاجر', 'Open Merchant Portal')}</span>
+                      <span>{t('تنزيل برنامج MAWASIL Desktop للتجار', 'Download MAWASIL Desktop for Merchants')}</span>
                       {isAr ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                     </a>
                   </div>
@@ -674,14 +674,13 @@ export function CorporateWebsiteApp() {
             </div>
           </div>
           <div className="space-y-2">
-            <div className="font-semibold text-stone-200">{t('بوابات المنظومة والسياسات', 'Portals & Legal')}</div>
+            <div className="font-semibold text-stone-200">{t('المنظومة والسياسات', 'Ecosystem & Legal')}</div>
             <div className="flex flex-col gap-1.5">
               <a href="/" className="hover:text-[#D4AF37]">{t('موقع طلبات العملاء', 'Customer Storefront')}</a>
-              <a href="/merchant" className="hover:text-[#D4AF37]">{t('بوابة التاجر', 'Merchant Portal')}</a>
-              <a href="/admin" className="hover:text-[#D4AF37]">{t('لوحة الإدارة', 'Admin Portal')}</a>
-              <a href="/sysadmin" className="hover:text-[#D4AF37]">{t('إدارة النظام', 'System Admin')}</a>
+              <a href="/downloads" className="hover:text-[#D4AF37]">{t('تطبيق الأندرويد وبرنامج ويندوز', 'Android & Windows Apps')}</a>
               <a href="/privacy" className="hover:text-[#D4AF37]">{t('سياسة الخصوصية', 'Privacy Policy')}</a>
               <a href="/terms" className="hover:text-[#D4AF37]">{t('الشروط والأحكام', 'Terms & Conditions')}</a>
+              <a href="/refund-policy" className="hover:text-[#D4AF37]">{t('سياسة الاسترداد', 'Refund Policy')}</a>
             </div>
           </div>
         </div>

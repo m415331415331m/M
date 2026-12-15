@@ -88,12 +88,23 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(health.status, 200);
     assert.equal(health.data.database, 'connected');
 
-    const siteCfg = await api<{ deliveryDefaults: { currencyCode: string; defaultCity: string; countryCode: string } }>(
-      '/api/public/site-config',
-    );
+    const siteCfg = await api<{
+      deliveryDefaults: { currencyCode: string; defaultCity: string; countryCode: string };
+      appVersions?: {
+        mobileAndroid?: { packageId?: string };
+        desktopWindows?: { packageId?: string };
+      };
+    }>('/api/public/site-config');
     assert.equal(siteCfg.status, 200);
     assert.equal(siteCfg.data.deliveryDefaults.currencyCode, 'YER');
     assert.equal(siteCfg.data.deliveryDefaults.countryCode, 'YE');
+    assert.equal(siteCfg.data.appVersions?.mobileAndroid?.packageId, 'com.mawasil.app');
+    assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.mawasil.desktop');
+
+    // Unknown API routes MUST return JSON 404, never SPA HTML
+    const notFoundRes = await api<{ error?: string }>('/api/nonexistent-endpoint-test');
+    assert.equal(notFoundRes.status, 404);
+    assert.ok(notFoundRes.data.error, '404 API route must return structured JSON error');
 
     // Unauthenticated WebSocket MUST be rejected with 4001
     const unauthCloseCode = await new Promise<number>((resolve, reject) => {
@@ -132,10 +143,50 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     const adminLogin = await api<{ token: string; user: { roleCode: string } }>('/api/auth/login', {
       method: 'POST',
-      body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'ADMIN' },
+      body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'DESKTOP' },
     });
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.data.token;
+
+    // Consolidated portal isolation checks on Super Admin
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'MOBILE' } })).status,
+      403,
+      'Management role must be rejected by Mobile App login gate',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'WEB' } })).status,
+      403,
+      'Management role must be rejected by Public Web login gate',
+    );
+
+    // Ops ADMIN must be blocked from SUPER_ADMIN-only /api/sysadmin/overview
+    const [opsAdminRole] = await db.select().from(roles).where(eq(roles.code, 'ADMIN')).limit(1);
+    assert.ok(opsAdminRole);
+    const opsEmail = `e2e-ops-${suffix}@mawasil.test`;
+    const opsPass = `OpsAdm1n!${suffix}`;
+    const [opsUser] = await db
+      .insert(users)
+      .values({
+        email: opsEmail,
+        passwordHash: await hashPassword(opsPass),
+        fullName: 'E2E Ops Admin',
+        roleId: opsAdminRole.id,
+        preferredLang: 'ar',
+        isActive: true,
+      })
+      .returning();
+    createdUserIds.push(opsUser.id);
+    const opsLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: opsEmail, password: opsPass, expectedPortal: 'DESKTOP' },
+    });
+    assert.equal(opsLogin.status, 200);
+    assert.equal(
+      (await api('/api/sysadmin/overview', { token: opsLogin.data.token })).status,
+      403,
+      'Operations ADMIN must NOT access SUPER_ADMIN system console',
+    );
 
     // Connect authenticated Admin WS
     const adminWsEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
@@ -260,6 +311,31 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     createdStoreIds.push(merchReg.data.store.id);
     const merchToken = merchReg.data.token;
 
+    // Customer & Merchant portal isolation checks
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'MOBILE' } })).status,
+      200,
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'WEB' } })).status,
+      200,
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DESKTOP' } })).status,
+      403,
+      'Customer must be rejected by Desktop Console',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'MOBILE' } })).status,
+      403,
+      'Merchant must be rejected by Mobile App',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'WEB' } })).status,
+      403,
+      'Merchant must be rejected by Public Web Storefront',
+    );
+
     // Upload KYC image & attach to Merchant Documents
     const goodUpload = await api<{ fileUrl: string; upload: { filename: string } }>('/api/uploads', {
       method: 'POST',
@@ -337,6 +413,26 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     createdUserIds.push(drvReg.data.user.id);
     createdDriverIds.push(drvReg.data.driver.id);
     const drvToken = drvReg.data.token;
+
+    // Pending Driver gate: blocked from dispatch/availability before Admin approval
+    assert.equal(
+      (await api('/api/driver/availability', { method: 'POST', token: drvToken, body: { isOnline: true } })).status,
+      403,
+      'Pending KYC driver must NOT toggle online before approval',
+    );
+    assert.equal(
+      (await api('/api/driver/offers', { token: drvToken })).status,
+      403,
+      'Pending KYC driver must NOT poll dispatch offers before approval',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'MOBILE' } })).status,
+      200,
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DESKTOP' } })).status,
+      403,
+    );
 
     assert.equal(
       (await api(`/api/admin/drivers/${drvReg.data.driver.id}/verify`, {
@@ -532,6 +628,29 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     const walletAfterCancel = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
     assert.equal(Number(walletAfterCancel.data.wallet.balance), balBefore, 'Wallet balance must be fully reimbursed on PENDING cancel');
 
+    // 9c. Verify Merchant REJECT on WALLET order automatically refunds Customer Wallet
+    const rejectOrderRes = await api<{ order: { id: number } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'WALLET',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(rejectOrderRes.status, 201);
+    createdOrderIds.push(rejectOrderRes.data.order.id);
+    const rejectExec = await api<{ order: { status: string; paymentStatus: string } }>(
+      `/api/merchant/orders/${rejectOrderRes.data.order.id}/reject`,
+      { method: 'POST', token: merchToken, body: { reason: 'Out of stock test' } },
+    );
+    assert.equal(rejectExec.status, 200);
+    assert.equal(rejectExec.data.order.status, 'REJECTED');
+    assert.equal(rejectExec.data.order.paymentStatus, 'REFUNDED');
+    const walletAfterReject = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
+    assert.equal(Number(walletAfterReject.data.wallet.balance), balBefore, 'Wallet balance must be fully reimbursed on Merchant Reject');
+
     // 10. Session Revocation Test + WS Isolation Verification
     await new Promise((r) => setTimeout(r, 150));
     assert.ok(adminWsEvents.some((e) => e.event === 'order:created' && e.payload.orderId === orderId));
@@ -617,7 +736,14 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       await db.delete(auditLogs).where(inArray(auditLogs.actorUserId, createdUserIds));
       await db.delete(users).where(inArray(users.id, createdUserIds));
     }
-    await db.delete(loginAttempts).where(eq(loginAttempts.email, `e2e-sysadmin-${suffix}@mawasil.test`)).catch(() => {});
+    await db.delete(loginAttempts).where(inArray(loginAttempts.email, [
+      `e2e-sysadmin-${suffix}@mawasil.test`,
+      `e2e-ops-${suffix}@mawasil.test`,
+      `e2e-merch-${suffix}@mawasil.test`,
+      `e2e-drv-${suffix}@mawasil.test`,
+      `e2e-cust-a-${suffix}@mawasil.test`,
+      `e2e-cust-b-${suffix}@mawasil.test`,
+    ])).catch(() => {});
     await createPool().end();
   }
 });

@@ -14,6 +14,7 @@ import {
   notifications,
   orderItems,
   orders,
+  payments,
   platformSettings,
   products,
   promotions,
@@ -725,11 +726,62 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     const [updated] = await db.transaction(async (tx) => {
+      const cancellingFromActive =
+        (targetStatus === 'CANCELLED' || targetStatus === 'REJECTED') &&
+        !['CANCELLED', 'REJECTED', 'DELIVERED'].includes(order.status);
+      const shouldRefundWallet =
+        cancellingFromActive &&
+        order.paymentMethod === 'WALLET' &&
+        order.paymentStatus === 'PAID';
+
       const rows = await tx
         .update(orders)
-        .set({ status: targetStatus, rejectionReason: reason, updatedAt: new Date() })
+        .set({
+          status: targetStatus,
+          paymentStatus: shouldRefundWallet ? 'REFUNDED' : order.paymentStatus,
+          rejectionReason: reason,
+          updatedAt: new Date(),
+        })
         .where(eq(orders.id, orderId))
         .returning();
+
+      if (cancellingFromActive) {
+        const itemsToRestore = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+        for (const item of itemsToRestore) {
+          if (item.productId) {
+            await tx
+              .update(products)
+              .set({ stockQty: sql`${products.stockQty} + ${item.quantity}` })
+              .where(eq(products.id, item.productId));
+          }
+        }
+      }
+
+      if (shouldRefundWallet) {
+        const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+        if (cust?.userId) {
+          const custWallet = await ensureWalletForUser(cust.userId, order.currencyCode);
+          const refundAmt = Number(order.totalAmount || 0);
+          if (refundAmt > 0) {
+            const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+            const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+            await tx
+              .update(wallets)
+              .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+              .where(eq(wallets.id, custWallet.id));
+
+            await tx.insert(walletTransactions).values({
+              walletId: custWallet.id,
+              type: 'CREDIT',
+              amount: refundAmt.toFixed(2),
+              referenceType: 'ADMIN_OVERRIDE_REFUND',
+              referenceId: order.orderNumber,
+              note: `استرداد تلقائي لرصيد المحفظة عند إلغاء الطلب إدارياً ${order.orderNumber}`,
+            });
+          }
+          await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, orderId));
+        }
+      }
 
       await tx.insert(statusHistory).values({
         orderId,

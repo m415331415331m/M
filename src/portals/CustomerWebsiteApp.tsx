@@ -609,7 +609,7 @@ export function CustomerWebsiteApp() {
       if (authMode === 'login') {
         const res = await apiRequest<{ token: string; user: AuthUserDto }>('/api/auth/login', {
           method: 'POST',
-          body: { email: authForm.email, password: authForm.password },
+          body: { email: authForm.email, password: authForm.password, expectedPortal: 'WEB' },
         });
         setInMemoryToken(res.token);
       } else {
@@ -620,17 +620,11 @@ export function CustomerWebsiteApp() {
             password: authForm.password,
             fullName: authForm.fullName,
             phone: authForm.phone,
-            role: authForm.role,
-            storeNameAr: authForm.role === 'MERCHANT' ? authForm.storeNameAr || authForm.fullName : undefined,
-            plateNumber: authForm.role === 'DRIVER' ? authForm.plateNumber : undefined,
+            role: 'CUSTOMER',
             preferredLang: lang,
           },
         });
         setInMemoryToken(res.token);
-        if (authForm.role === 'MERCHANT') {
-          window.location.href = '/merchant';
-          return;
-        }
       }
       setAuthModalOpen(false);
       await loadSession();
@@ -1162,13 +1156,13 @@ export function CustomerWebsiteApp() {
                   <h3 className="text-lg font-bold text-[#0D0E11]">{t('لا توجد متاجر معتمدة متاحة حالياً', 'No Approved Stores Available Yet')}</h3>
                   <p className="text-sm text-stone-600 max-w-md mx-auto">
                     {t(
-                      'قاعدة البيانات خالية من المتاجر الوهمية. يمكن للتجار التسجيل عبر بوابة التاجر المستقلة واعتمادهم من الإدارة ليظهروا هنا فوراً.',
-                      'No fabricated stores exist. Real merchants can onboard via the Merchant Portal and appear immediately once approved by Admin.',
+                      'قاعدة البيانات خالية من المتاجر الوهمية. يمكن للتجار التسجيل عبر برنامج MAWASIL Desktop المستقل واعتمادهم من الإدارة ليظهروا هنا فوراً.',
+                      'No fabricated stores exist. Real merchants onboard via the MAWASIL Desktop Console and appear immediately once approved by Admin.',
                     )}
                   </p>
                   <div className="flex justify-center gap-3 pt-2">
-                    <a href="/merchant" className="px-5 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold">
-                      {t('سجّل متجرك الآن', 'Register Your Store')}
+                    <a href="/downloads" className="px-5 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold">
+                      {t('برنامج التجار (MAWASIL Desktop)', 'Download Merchant Console')}
                     </a>
                     <a href="/company" className="px-5 py-2.5 rounded-lg border border-stone-300 text-xs font-semibold">
                       {t('تعرف على المنظومة', 'Corporate Portal')}
@@ -2167,11 +2161,11 @@ export function CustomerWebsiteApp() {
           </div>
         )}
 
-        {/* DEDICATED AUTH ROUTES (/login, /register, /forgot-password) */}
+        {/* DEDICATED CUSTOMER AUTH ROUTES (/login, /register, /forgot-password) */}
         {(view === 'login' || view === 'register') && (
           <div className="max-w-md mx-auto bg-white p-8 rounded-2xl border border-stone-200 space-y-5">
             <h1 className="text-2xl font-bold text-[#0D0E11]">
-              {view === 'login' ? t('تسجيل الدخول', 'Sign In to MAWASIL GOLD') : t('إنشاء حساب جديد', 'Create MAWASIL Account')}
+              {view === 'login' ? t('تسجيل دخول العميل', 'Customer Sign In — MAWASIL GOLD') : t('إنشاء حساب عميل جديد', 'Create Customer Account')}
             </h1>
             {authError && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{authError}</div>}
             <form
@@ -2183,15 +2177,6 @@ export function CustomerWebsiteApp() {
             >
               {view === 'register' && (
                 <>
-                  <select
-                    value={authForm.role}
-                    onChange={(e) => setAuthForm({ ...authForm, role: e.target.value as 'CUSTOMER' | 'MERCHANT' | 'DRIVER' })}
-                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
-                  >
-                    <option value="CUSTOMER">{t('حساب عميل للطلب', 'Customer Account')}</option>
-                    <option value="MERCHANT">{t('حساب تاجر / مطعم', 'Merchant Partner')}</option>
-                    <option value="DRIVER">{t('حساب مندوب توصيل', 'Delivery Driver')}</option>
-                  </select>
                   <input
                     required
                     value={authForm.fullName}
@@ -2205,23 +2190,15 @@ export function CustomerWebsiteApp() {
                     placeholder={t('رقم الهاتف (مثال: 9677...)', 'Phone Number')}
                     className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
                   />
-                  {authForm.role === 'MERCHANT' && (
-                    <input
-                      required
-                      value={authForm.storeNameAr}
-                      onChange={(e) => setAuthForm({ ...authForm, storeNameAr: e.target.value })}
-                      placeholder={t('اسم المتجر أو المطعم', 'Store / Restaurant Name')}
-                      className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
-                    />
-                  )}
-                  {authForm.role === 'DRIVER' && (
-                    <input
-                      value={authForm.plateNumber}
-                      onChange={(e) => setAuthForm({ ...authForm, plateNumber: e.target.value })}
-                      placeholder={t('رقم لوحة المركبة / الدراجة', 'Vehicle Plate Number')}
-                      className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
-                    />
-                  )}
+                  <p className="text-[11px] text-stone-500">
+                    {t(
+                      'للتسجيل كتاجر شريك استخدم برنامج MAWASIL Desktop، وللعمل كمندوب استخدم تطبيق MAWASIL Mobile على أندرويد.',
+                      'Merchant partners onboard via MAWASIL Desktop; Delivery Drivers register directly inside the unified MAWASIL Android app.',
+                    )}{' '}
+                    <button type="button" onClick={() => navigate('/downloads', 'downloads')} className="underline font-semibold text-[#0D0E11] cursor-pointer">
+                      {t('تنزيل التطبيقات', 'Downloads')}
+                    </button>
+                  </p>
                 </>
               )}
               <input
@@ -2808,11 +2785,30 @@ export function CustomerWebsiteApp() {
                 'Displays real configured release versions and binary availability without placeholder links.',
               )}
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {[
-                { key: 'customerAndroid', fallbackKey: 'customerAndroid', title: 'MAWASIL CUSTOMER (Android)', pkg: 'com.mawasil.customer', src: '/apps/mawasil-customer' },
-                { key: 'driverAndroid', fallbackKey: 'driverAndroid', title: 'MAWASIL DRIVER (Android)', pkg: 'com.mawasil.driver', src: '/apps/mawasil-driver' },
-                { key: 'desktopWindows', fallbackKey: 'windowsDesktop', title: 'MAWASIL DESKTOP (Windows)', pkg: 'com.mawasil.desktop', src: '/apps/mawasil-desktop' },
+                {
+                  key: 'mobileAndroid',
+                  fallbackKey: 'customerAndroid',
+                  title: t('تطبيق مواصل الموحد (أندرويد — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Android — Customer & Driver)'),
+                  desc: t(
+                    'تطبيق واحد يفتح واجهة التسوق والطلبات للعملاء أو واجهة استلام العروض والتوصيل وGPS للمندوبين تلقائياً حسب نوع الحساب.',
+                    'One unified Android app routing automatically between the Customer Storefront and the Driver Dispatch/GPS workspace based on verified account role.',
+                  ),
+                  pkg: 'com.mawasil.app',
+                  src: '/apps/mawasil-mobile',
+                },
+                {
+                  key: 'desktopWindows',
+                  fallbackKey: 'windowsDesktop',
+                  title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows — Merchants & Operations)'),
+                  desc: t(
+                    'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
+                    'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin inside strict role-isolated workspaces.',
+                  ),
+                  pkg: 'com.mawasil.desktop',
+                  src: '/apps/mawasil-desktop',
+                },
               ].map((appItem) => {
                 const verInfo = (siteConfig?.appVersions?.[appItem.key] ??
                   siteConfig?.appVersions?.[appItem.fallbackKey] ??
@@ -2830,13 +2826,14 @@ export function CustomerWebsiteApp() {
                     ? rawUrl
                     : '';
                 return (
-                  <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-3 flex flex-col justify-between">
-                    <div className="space-y-2">
+                  <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 flex flex-col justify-between">
+                    <div className="space-y-2.5">
                       <Smartphone className="w-6 h-6 text-[#C59B27]" />
                       <h2 className="font-bold text-base text-[#0D0E11]">{appItem.title}</h2>
+                      <p className="text-xs text-stone-600 leading-relaxed">{appItem.desc}</p>
                       <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
                       <div className="text-xs text-stone-700">
-                        {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.0.0'}</span>
+                        {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.1.0'}</span>
                       </div>
                       <div className="text-[11px] text-stone-500 font-mono">{appItem.src}</div>
                     </div>
@@ -2845,16 +2842,16 @@ export function CustomerWebsiteApp() {
                         href={safeDownloadUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>{t('تنزيل الحزمة الرسمية', 'Download Release')}</span>
                       </a>
                     ) : (
-                      <div className="p-2.5 rounded-lg bg-stone-50 border border-stone-200 text-[11px] text-stone-600">
+                      <div className="p-3 rounded-lg bg-stone-50 border border-stone-200 text-[11px] text-stone-600">
                         {t(
-                          'الكود المصدري جاهز، ولم يُرفع رابط حزمة APK/EXE موقّعة في إعدادات النظام بعد.',
-                          'Source project ready; signed APK/EXE artifact URL not yet published in System Admin.',
+                          'حزمة البناء المصدري جاهزة؛ ستتوفر روابط التنزيل المباشرة فور نشر إصدار GitHub Actions وتحديثها من وحدة النظام.',
+                          'Source workspace verified; signed APK/EXE download links populate once published via CI release or System Admin.',
                         )}
                       </div>
                     )}
@@ -2889,11 +2886,11 @@ export function CustomerWebsiteApp() {
             <button type="button" onClick={() => navigate('/refund-policy', 'refund-policy')} className="text-start hover:text-[#D4AF37] cursor-pointer">{t('سياسة الاسترداد', 'Refund Policy')}</button>
           </div>
           <div className="space-y-1.5 flex flex-col">
-            <span className="font-semibold text-stone-200 mb-1">{t('البوابات المستقلة', 'Ecosystem Portals')}</span>
+            <span className="font-semibold text-stone-200 mb-1">{t('الشركة والانضمام', 'Corporate & Partners')}</span>
             <a href="/company" className="hover:text-[#D4AF37]">{t('الموقع الرسمي للشركة', 'Corporate Website')}</a>
-            <a href="/merchant" className="hover:text-[#D4AF37]">{t('بوابة التاجر و KDS', 'Merchant Portal & KDS')}</a>
-            <a href="/admin" className="hover:text-[#D4AF37]">{t('بوابة الإدارة والعمليات', 'Operations Admin')}</a>
-            <a href="/sysadmin" className="hover:text-[#D4AF37]">{t('إدارة النظام السيادية', 'System Admin')}</a>
+            <a href="/partner" className="hover:text-[#D4AF37]">{t('شراكة التجار', 'Merchant Partnership')}</a>
+            <a href="/drive" className="hover:text-[#D4AF37]">{t('انضم إلى الأسطول', 'Drive With Us')}</a>
+            <button type="button" onClick={() => navigate('/downloads', 'downloads')} className="text-start hover:text-[#D4AF37] cursor-pointer">{t('تطبيق الأندرويد وبرنامج ويندوز', 'Android & Windows Apps')}</button>
           </div>
         </div>
       </footer>
