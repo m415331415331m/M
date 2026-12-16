@@ -15,7 +15,9 @@ import {
   MapPin,
   MessageSquare,
   Minus,
+  Monitor,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Shield,
@@ -462,6 +464,14 @@ export function CustomerWebsiteApp() {
       setBannerError((err as Error).message);
     }
   }, []);
+
+  useEffect(() => {
+    if (view === 'downloads') {
+      apiRequest<SiteConfigDto>('/api/public/site-config?refresh=1')
+        .then((cfg) => setSiteConfig(cfg))
+        .catch(() => {});
+    }
+  }, [view]);
 
   const loadOrderDetail = useCallback(async (orderId: number) => {
     try {
@@ -2784,20 +2794,43 @@ export function CustomerWebsiteApp() {
                 <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
                 <p className="text-sm text-stone-600 mt-1">
                   {t(
-                    'قم بتنزيل أحدث إصدار رسمي مباشر لتطبيق الأندرويد الموحد (للعملاء والمناديب) أو برنامج سطح المكتب (للتجار والإدارة).',
-                    'Download the latest verified release directly for the Unified Android App (Customers & Couriers) or Windows Desktop Console (Merchants & Admin).',
+                    'يتم تحديث الروابط أدناه تلقائياً إلى أحدث إصدار يتم تجميعه على GitHub لتطبيق الأندرويد وبرنامج سطح المكتب.',
+                    'Download links below update automatically to the newest compiled GitHub release for Android and Windows Desktop.',
                   )}
                 </p>
               </div>
-              <a
-                href={String(siteConfig?.appVersions?.releasesPageUrl || 'https://github.com/m415331415331m/M/releases/latest')}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 bg-white text-xs font-bold text-[#0D0E11] hover:bg-stone-50 shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 text-[#C59B27]" />
-                <span>{t('صفحة الإصدارات على GitHub', 'GitHub Releases')}</span>
-              </a>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const fresh = await apiRequest<SiteConfigDto>('/api/public/site-config?refresh=1');
+                      setSiteConfig(fresh);
+                      setBannerSuccess(
+                        t(
+                          `تم التحقق من أحدث إصدار (${fresh.appVersions?.latestTag || 'الأحدث'})`,
+                          `Checked latest release (${fresh.appVersions?.latestTag || 'latest'})`,
+                        ),
+                      );
+                    } catch {
+                      // silent fallback
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-stone-300 bg-white text-xs font-bold text-[#0D0E11] hover:bg-stone-50 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
+                  <span>{t('تحديث الآن', 'Refresh Latest')}</span>
+                </button>
+                <a
+                  href={String(siteConfig?.appVersions?.releasesPageUrl || 'https://github.com/m415331415331m/M/releases/latest')}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 bg-white text-xs font-bold text-[#0D0E11] hover:bg-stone-50"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#C59B27]" />
+                  <span>{t('صفحة الإصدارات على GitHub', 'GitHub Releases')}</span>
+                </a>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {[
@@ -2808,6 +2841,7 @@ export function CustomerWebsiteApp() {
                   ctaAr: 'تنزيل تطبيق الأندرويد مباشرة (APK)',
                   ctaEn: 'Download Android APK Now',
                   fileName: 'MAWASIL-Mobile.apk',
+                  isDesktop: false,
                   title: t('تطبيق مواصل الموحد (أندرويد — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Android — Customer & Driver)'),
                   desc: t(
                     'تطبيق واحد يفتح واجهة التسوق والطلبات للعملاء أو واجهة استلام العروض والتوصيل وGPS للمندوبين تلقائياً حسب نوع الحساب.',
@@ -2822,6 +2856,7 @@ export function CustomerWebsiteApp() {
                   ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
                   ctaEn: 'Download Windows Installer (EXE)',
                   fileName: 'MAWASIL-Desktop-Setup.exe',
+                  isDesktop: true,
                   title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows — Merchants & Operations)'),
                   desc: t(
                     'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
@@ -2853,7 +2888,11 @@ export function CustomerWebsiteApp() {
                   <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 flex flex-col justify-between">
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                        {appItem.isDesktop ? (
+                          <Monitor className="w-6 h-6 text-[#C59B27]" />
+                        ) : (
+                          <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                        )}
                         {(verInfo.releaseTag || rawVersions?.latestTag) && (
                           <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
                             {String(verInfo.releaseTag || rawVersions?.latestTag)}

@@ -8,6 +8,7 @@ import { createPool, db } from '../src/db/index.ts';
 import {
   addresses,
   auditLogs,
+  biometricCredentials,
   categories,
   commissions,
   coupons,
@@ -157,12 +158,15 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.data.token;
 
-    // Consolidated portal isolation checks on Super Admin
-    assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'MOBILE' } })).status,
-      403,
-      'Management role must be rejected by Mobile App login gate',
-    );
+    // Consolidated portal isolation checks on Super Admin (with clear Arabic + errorCode)
+    const adminMobAttempt = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'MOBILE' },
+    });
+    assert.equal(adminMobAttempt.status, 403, 'Management role must be rejected by Mobile App login gate');
+    assert.equal(adminMobAttempt.data.errorCode, 'ADMIN_ACCOUNT_DESKTOP_ONLY');
+    assert.ok(adminMobAttempt.data.errorAr?.includes('للمسؤول'));
+
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'WEB' } })).status,
       403,
@@ -232,7 +236,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     });
     assert.equal(custAReg.status, 201);
     createdUserIds.push(custAReg.data.user.id);
-    const custAToken = custAReg.data.token;
+    let custAToken = custAReg.data.token;
 
     const custBReg = await api<{ token: string; user: { id: number } }>('/api/auth/register', {
       method: 'POST',
@@ -303,10 +307,106 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     const localPhoneLogin = await api<{ token: string; user: { id: number } }>('/api/auth/login', {
       method: 'POST',
-      body: { identifier: '770001111', password: 'Password123!', expectedPortal: 'MOBILE' },
+      body: { identifier: '770001111', password: 'Password123!', expectedPortal: 'MOBILE', rememberMe: true },
     });
     assert.equal(localPhoneLogin.status, 200, 'Local Yemen phone login without +967 prefix must succeed');
     assert.equal(localPhoneLogin.data.user.id, custAReg.data.user.id);
+
+    // 3b. Biometric Auth full lifecycle (Register -> Status -> Login -> Password Reset -> Disable)
+    const bioDeviceId = `e2e-bio-${suffix}`;
+    const bioSecret = `secret-${suffix}-${Date.now()}`;
+    const bioRegRes = await api<{ ok: boolean; enabled: boolean; deviceId: string }>('/api/auth/biometric/register', {
+      method: 'POST',
+      token: custAToken,
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, deviceLabel: 'E2E Android Pixel' },
+    });
+    assert.equal(bioRegRes.status, 200);
+    assert.equal(bioRegRes.data.ok, true);
+    assert.equal(bioRegRes.data.enabled, true);
+
+    const bioStatusRes = await api<{ enabled: boolean; devices: Array<{ deviceId: string }> }>(
+      '/api/auth/biometric/status',
+      { token: custAToken },
+    );
+    assert.equal(bioStatusRes.status, 200);
+    assert.equal(bioStatusRes.data.enabled, true);
+    assert.equal(bioStatusRes.data.devices.some((c) => c.deviceId === bioDeviceId), true);
+
+    const bioLoginRes = await api<{ token: string; user: { id: number } }>('/api/auth/biometric/login', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'MOBILE' },
+    });
+    assert.equal(bioLoginRes.status, 200, 'Biometric quick sign-in must succeed');
+    assert.equal(bioLoginRes.data.user.id, custAReg.data.user.id);
+
+    const bioResetRes = await api<{ ok: boolean; token: string }>('/api/auth/biometric/reset-password', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, newPassword: 'NewBioPassword123!' },
+    });
+    assert.equal(bioResetRes.status, 200, 'Biometric instant password reset must succeed');
+    assert.ok(bioResetRes.data.token);
+    custAToken = bioResetRes.data.token;
+
+    assert.equal(
+      (
+        await api('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'MOBILE' },
+        })
+      ).status,
+      200,
+      'Updated password from biometric recovery must work immediately',
+    );
+
+    // Forgot Password endpoint should work with both email and Yemen phone, and acknowledge biometric device
+    const forgotRes = await api<{ ok: boolean; hasBiometricDevice?: boolean }>(
+      '/api/auth/forgot-password',
+      {
+        method: 'POST',
+        body: { email: `e2e-cust-a-${suffix}@mawasil.test` },
+      },
+    );
+    assert.equal(forgotRes.status, 200);
+    assert.equal(forgotRes.data.ok, true);
+    assert.equal(forgotRes.data.hasBiometricDevice, true);
+
+    const forgotPhoneRes = await api<{ ok: boolean; hasBiometricDevice?: boolean }>(
+      '/api/auth/forgot-password',
+      {
+        method: 'POST',
+        body: { email: '770001111' },
+      },
+    );
+    assert.equal(forgotPhoneRes.status, 200);
+    assert.equal(forgotPhoneRes.data.hasBiometricDevice, true);
+
+    const bioDisableRes = await api<{ ok: boolean }>('/api/auth/biometric/disable', {
+      method: 'POST',
+      token: custAToken,
+      body: { deviceId: bioDeviceId },
+    });
+    assert.equal(bioDisableRes.status, 200);
+
+    const bioAfterDisable = await api('/api/auth/biometric/login', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'MOBILE' },
+    });
+    assert.equal(bioAfterDisable.status, 401, 'Disabled biometric credential must fail login immediately');
+
+    // Public dynamic GitHub releases endpoint & automatic download redirect check
+    const relMetaRes = await api<{
+      appVersions?: { mobileAndroid?: { downloadUrl?: string }; desktopWindows?: { downloadUrl?: string } };
+    }>('/api/public/releases/latest');
+    assert.equal(relMetaRes.status, 200);
+    assert.ok(relMetaRes.data.appVersions?.mobileAndroid?.downloadUrl?.startsWith('https://github.com/'));
+
+    const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
+    assert.equal(androidRedirect.status, 302, 'Direct Android latest download endpoint must 302 redirect');
+    assert.ok(androidRedirect.headers.get('location')?.includes('MAWASIL-Mobile.apk'));
+
+    const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
+    assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
+    assert.ok(windowsRedirect.headers.get('location')?.includes('MAWASIL-Desktop-Setup.exe'));
 
     // 4. Hardened Upload Validation + Merchant Onboarding + KYC + Approval
     const badUpload = await api('/api/uploads', {
@@ -345,15 +445,15 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     // Customer & Merchant portal isolation checks
     assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'MOBILE' } })).status,
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'MOBILE' } })).status,
       200,
     );
     assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'WEB' } })).status,
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'WEB' } })).status,
       200,
     );
     assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DESKTOP' } })).status,
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'DESKTOP' } })).status,
       403,
       'Customer must be rejected by Desktop Console',
     );
@@ -859,6 +959,8 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
         .update(supportTickets)
         .set({ repliedByUserId: null })
         .where(inArray(supportTickets.repliedByUserId, createdUserIds));
+      await db.delete(supportTickets).where(inArray(supportTickets.userId, createdUserIds));
+      await db.delete(biometricCredentials).where(inArray(biometricCredentials.userId, createdUserIds));
       await db.delete(uploads).where(inArray(uploads.ownerUserId, createdUserIds));
       await db.delete(sessions).where(inArray(sessions.userId, createdUserIds));
       await db.delete(notifications).where(inArray(notifications.userId, createdUserIds));

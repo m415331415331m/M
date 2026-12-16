@@ -90,13 +90,14 @@ async function resolveMerchantStores(user: AuthenticatedUser, requestedStoreId?:
 
 export function registerEnterpriseAddonRoutes(router: express.Router) {
   // 1. PUBLIC SITE CONFIG, SEARCH & PRODUCT DETAILS
-  router.get('/public/site-config', async (_req, res) => {
+  router.get('/public/site-config', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [rows, liveRelease] = await Promise.all([
       db
         .select()
         .from(platformSettings)
         .where(inArray(platformSettings.key, ['delivery_defaults', 'company_profile', 'maintenance_mode', 'app_versions'])),
-      getLatestGithubReleaseMeta(),
+      getLatestGithubReleaseMeta({ forceRefresh }),
     ]);
 
     const map = Object.fromEntries(rows.map((r) => [r.key, r.valueJson]));
@@ -122,6 +123,29 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       maintenanceMode: map['maintenance_mode'] ?? { enabled: false },
       appVersions: mergeAppVersionsWithRelease(map['app_versions'] as Record<string, any> | undefined, liveRelease),
     });
+  });
+
+  router.get('/public/releases/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    res.json({
+      appVersions: mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease),
+    });
+  });
+
+  router.get('/downloads/android/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.mobileAndroid.downloadUrl));
+  });
+
+  router.get('/downloads/windows/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.desktopWindows.downloadUrl));
   });
 
   router.get('/public/offers', async (_req, res) => {

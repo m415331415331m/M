@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   I18nManager,
@@ -11,9 +11,31 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Bell, Crown, LogOut, ShoppingBag, X } from 'lucide-react-native';
+import { Bell, Crown, Fingerprint, Lock, LogOut, ShieldCheck, ShoppingBag, X } from 'lucide-react-native';
 import appConfig from './app.json';
-import { getMobileToken, getOfflineGpsQueue, mobileApi, setMobileToken } from './src/api/client';
+import {
+  clearBootstrapCache,
+  getMobileToken,
+  getOfflineGpsQueue,
+  mobileApi,
+  readBootstrapCache,
+  setMobileToken,
+  writeBootstrapCache,
+} from './src/api/client';
+import {
+  disableBiometricsOnDevice,
+  enrollBiometricsForUser,
+  getBiometricCapabilities,
+  getRememberMePreference,
+  getStoredBiometricConfig,
+  isBiometricPromptDismissed,
+  markBiometricPromptDismissed,
+  setRememberMePreference,
+  unlockSavedSessionWithBiometrics,
+  updateBiometricAppLock,
+  type BiometricCapabilities,
+  type StoredBiometricConfig,
+} from './src/services/biometrics';
 import { AuthGate } from './src/screens/AuthGate';
 import { CustomerWorkspace } from './src/screens/CustomerWorkspace';
 import { DriverPendingScreen } from './src/screens/DriverPendingScreen';
@@ -49,6 +71,18 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+interface BootstrapSnapshot {
+  siteConfig?: SiteConfig | null;
+  zones?: DeliveryZone[];
+  user?: AuthUser | null;
+  stores?: Store[];
+  customerOrders?: CustomerOrder[];
+  addresses?: Address[];
+  walletBalance?: number;
+  loyaltyPoints?: number;
+  driver?: DriverProfile | null;
+}
+
 export default function App() {
   const [lang, setLang] = useState<Lang>('ar');
   const [loading, setLoading] = useState(true);
@@ -57,6 +91,16 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteConfig | null>(null);
   const [zones, setZones] = useState<DeliveryZone[]>([]);
   const [user, setUser] = useState<AuthUser | null>(null);
+
+  const [bioCaps, setBioCaps] = useState<BiometricCapabilities | null>(null);
+  const [storedBio, setStoredBio] = useState<StoredBiometricConfig | null>(null);
+  const [rememberMePref, setRememberMePref] = useState(true);
+  const [biometricLocked, setBiometricLocked] = useState(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [bioActivateModalVisible, setBioActivateModalVisible] = useState(false);
+  const [bioEnrollBusy, setBioEnrollBusy] = useState(false);
+  const sessionUnlockedRef = useRef(false);
+  const autoUnlockPromptedRef = useRef(false);
 
   const [notifDrawerVisible, setNotifDrawerVisible] = useState(false);
   const [logoutConfirmVisible, setLogoutConfirmVisible] = useState(false);
@@ -96,130 +140,219 @@ export default function App() {
   const isAr = lang === 'ar';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
 
-  const loadAll = useCallback(async () => {
-    let authenticatedUser: AuthUser | null = null;
-    try {
-      const [cfg, zonesRes] = await Promise.all([
-        mobileApi<SiteConfig>('/api/public/site-config').catch(() => null),
-        mobileApi<{ zones: DeliveryZone[] }>('/api/public/zones').catch(() => null),
-      ]);
-      if (cfg) setSiteConfig(cfg);
-      if (zonesRes?.zones) setZones(zonesRes.zones);
+  const loadAll = useCallback(
+    async (justSignedIn = false) => {
+      const isFreshSignIn = justSignedIn === true;
+      let authenticatedUser: AuthUser | null = null;
+      try {
+        if (isFreshSignIn) {
+          sessionUnlockedRef.current = true;
+          autoUnlockPromptedRef.current = true;
+          setBiometricLocked(false);
+        }
 
-      let userAddresses: Address[] = [];
-      const existingToken = await getMobileToken();
-      if (existingToken) {
-        try {
-          const me = await mobileApi<{ user: AuthUser; addresses: Address[] }>('/api/auth/me');
-          authenticatedUser = me.user;
-          userAddresses = me.addresses ?? [];
-        } catch {
+        const [existingToken, cached, remPref, bioCfg, caps, dismissedPrompt] = await Promise.all([
+          getMobileToken(),
+          readBootstrapCache<BootstrapSnapshot>(),
+          getRememberMePreference(),
+          getStoredBiometricConfig(),
+          getBiometricCapabilities(),
+          isBiometricPromptDismissed(),
+        ]);
+
+        setRememberMePref(remPref);
+        setStoredBio(bioCfg);
+        setBioCaps(caps);
+
+        if (cached?.siteConfig) setSiteConfig((prev) => prev ?? cached.siteConfig ?? null);
+        if (cached?.zones?.length) setZones((prev) => (prev.length > 0 ? prev : cached.zones ?? []));
+
+        if (existingToken && !isFreshSignIn) {
+          if (bioCfg?.appLockEnabled && caps.hardwareAvailable && caps.isEnrolled && !sessionUnlockedRef.current) {
+            setBiometricLocked(true);
+          }
+          if (cached?.user && ['CUSTOMER', 'DRIVER'].includes(cached.user.roleCode)) {
+            setUser((prev) => prev ?? cached.user ?? null);
+            if (cached.stores) setStores((prev) => (prev.length > 0 ? prev : cached.stores ?? []));
+            if (cached.customerOrders) setCustomerOrders((prev) => (prev.length > 0 ? prev : cached.customerOrders ?? []));
+            if (cached.addresses) setAddresses((prev) => (prev.length > 0 ? prev : cached.addresses ?? []));
+            if (typeof cached.walletBalance === 'number') setWalletBalance((prev) => prev || cached.walletBalance || 0);
+            if (typeof cached.loyaltyPoints === 'number') setLoyaltyPoints((prev) => prev || cached.loyaltyPoints || 0);
+            if (cached.driver) setDriver((prev) => prev ?? cached.driver ?? null);
+            setLoading(false);
+          }
+        }
+
+        const [cfg, zonesRes, meRes] = await Promise.all([
+          mobileApi<SiteConfig>('/api/public/site-config').catch(() => null),
+          mobileApi<{ zones: DeliveryZone[] }>('/api/public/zones').catch(() => null),
+          existingToken
+            ? mobileApi<{ user: AuthUser; addresses: Address[] }>('/api/auth/me').catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        if (cfg) setSiteConfig(cfg);
+        if (zonesRes?.zones) setZones(zonesRes.zones);
+
+        let userAddresses: Address[] = [];
+        if (existingToken && meRes?.user) {
+          authenticatedUser = meRes.user;
+          userAddresses = meRes.addresses ?? [];
+        } else if (existingToken && !meRes) {
+          await setMobileToken(null);
+          await clearBootstrapCache();
+          setBiometricLocked(false);
           authenticatedUser = null;
         }
-      }
 
-      if (authenticatedUser && !['CUSTOMER', 'DRIVER'].includes(authenticatedUser.roleCode)) {
-        await mobileApi('/api/auth/logout', { method: 'POST' }).catch(() => {});
-        await setMobileToken(null);
-        setUser(null);
-        setDriver(null);
-        setMessage(
-          t(
-            'هذا الحساب إداري أو تجاري — يرجى استخدام برنامج سطح المكتب MAWASIL Desktop',
-            'Management and merchant accounts must sign in on MAWASIL Desktop Console',
-          ),
-        );
-        authenticatedUser = null;
-      }
-
-      setUser(authenticatedUser);
-
-      if (authenticatedUser?.roleCode === 'DRIVER') {
-        const q = await getOfflineGpsQueue();
-        setOfflineQueueCount(q.length);
-
-        const [profileRes, notifRes, docsRes, sessRes] = await Promise.all([
-          mobileApi<{ driver: DriverProfile; user: AuthUser; activeOrders: DriverOrder[]; historyOrders: DriverOrder[] }>('/api/driver/profile'),
-          mobileApi<{ notifications: NotificationItem[] }>('/api/notifications'),
-          mobileApi<{ documents: DriverDocument[] }>('/api/driver/documents'),
-          mobileApi<{ sessions: SessionRecord[] }>('/api/auth/sessions'),
-        ]);
-
-        setDriver(profileRes.driver);
-        setDriverActiveOrders(profileRes.activeOrders ?? []);
-        setDriverHistoryOrders(profileRes.historyOrders ?? []);
-        setNotifications(notifRes.notifications ?? []);
-        setDriverDocs(docsRes.documents ?? []);
-        setSessionsList(sessRes.sessions ?? []);
-
-        if (profileRes.driver?.verificationStatus === 'APPROVED') {
-          const [offersRes, earnRes, walletRes] = await Promise.all([
-            mobileApi<{ offers: DriverOffer[] }>('/api/driver/offers'),
-            mobileApi<DriverEarnings>('/api/driver/earnings'),
-            mobileApi<{ wallet: { balance: string }; transactions: WalletTx[]; reviews: typeof driverReviews }>('/api/driver/wallet'),
-          ]);
-          setDriverOffers(offersRes.offers ?? []);
-          setDriverEarnings(earnRes);
-          setWalletBalance(Number(walletRes.wallet?.balance ?? 0));
-          setWalletTxs(walletRes.transactions ?? []);
-          setDriverReviews(walletRes.reviews ?? []);
-        } else {
-          setDriverOffers([]);
-          setDriverEarnings(null);
-          setWalletBalance(0);
-          setWalletTxs([]);
-          setDriverReviews([]);
+        if (authenticatedUser && !['CUSTOMER', 'DRIVER'].includes(authenticatedUser.roleCode)) {
+          await mobileApi('/api/auth/logout', { method: 'POST' }).catch(() => {});
+          await setMobileToken(null);
+          await clearBootstrapCache();
+          setUser(null);
+          setDriver(null);
+          setBiometricLocked(false);
+          setMessage(
+            t(
+              'هذا الحساب إداري أو تجاري — يرجى استخدام برنامج سطح المكتب MAWASIL Desktop',
+              'Management and merchant accounts must sign in on MAWASIL Desktop Console',
+            ),
+          );
+          authenticatedUser = null;
         }
-      } else if (authenticatedUser) {
-        setDriver(null);
-        const params = new URLSearchParams();
-        if (categoryFilter !== 'all') params.set('type', categoryFilter);
-        if (searchText.trim()) params.set('q', searchText.trim());
-        if (selectedCity) params.set('city', selectedCity);
-        if (openOnly) params.set('openNow', 'true');
-        params.set('sort', sortBy);
 
-        const searchRes = await mobileApi<{ stores: Store[] }>(`/api/public/search?${params.toString()}`);
-        setStores(searchRes.stores ?? []);
+        setUser(authenticatedUser);
 
-        setAddresses(userAddresses);
-        const [ordRes, favRes, notifRes, walletRes, sessRes, ticketRes] = await Promise.all([
-          mobileApi<{ orders: CustomerOrder[] }>('/api/customer/orders'),
-          mobileApi<{ favorites: Store[] }>('/api/customer/favorites'),
-          mobileApi<{ notifications: NotificationItem[] }>('/api/notifications'),
-          mobileApi<{ wallet: { balance: string }; loyaltyPoints: number; transactions: WalletTx[] }>('/api/customer/wallet'),
-          mobileApi<{ sessions: SessionRecord[] }>('/api/auth/sessions'),
-          mobileApi<{ tickets: typeof tickets }>('/api/support/tickets'),
-        ]);
-        setCustomerOrders(ordRes.orders ?? []);
-        setFavorites(favRes.favorites ?? []);
-        setNotifications(notifRes.notifications ?? []);
-        setWalletBalance(Number(walletRes.wallet?.balance ?? 0));
-        setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
-        setWalletTxs(walletRes.transactions ?? []);
-        setSessionsList(sessRes.sessions ?? []);
-        setTickets(ticketRes.tickets ?? []);
-      } else {
-        setDriver(null);
-        setStores([]);
-        setAddresses([]);
-        setCustomerOrders([]);
-        setFavorites([]);
-        setNotifications([]);
-        setWalletBalance(0);
-        setLoyaltyPoints(0);
-        setWalletTxs([]);
-        setSessionsList([]);
-        setTickets([]);
+        if (authenticatedUser?.roleCode === 'DRIVER') {
+          const [q, profileRes, notifRes, docsRes, sessRes] = await Promise.all([
+            getOfflineGpsQueue(),
+            mobileApi<{ driver: DriverProfile; user: AuthUser; activeOrders: DriverOrder[]; historyOrders: DriverOrder[] }>(
+              '/api/driver/profile',
+            ),
+            mobileApi<{ notifications: NotificationItem[] }>('/api/notifications'),
+            mobileApi<{ documents: DriverDocument[] }>('/api/driver/documents'),
+            mobileApi<{ sessions: SessionRecord[] }>('/api/auth/sessions'),
+          ]);
+
+          setOfflineQueueCount(q.length);
+          setDriver(profileRes.driver);
+          setDriverActiveOrders(profileRes.activeOrders ?? []);
+          setDriverHistoryOrders(profileRes.historyOrders ?? []);
+          setNotifications(notifRes.notifications ?? []);
+          setDriverDocs(docsRes.documents ?? []);
+          setSessionsList(sessRes.sessions ?? []);
+
+          if (profileRes.driver?.verificationStatus === 'APPROVED') {
+            const [offersRes, earnRes, walletRes] = await Promise.all([
+              mobileApi<{ offers: DriverOffer[] }>('/api/driver/offers'),
+              mobileApi<DriverEarnings>('/api/driver/earnings'),
+              mobileApi<{ wallet: { balance: string }; transactions: WalletTx[]; reviews: typeof driverReviews }>(
+                '/api/driver/wallet',
+              ),
+            ]);
+            setDriverOffers(offersRes.offers ?? []);
+            setDriverEarnings(earnRes);
+            setWalletBalance(Number(walletRes.wallet?.balance ?? 0));
+            setWalletTxs(walletRes.transactions ?? []);
+            setDriverReviews(walletRes.reviews ?? []);
+          } else {
+            setDriverOffers([]);
+            setDriverEarnings(null);
+            setWalletBalance(0);
+            setWalletTxs([]);
+            setDriverReviews([]);
+          }
+
+          await writeBootstrapCache({
+            siteConfig: cfg ?? cached?.siteConfig ?? null,
+            zones: zonesRes?.zones ?? cached?.zones ?? [],
+            user: authenticatedUser,
+            driver: profileRes.driver,
+          });
+        } else if (authenticatedUser) {
+          setDriver(null);
+          const params = new URLSearchParams();
+          if (categoryFilter !== 'all') params.set('type', categoryFilter);
+          if (searchText.trim()) params.set('q', searchText.trim());
+          if (selectedCity) params.set('city', selectedCity);
+          if (openOnly) params.set('openNow', 'true');
+          params.set('sort', sortBy);
+
+          setAddresses(userAddresses);
+          const [searchRes, ordRes, favRes, notifRes, walletRes, sessRes, ticketRes] = await Promise.all([
+            mobileApi<{ stores: Store[] }>(`/api/public/search?${params.toString()}`),
+            mobileApi<{ orders: CustomerOrder[] }>('/api/customer/orders'),
+            mobileApi<{ favorites: Store[] }>('/api/customer/favorites'),
+            mobileApi<{ notifications: NotificationItem[] }>('/api/notifications'),
+            mobileApi<{ wallet: { balance: string }; loyaltyPoints: number; transactions: WalletTx[] }>(
+              '/api/customer/wallet',
+            ),
+            mobileApi<{ sessions: SessionRecord[] }>('/api/auth/sessions'),
+            mobileApi<{ tickets: typeof tickets }>('/api/support/tickets'),
+          ]);
+
+          const freshStores = searchRes.stores ?? [];
+          const freshOrders = ordRes.orders ?? [];
+          const freshBal = Number(walletRes.wallet?.balance ?? 0);
+          const freshPts = walletRes.loyaltyPoints ?? 0;
+
+          setStores(freshStores);
+          setCustomerOrders(freshOrders);
+          setFavorites(favRes.favorites ?? []);
+          setNotifications(notifRes.notifications ?? []);
+          setWalletBalance(freshBal);
+          setLoyaltyPoints(freshPts);
+          setWalletTxs(walletRes.transactions ?? []);
+          setSessionsList(sessRes.sessions ?? []);
+          setTickets(ticketRes.tickets ?? []);
+
+          await writeBootstrapCache({
+            siteConfig: cfg ?? cached?.siteConfig ?? null,
+            zones: zonesRes?.zones ?? cached?.zones ?? [],
+            user: authenticatedUser,
+            stores: freshStores.slice(0, 24),
+            customerOrders: freshOrders.slice(0, 12),
+            addresses: userAddresses,
+            walletBalance: freshBal,
+            loyaltyPoints: freshPts,
+          });
+        } else {
+          setDriver(null);
+          setStores([]);
+          setAddresses([]);
+          setCustomerOrders([]);
+          setFavorites([]);
+          setNotifications([]);
+          setWalletBalance(0);
+          setLoyaltyPoints(0);
+          setWalletTxs([]);
+          setSessionsList([]);
+          setTickets([]);
+          setBiometricLocked(false);
+        }
+
+        const alreadyBoundToUser =
+          bioCfg && authenticatedUser && bioCfg.email.toLowerCase() === authenticatedUser.email.toLowerCase();
+        if (
+          isFreshSignIn &&
+          authenticatedUser &&
+          caps.hardwareAvailable &&
+          caps.isEnrolled &&
+          !alreadyBoundToUser &&
+          !dismissedPrompt
+        ) {
+          setBioActivateModalVisible(true);
+        }
+      } catch (err) {
+        if (authenticatedUser) {
+          setMessage((err as Error).message);
+        }
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      if (authenticatedUser) {
-        setMessage((err as Error).message);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [categoryFilter, openOnly, searchText, selectedCity, sortBy, t]);
+    },
+    [categoryFilter, openOnly, searchText, selectedCity, sortBy, t],
+  );
 
   useEffect(() => {
     loadAll();
@@ -231,17 +364,98 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [message]);
 
+  const handleBiometricUnlock = useCallback(async () => {
+    if (unlockBusy) return;
+    setUnlockBusy(true);
+    try {
+      await unlockSavedSessionWithBiometrics(lang);
+      sessionUnlockedRef.current = true;
+      setBiometricLocked(false);
+    } catch (err) {
+      setMessage((err as Error).message);
+    } finally {
+      setUnlockBusy(false);
+    }
+  }, [lang, unlockBusy]);
+
+  useEffect(() => {
+    if (biometricLocked && !autoUnlockPromptedRef.current && user) {
+      autoUnlockPromptedRef.current = true;
+      handleBiometricUnlock().catch(() => {});
+    }
+  }, [biometricLocked, handleBiometricUnlock, user]);
+
+  const handleEnrollBiometrics = useCallback(async () => {
+    if (!user || bioEnrollBusy) return;
+    setBioEnrollBusy(true);
+    try {
+      const nextCfg = await enrollBiometricsForUser(user, lang, true);
+      setStoredBio(nextCfg);
+      setRememberMePref(true);
+      setBioActivateModalVisible(false);
+      setMessage(t('تم تفعيل الدخول وقفل التطبيق بالبصمة بنجاح', 'Biometric Sign-In and App Lock enabled'));
+    } catch (err) {
+      setMessage((err as Error).message);
+    } finally {
+      setBioEnrollBusy(false);
+    }
+  }, [bioEnrollBusy, lang, t, user]);
+
+  const handleDisableBiometrics = useCallback(async () => {
+    await disableBiometricsOnDevice();
+    setStoredBio(null);
+    setBiometricLocked(false);
+    setMessage(t('تم إلغاء ربط البصمة بهذا الجهاز', 'Biometrics unlinked from this device'));
+  }, [t]);
+
+  const handleToggleAppLock = useCallback(
+    async (enabled: boolean) => {
+      const updated = await updateBiometricAppLock(enabled);
+      setStoredBio(updated);
+      setMessage(
+        enabled
+          ? t('تم تفعيل قفل التطبيق بالبصمة عند الفتح', 'Biometric lock on launch enabled')
+          : t('تم إيقاف القفل التلقائي عند الفتح مع بقاء الدخول بالبصمة مفعلاً', 'Launch lock paused while quick biometric sign-in stays active'),
+      );
+    },
+    [t],
+  );
+
+  const handleToggleRememberMe = useCallback(
+    async (enabled: boolean) => {
+      setRememberMePref(enabled);
+      await setRememberMePreference(enabled);
+      if (!enabled) {
+        const tok = await getMobileToken();
+        if (tok) await setMobileToken(tok, false);
+      } else {
+        const tok = await getMobileToken();
+        if (tok) await setMobileToken(tok, true);
+      }
+      setMessage(
+        enabled
+          ? t('تم تفعيل حفظ تسجيل الدخول تلقائياً', 'Keep Me Signed In enabled')
+          : t('لن يتم حفظ الجلسة بعد إغلاق التطبيق', 'Session will not persist after closing app'),
+      );
+    },
+    [t],
+  );
+
   const performSignOut = async () => {
     setLogoutConfirmVisible(false);
+    setBiometricLocked(false);
+    sessionUnlockedRef.current = false;
+    autoUnlockPromptedRef.current = false;
     await mobileApi('/api/auth/logout', { method: 'POST' }).catch(() => {});
     await setMobileToken(null);
+    await clearBootstrapCache();
     setUser(null);
     setDriver(null);
     setCustomerOrders([]);
     setCart([]);
     setCustomerTab('home');
     setDriverTab('home');
-    await loadAll();
+    await loadAll(false);
   };
 
   const requestSignOut = useCallback(async () => {
@@ -402,6 +616,37 @@ export default function App() {
             onMessage={setMessage}
           />
         </ScrollView>
+      ) : biometricLocked ? (
+        <View style={styles.lockOverlayBox}>
+          <View style={styles.lockCard}>
+            <View style={styles.lockIconCircle}>
+              <Fingerprint color={PALETTE.gold} size={34} />
+            </View>
+            <Text style={styles.lockTitle}>{t('حماية الحساب بالبصمة', 'Biometric Session Lock')}</Text>
+            <Text style={styles.lockSubTitle}>
+              {t(
+                `مرحباً ${user.fullName} — تحقق من بصمتك لفتح التطبيق ومتابعة جلستك المحفوظة فوراً`,
+                `Welcome back ${user.fullName} — verify your fingerprint to unlock your saved session`,
+              )}
+            </Text>
+            <Pressable
+              onPress={handleBiometricUnlock}
+              disabled={unlockBusy}
+              style={[styles.lockPrimaryBtn, unlockBusy && { opacity: 0.7 }]}
+            >
+              <Fingerprint color={PALETTE.obsidian} size={20} />
+              <Text style={styles.lockPrimaryText}>
+                {unlockBusy ? t('جاري التحقق...', 'Verifying...') : t('فتح ببصمة الإصبع الآن', 'Unlock with Biometrics')}
+              </Text>
+            </Pressable>
+            <Pressable onPress={performSignOut} style={styles.lockSecondaryBtn}>
+              <Lock color="#9CA3AF" size={15} />
+              <Text style={styles.lockSecondaryText}>
+                {t('تسجيل الدخول بكلمة المرور أو حساب آخر', 'Use Password or Another Account')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
       ) : isDriverMode && driver ? (
         isDriverApproved ? (
           <DriverWorkspace
@@ -422,6 +667,13 @@ export default function App() {
             notifications={notifications}
             offlineQueueCount={offlineQueueCount}
             setOfflineQueueCount={setOfflineQueueCount}
+            bioCaps={bioCaps}
+            storedBio={storedBio}
+            rememberMePref={rememberMePref}
+            onToggleRememberMe={handleToggleRememberMe}
+            onEnrollBiometrics={handleEnrollBiometrics}
+            onDisableBiometrics={handleDisableBiometrics}
+            onToggleAppLock={handleToggleAppLock}
             onReload={loadAll}
             onSignOut={requestSignOut}
             onMessage={setMessage}
@@ -469,6 +721,13 @@ export default function App() {
           setCartModalVisible={setCartModalVisible}
           activeTab={customerTab}
           setActiveTab={setCustomerTab}
+          bioCaps={bioCaps}
+          storedBio={storedBio}
+          rememberMePref={rememberMePref}
+          onToggleRememberMe={handleToggleRememberMe}
+          onEnrollBiometrics={handleEnrollBiometrics}
+          onDisableBiometrics={handleDisableBiometrics}
+          onToggleAppLock={handleToggleAppLock}
           onReload={loadAll}
           onSignOut={requestSignOut}
           onMessage={setMessage}
@@ -513,6 +772,45 @@ export default function App() {
                 ))
               )}
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Post-Login Hardware Biometric Enrollment Prompt */}
+      <Modal visible={bioActivateModalVisible} animationType="fade" transparent>
+        <View style={styles.confirmBackdrop}>
+          <View style={styles.confirmDialog}>
+            <View style={styles.bioPromptIconWrap}>
+              <Fingerprint color={PALETTE.gold} size={28} />
+            </View>
+            <Text style={styles.confirmTitle}>{t('تفعيل الدخول السريع بالبصمة', 'Enable Biometric Sign-In')}</Text>
+            <Text style={styles.confirmBody}>
+              {t(
+                'فعّل بصمة الإصبع الآن لتسجيل الدخول بنقرة واحدة في كل مرة واستعادة كلمة المرور وحماية حسابك تلقائياً.',
+                'Enable fingerprint authentication now for instant one-tap sign-in, quick password recovery, and session lock protection.',
+              )}
+            </Text>
+            <View style={{ width: '100%', gap: 8, marginTop: 4 }}>
+              <Pressable
+                onPress={handleEnrollBiometrics}
+                disabled={bioEnrollBusy}
+                style={[styles.bioEnrollProceedBtn, bioEnrollBusy && { opacity: 0.7 }]}
+              >
+                <ShieldCheck color={PALETTE.obsidian} size={18} />
+                <Text style={styles.bioEnrollProceedText}>
+                  {bioEnrollBusy ? t('جاري التحقق من البصمة...', 'Verifying...') : t('تفعيل البصمة الآن', 'Enable Biometrics Now')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  await markBiometricPromptDismissed(true);
+                  setBioActivateModalVisible(false);
+                }}
+                style={styles.confirmCancelBtn}
+              >
+                <Text style={styles.confirmCancelText}>{t('لاحقاً من الإعدادات', 'Later from Settings')}</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>
@@ -650,6 +948,53 @@ const styles = StyleSheet.create({
   loadingCaption: { color: PALETTE.inkMuted, fontSize: 13, fontWeight: '600' },
   authScrollContent: { padding: 14, paddingBottom: 36, flexGrow: 1, justifyContent: 'center' },
 
+  lockOverlayBox: { flex: 1, backgroundColor: PALETTE.obsidian, justifyContent: 'center', padding: 20 },
+  lockCard: {
+    backgroundColor: '#151820',
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: PALETTE.goldBtn,
+    padding: 24,
+    alignItems: 'center',
+    gap: 14,
+  },
+  lockIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: '#1F1B10',
+    borderWidth: 1,
+    borderColor: PALETTE.goldBtn,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  lockTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', textAlign: 'center' },
+  lockSubTitle: { color: '#D1D5DB', fontSize: 13, lineHeight: 20, textAlign: 'center' },
+  lockPrimaryBtn: {
+    width: '100%',
+    minHeight: 50,
+    borderRadius: 14,
+    backgroundColor: PALETTE.goldBtn,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  lockPrimaryText: { color: PALETTE.obsidian, fontSize: 14, fontWeight: '800' },
+  lockSecondaryBtn: {
+    width: '100%',
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#374151',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  lockSecondaryText: { color: '#9CA3AF', fontSize: 12, fontWeight: '700' },
+
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', justifyContent: 'flex-end' },
   modalSheet: {
     backgroundColor: '#151820',
@@ -699,6 +1044,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  bioPromptIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: '#241F11',
+    borderWidth: 1,
+    borderColor: PALETTE.goldBtn,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  bioEnrollProceedBtn: {
+    width: '100%',
+    minHeight: 48,
+    borderRadius: 12,
+    backgroundColor: PALETTE.goldBtn,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bioEnrollProceedText: { color: PALETTE.obsidian, fontSize: 14, fontWeight: '800' },
   confirmTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800', textAlign: 'center' },
   confirmBody: { color: '#D1D5DB', fontSize: 13, lineHeight: 19, textAlign: 'center' },
   confirmBtnsRow: { width: '100%', gap: 10, marginTop: 4 },

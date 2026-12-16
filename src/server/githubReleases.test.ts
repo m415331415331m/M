@@ -53,4 +53,32 @@ test('mergeAppVersionsWithRelease attaches live GitHub Release asset metadata an
   );
   assert.equal(withOverride.mobileAndroid.downloadUrl, 'https://cdn.example.com/custom.apk');
   assert.equal(withOverride.desktopWindows.downloadUrl, DEFAULT_DESKTOP_EXE_URL);
+
+  const autoUpgraded = mergeAppVersionsWithRelease(
+    {
+      mobileAndroid: {
+        version: '2.0.0',
+        downloadUrl: 'https://github.com/m415331415331m/M/releases/download/v2.0.0/MAWASIL-Mobile.apk',
+      },
+      desktopWindows: {
+        version: '2.0.0',
+        downloadUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Desktop-Setup.exe',
+      },
+    },
+    {
+      tagName: 'v2.1.0-9',
+      apkAssetUrl: 'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Mobile.apk',
+      exeAssetUrl: 'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Desktop-Setup.exe',
+    },
+  );
+  assert.equal(
+    autoUpgraded.mobileAndroid.downloadUrl,
+    'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Mobile.apk',
+  );
+  assert.equal(
+    autoUpgraded.desktopWindows.downloadUrl,
+    'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Desktop-Setup.exe',
+  );
+  assert.equal(autoUpgraded.mobileAndroid.version, '2.1.0');
+  assert.equal(autoUpgraded.latestTag, 'v2.1.0-9');
 });

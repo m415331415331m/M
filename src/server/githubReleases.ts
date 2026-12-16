@@ -23,6 +23,8 @@ interface GithubReleaseApiAsset {
 }
 
 interface GithubReleaseApiResponse {
+  draft?: boolean;
+  prerelease?: boolean;
   tag_name?: string;
   published_at?: string;
   html_url?: string;
@@ -38,6 +40,15 @@ export function extractSafeHttpUrl(candidate: unknown): string {
   return '';
 }
 
+function isAutoManagedGithubReleaseUrl(url: string): boolean {
+  if (!url) return true;
+  return (
+    url === DEFAULT_MOBILE_APK_URL ||
+    url === DEFAULT_DESKTOP_EXE_URL ||
+    url.startsWith(`https://github.com/${OFFICIAL_GITHUB_REPO}/releases/`)
+  );
+}
+
 export function mergeAppVersionsWithRelease(
   stored: Record<string, any> | undefined | null,
   liveRelease?: LiveGithubReleaseMeta | null,
@@ -46,11 +57,14 @@ export function mergeAppVersionsWithRelease(
   const mobileStored = (base.mobileAndroid ?? base.customerAndroid ?? base.driverAndroid ?? {}) as Record<string, any>;
   const desktopStored = (base.desktopWindows ?? base.windowsDesktop ?? {}) as Record<string, any>;
 
-  const mobileCustomUrl = extractSafeHttpUrl(mobileStored.downloadUrl || mobileStored.apkUrl);
-  const desktopCustomUrl = extractSafeHttpUrl(desktopStored.downloadUrl || desktopStored.installerUrl);
+  const mobileCustomRaw = extractSafeHttpUrl(mobileStored.downloadUrl || mobileStored.apkUrl);
+  const desktopCustomRaw = extractSafeHttpUrl(desktopStored.downloadUrl || desktopStored.installerUrl);
 
-  const resolvedMobileUrl = mobileCustomUrl || liveRelease?.apkAssetUrl || DEFAULT_MOBILE_APK_URL;
-  const resolvedDesktopUrl = desktopCustomUrl || liveRelease?.exeAssetUrl || DEFAULT_DESKTOP_EXE_URL;
+  const mobileCustomOverride = isAutoManagedGithubReleaseUrl(mobileCustomRaw) ? '' : mobileCustomRaw;
+  const desktopCustomOverride = isAutoManagedGithubReleaseUrl(desktopCustomRaw) ? '' : desktopCustomRaw;
+
+  const resolvedMobileUrl = mobileCustomOverride || liveRelease?.apkAssetUrl || DEFAULT_MOBILE_APK_URL;
+  const resolvedDesktopUrl = desktopCustomOverride || liveRelease?.exeAssetUrl || DEFAULT_DESKTOP_EXE_URL;
 
   const liveVersionClean = liveRelease?.tagName
     ? liveRelease.tagName.replace(/^v/i, '').split('-')[0] || undefined
@@ -61,8 +75,9 @@ export function mergeAppVersionsWithRelease(
     releasesPageUrl: liveRelease?.releaseUrl || DEFAULT_RELEASES_PAGE_URL,
     latestTag: liveRelease?.tagName || mobileStored.releaseTag || undefined,
     publishedAt: liveRelease?.publishedAt || undefined,
+    autoUpdatedFromRepo: OFFICIAL_GITHUB_REPO,
     mobileAndroid: {
-      version: mobileStored.version || liveVersionClean || '2.1.0',
+      version: liveVersionClean || mobileStored.version || '2.1.0',
       releaseTag: liveRelease?.tagName || mobileStored.releaseTag || undefined,
       buildCode: mobileStored.buildCode ?? mobileStored.build ?? 3,
       minRequired: mobileStored.minRequired || '2.0.0',
@@ -72,10 +87,10 @@ export function mergeAppVersionsWithRelease(
       fileSizeBytes: liveRelease?.apkSizeBytes || mobileStored.fileSizeBytes || undefined,
       releaseNotes:
         mobileStored.releaseNotes ||
-        'Unified Customer + Driver Android app with automatic role routing, SecureStore, offline GPS & KYC onboarding',
+        'Unified Customer + Driver Android app with biometric lock, 30-day session persistence, offline GPS & KYC onboarding',
     },
     desktopWindows: {
-      version: desktopStored.version || liveVersionClean || '2.1.0',
+      version: liveVersionClean || desktopStored.version || '2.1.0',
       releaseTag: liveRelease?.tagName || desktopStored.releaseTag || undefined,
       build: desktopStored.build ?? 3,
       channel: desktopStored.channel || 'stable',
@@ -93,18 +108,18 @@ export function mergeAppVersionsWithRelease(
 }
 
 let cachedRelease: { fetchedAt: number; data: LiveGithubReleaseMeta | null } | null = null;
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 1000;
 
-export async function getLatestGithubReleaseMeta(): Promise<LiveGithubReleaseMeta | null> {
+export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: boolean }): Promise<LiveGithubReleaseMeta | null> {
   const now = Date.now();
-  if (cachedRelease && now - cachedRelease.fetchedAt < CACHE_TTL_MS) {
+  if (!options?.forceRefresh && cachedRelease && now - cachedRelease.fetchedAt < CACHE_TTL_MS) {
     return cachedRelease.data;
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2500);
+  const timeout = setTimeout(() => controller.abort(), 3000);
   try {
-    const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases/latest`, {
+    const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=6`, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': 'MAWASIL-GOLD-Server/2.1',
@@ -115,8 +130,19 @@ export async function getLatestGithubReleaseMeta(): Promise<LiveGithubReleaseMet
       cachedRelease = { fetchedAt: now, data: cachedRelease?.data ?? null };
       return cachedRelease.data;
     }
-    const payload = (await res.json()) as GithubReleaseApiResponse;
-    const assets = Array.isArray(payload.assets) ? payload.assets : [];
+    const list = (await res.json()) as GithubReleaseApiResponse[];
+    const releases = Array.isArray(list) ? list.filter((r) => !r.draft && !r.prerelease) : [];
+    const newestWithAssets =
+      releases.find((r) =>
+        (r.assets || []).some((a) => String(a.name || '').endsWith('.apk') || String(a.name || '').endsWith('.exe')),
+      ) ?? releases[0];
+
+    if (!newestWithAssets) {
+      cachedRelease = { fetchedAt: now, data: cachedRelease?.data ?? null };
+      return cachedRelease.data;
+    }
+
+    const assets = Array.isArray(newestWithAssets.assets) ? newestWithAssets.assets : [];
     const apkAsset =
       assets.find((a) => a.name === DEFAULT_APK_ASSET_NAME) ??
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
@@ -125,9 +151,9 @@ export async function getLatestGithubReleaseMeta(): Promise<LiveGithubReleaseMet
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
 
     const meta: LiveGithubReleaseMeta = {
-      tagName: payload.tag_name,
-      publishedAt: payload.published_at,
-      releaseUrl: payload.html_url || DEFAULT_RELEASES_PAGE_URL,
+      tagName: newestWithAssets.tag_name,
+      publishedAt: newestWithAssets.published_at,
+      releaseUrl: newestWithAssets.html_url || DEFAULT_RELEASES_PAGE_URL,
       apkAssetUrl: extractSafeHttpUrl(apkAsset?.browser_download_url) || DEFAULT_MOBILE_APK_URL,
       apkSizeBytes: typeof apkAsset?.size === 'number' ? apkAsset.size : undefined,
       exeAssetUrl: extractSafeHttpUrl(exeAsset?.browser_download_url) || DEFAULT_DESKTOP_EXE_URL,

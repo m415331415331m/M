@@ -5,6 +5,8 @@ import express from 'express';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
+  auditLogs,
+  biometricCredentials,
   customers,
   drivers,
   merchants,
@@ -13,14 +15,16 @@ import {
   otpVerifications,
   passwordResetTokens,
   pushTokens,
+  roles,
   sessions,
   stores,
   storeStaff,
+  supportTickets,
   uploads,
   users,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
-import { hashOneTimeToken, hashPassword } from './authTokens.ts';
+import { hashOneTimeToken, hashPassword, setSessionCookie, signSessionToken } from './authTokens.ts';
 import { wsHub } from './wsHub.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -103,19 +107,292 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
     res.json({ session: updated });
   });
 
-  // 2. Password reset request & completion (never leak token to unauthenticated callers)
-  router.post('/auth/forgot-password', async (req, res) => {
-    const email = String((req.body as { email?: string })?.email || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) {
+  // 1b. Biometric Device Credentials (Real hardware biometric auth + 30-day session renewal)
+  router.get('/auth/biometric/status', requireAuth, async (req: AuthRequest, res) => {
+    const deviceId = String(req.query.deviceId || '').trim();
+    const list = await db
+      .select({
+        id: biometricCredentials.id,
+        deviceId: biometricCredentials.deviceId,
+        deviceLabel: biometricCredentials.deviceLabel,
+        isActive: biometricCredentials.isActive,
+        lastUsedAt: biometricCredentials.lastUsedAt,
+        createdAt: biometricCredentials.createdAt,
+      })
+      .from(biometricCredentials)
+      .where(and(eq(biometricCredentials.userId, req.authUser!.id), eq(biometricCredentials.isActive, true)));
+
+    const currentDeviceEnabled = deviceId ? list.some((c) => c.deviceId === deviceId) : list.length > 0;
+    res.json({ enabled: currentDeviceEnabled, devices: list });
+  });
+
+  router.post('/auth/biometric/register', requireAuth, async (req: AuthRequest, res) => {
+    const body = req.body as { deviceId?: string; deviceSecret?: string; deviceLabel?: string };
+    const deviceId = String(body.deviceId || '').trim();
+    const deviceSecret = String(body.deviceSecret || '').trim();
+    const deviceLabel = String(body.deviceLabel || 'Android Biometric Device').trim().slice(0, 80);
+
+    if (deviceId.length < 8 || deviceSecret.length < 24) {
       res.status(400).json({
-        error: 'Valid email is required',
-        errorAr: 'يرجى إدخال بريد إلكتروني صحيح',
+        error: 'Valid deviceId and deviceSecret are required for biometric binding',
+        errorAr: 'بيانات ربط البصمة بالجهاز غير مكتملة',
       });
       return;
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const secretHash = hashOneTimeToken(`${deviceId}:${deviceSecret}`);
+    await db
+      .insert(biometricCredentials)
+      .values({
+        userId: req.authUser!.id,
+        deviceId,
+        secretHash,
+        deviceLabel,
+        isActive: true,
+        lastUsedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [biometricCredentials.userId, biometricCredentials.deviceId],
+        set: {
+          secretHash,
+          deviceLabel,
+          isActive: true,
+          lastUsedAt: new Date(),
+        },
+      });
+
+    await db.insert(auditLogs).values({
+      actorUserId: req.authUser!.id,
+      action: 'BIOMETRIC_ENABLED',
+      entityType: 'USER',
+      entityId: String(req.authUser!.id),
+      metadataJson: { deviceId, deviceLabel },
+      ipAddress: req.ip ?? '',
+    });
+
+    res.json({ ok: true, enabled: true, deviceId });
+  });
+
+  router.post('/auth/biometric/disable', requireAuth, async (req: AuthRequest, res) => {
+    const deviceId = String((req.body as { deviceId?: string })?.deviceId || '').trim();
+    if (deviceId) {
+      await db
+        .update(biometricCredentials)
+        .set({ isActive: false })
+        .where(and(eq(biometricCredentials.userId, req.authUser!.id), eq(biometricCredentials.deviceId, deviceId)));
+    } else {
+      await db
+        .update(biometricCredentials)
+        .set({ isActive: false })
+        .where(eq(biometricCredentials.userId, req.authUser!.id));
+    }
+
+    res.json({ ok: true, enabled: false });
+  });
+
+  router.post('/auth/biometric/login', async (req, res) => {
+    const body = req.body as { deviceId?: string; deviceSecret?: string; expectedPortal?: string };
+    const deviceId = String(body.deviceId || '').trim();
+    const deviceSecret = String(body.deviceSecret || '').trim();
+
+    if (deviceId.length < 8 || deviceSecret.length < 24) {
+      res.status(400).json({
+        error: 'Biometric device credentials are required',
+        errorAr: 'يرجى تفعيل البصمة من داخل الحساب أولاً',
+      });
+      return;
+    }
+
+    const secretHash = hashOneTimeToken(`${deviceId}:${deviceSecret}`);
+    const rows = await db
+      .select({
+        cred: biometricCredentials,
+        user: users,
+        roleCode: roles.code,
+      })
+      .from(biometricCredentials)
+      .innerJoin(users, eq(biometricCredentials.userId, users.id))
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(
+        and(
+          eq(biometricCredentials.deviceId, deviceId),
+          eq(biometricCredentials.secretHash, secretHash),
+          eq(biometricCredentials.isActive, true),
+        ),
+      )
+      .limit(1);
+
+    const matched = rows[0];
+    if (!matched || !matched.user.isActive) {
+      res.status(401).json({
+        error: 'Biometric credential is not linked or revoked',
+        errorAr: 'بيانات البصمة غير مرتبطة أو تم إلغاؤها؛ سجل الدخول بكلمة المرور وأعد تفعيل البصمة',
+      });
+      return;
+    }
+
+    const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
+    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'Management accounts use MAWASIL Desktop only',
+        errorAr: 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط',
+      });
+      return;
+    }
+
+    const signed = signSessionToken(
+      { userId: matched.user.id, email: matched.user.email, roleCode },
+      30 * 86400,
+    );
+
+    await Promise.all([
+      db.insert(sessions).values({
+        userId: matched.user.id,
+        tokenJti: signed.jti,
+        portal: body.expectedPortal ? `${body.expectedPortal}_BIOMETRIC` : 'MOBILE_BIOMETRIC',
+        ipAddress: req.ip ?? '',
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 220),
+        expiresAt: signed.expiresAt,
+      }),
+      db
+        .update(biometricCredentials)
+        .set({ lastUsedAt: new Date() })
+        .where(eq(biometricCredentials.id, matched.cred.id)),
+    ]);
+
+    setSessionCookie(res, signed.token);
+    res.json({
+      token: signed.token,
+      user: {
+        id: matched.user.id,
+        email: matched.user.email,
+        fullName: matched.user.fullName,
+        phone: matched.user.phone ?? '',
+        roleCode,
+        preferredLang: matched.user.preferredLang,
+      },
+    });
+  });
+
+  router.post('/auth/biometric/reset-password', async (req, res) => {
+    const body = req.body as { deviceId?: string; deviceSecret?: string; newPassword?: string };
+    const deviceId = String(body.deviceId || '').trim();
+    const deviceSecret = String(body.deviceSecret || '').trim();
+    const newPassword = String(body.newPassword || '');
+
+    if (deviceId.length < 8 || deviceSecret.length < 24 || newPassword.length < 6) {
+      res.status(400).json({
+        error: 'Biometric device proof and new password (min 6 chars) are required',
+        errorAr: 'يرجى التحقق بالبصمة وإدخال كلمة مرور جديدة من 6 أحرف على الأقل',
+      });
+      return;
+    }
+
+    const secretHash = hashOneTimeToken(`${deviceId}:${deviceSecret}`);
+    const rows = await db
+      .select({ cred: biometricCredentials, user: users, roleCode: roles.code })
+      .from(biometricCredentials)
+      .innerJoin(users, eq(biometricCredentials.userId, users.id))
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(
+        and(
+          eq(biometricCredentials.deviceId, deviceId),
+          eq(biometricCredentials.secretHash, secretHash),
+          eq(biometricCredentials.isActive, true),
+        ),
+      )
+      .limit(1);
+
+    const matched = rows[0];
+    if (!matched || !matched.user.isActive) {
+      res.status(401).json({
+        error: 'Biometric recovery failed on this device',
+        errorAr: 'تعذر التحقق من بصمة هذا الجهاز لإعادة تعيين كلمة المرور',
+      });
+      return;
+    }
+
+    const pwHash = await hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash: pwHash, updatedAt: new Date() }).where(eq(users.id, matched.user.id));
+      await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.userId, matched.user.id));
+    });
+
+    const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
+    const signed = signSessionToken({ userId: matched.user.id, email: matched.user.email, roleCode }, 30 * 86400);
+    await db.insert(sessions).values({
+      userId: matched.user.id,
+      tokenJti: signed.jti,
+      portal: 'MOBILE_BIOMETRIC_RESET',
+      ipAddress: req.ip ?? '',
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 220),
+      expiresAt: signed.expiresAt,
+    });
+    setSessionCookie(res, signed.token);
+
+    res.json({
+      ok: true,
+      token: signed.token,
+      user: {
+        id: matched.user.id,
+        email: matched.user.email,
+        fullName: matched.user.fullName,
+        phone: matched.user.phone ?? '',
+        roleCode,
+        preferredLang: matched.user.preferredLang,
+      },
+      messageAr: 'تم تحديث كلمة المرور وتسجيل دخولك بالبصمة بنجاح',
+      messageEn: 'Password updated & signed in with biometrics',
+    });
+  });
+
+  // 2. Password reset request & completion (never leak token to unauthenticated callers)
+  router.post('/auth/forgot-password', async (req, res) => {
+    const raw = String(
+      (req.body as { email?: string; identifier?: string })?.email ||
+        (req.body as { identifier?: string })?.identifier ||
+        '',
+    ).trim();
+    if (!raw) {
+      res.status(400).json({
+        error: 'Email or phone number is required',
+        errorAr: 'يرجى إدخال البريد الإلكتروني أو رقم الجوال',
+      });
+      return;
+    }
+
+    let user: typeof users.$inferSelect | undefined;
+    if (raw.includes('@')) {
+      const [found] = await db.select().from(users).where(eq(users.email, raw.toLowerCase())).limit(1);
+      user = found;
+    } else {
+      const digits = raw.replace(/\D/g, '');
+      if (digits.length < 7) {
+        res.status(400).json({
+          error: 'Valid email or phone number is required',
+          errorAr: 'يرجى إدخال بريد إلكتروني أو رقم جوال صحيح',
+        });
+        return;
+      }
+      const candidates = new Set<string>([raw, digits, `+${digits}`]);
+      if (digits.startsWith('967') && digits.length >= 12) {
+        const local = digits.slice(3);
+        candidates.add(local);
+        candidates.add(`0${local}`);
+        candidates.add(`+967${local}`);
+      } else if (digits.length === 9 && digits.startsWith('7')) {
+        candidates.add(`+967${digits}`);
+        candidates.add(`967${digits}`);
+        candidates.add(`0${digits}`);
+      }
+      const rows = await db.select().from(users);
+      user = rows.find((u) => {
+        const pDigits = String(u.phone || '').replace(/\D/g, '');
+        return candidates.has(String(u.phone || '').trim()) || candidates.has(pDigits) || candidates.has(`+${pDigits}`);
+      });
+    }
     const smtpConfigured = Boolean(process.env['SMTP_HOST']?.trim());
+    let hasBiometricDevice = false;
 
     if (user) {
       const rawToken = crypto.randomBytes(24).toString('hex');
@@ -125,17 +402,40 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         tokenHash,
         expiresAt: new Date(Date.now() + 30 * 60_000),
       });
+
+      const bioRows = await db
+        .select({ id: biometricCredentials.id })
+        .from(biometricCredentials)
+        .where(and(eq(biometricCredentials.userId, user.id), eq(biometricCredentials.isActive, true)))
+        .limit(1);
+      hasBiometricDevice = bioRows.length > 0;
+
+      if (!smtpConfigured) {
+        await db.insert(supportTickets).values({
+          userId: user.id,
+          contactName: user.fullName,
+          contactEmail: user.email,
+          category: 'ACCOUNT_RECOVERY',
+          priority: 'HIGH',
+          subject: `طلب استعادة حساب: ${user.email}`,
+          message: 'طلب استعادة كلمة المرور من تطبيق مواصل جولد — يرجى مراجعة الطلب والتواصل مع صاحب الحساب.',
+          status: 'OPEN',
+        });
+      }
     }
 
     res.json({
       ok: true,
       deliveryConfigured: smtpConfigured,
+      hasBiometricDevice,
       messageAr: smtpConfigured
         ? 'إذا كان البريد مسجلاً، تم إرسال رمز إعادة تعيين كلمة المرور.'
-        : 'تم تسجيل طلب الاستعادة. خدمة إرسال البريد (SMTP) غير مهيأة في الخادم حالياً؛ يرجى التواصل مع مدير النظام أو إكمال التهيئة.',
+        : hasBiometricDevice
+          ? 'تم تسجيل طلب الاستعادة لدى الدعم الفني. يمكنك أيضاً إعادة التعيين فوراً عبر زر البصمة إذا كان مفعلاً على هذا الجهاز.'
+          : 'تم تسجيل طلب استعادة الحساب لدى فريق الدعم الفني تلقائياً للمراجعة الفورية، وإذا كنت مفعّلاً للبصمة على جهازك يمكنك الاستعادة بالبصمة.',
       messageEn: smtpConfigured
         ? 'If the account exists, a password reset code has been dispatched.'
-        : 'Reset request logged. SMTP mail delivery is not yet configured on the server.',
+        : 'Recovery ticket logged for support review. You can also reset immediately if biometrics is enrolled on this device.',
     });
   });
 

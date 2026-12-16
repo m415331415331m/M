@@ -4,11 +4,22 @@ import type { Request, Response } from 'express';
 
 const scryptAsync = promisify(crypto.scrypt);
 const fallbackSecret = crypto.randomBytes(32);
+let runtimePersistedSecret: Buffer | null = null;
+
+export function setRuntimeSigningSecret(hexOrRaw: string): void {
+  const clean = hexOrRaw.trim();
+  if (clean.length >= 16) {
+    runtimePersistedSecret = crypto.createHash('sha256').update(clean).digest();
+  }
+}
 
 function getSigningSecret(): Buffer {
   const configured = process.env['SESSION_SECRET']?.trim();
   if (configured && configured.length >= 16) {
     return crypto.createHash('sha256').update(configured).digest();
+  }
+  if (runtimePersistedSecret) {
+    return runtimePersistedSecret;
   }
   return fallbackSecret;
 }

@@ -522,11 +522,13 @@ export function createApiRouter() {
       return { newUser, merchant, store, driver };
     });
 
+    const rememberMe = (req.body as { rememberMe?: boolean }).rememberMe !== false;
+    const ttlSeconds = rememberMe ? 30 * 86400 : 12 * 3600;
     const signed = signSessionToken({
       userId: createdResult.newUser.id,
       email: createdResult.newUser.email,
       roleCode: requestedRole,
-    });
+    }, ttlSeconds);
     await persistSessionRecord(createdResult.newUser.id, signed.jti, signed.expiresAt, requestedRole, req);
     setSessionCookie(res, signed.token);
 
@@ -623,6 +625,20 @@ export function createApiRouter() {
     }
 
     const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
+    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      res.status(403).json({
+        errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+        error: isAdminRole
+          ? 'This is an Administration account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.'
+          : 'This is a Merchant account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.',
+        errorAr: isAdminRole
+          ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
+          : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
+      });
+      return;
+    }
+
     const envAdminPasscode = process.env['ADMIN_BOOT_PASSCODE']?.trim();
     let passwordValid = false;
 
@@ -663,13 +679,6 @@ export function createApiRouter() {
       });
       return;
     }
-    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'Management and merchant accounts sign in through MAWASIL Desktop Console. Register or sign in as a Customer or Driver here.',
-        errorAr: 'هذا الحساب مخصص للإدارة أو المتجر عبر برنامج MAWASIL Desktop — لاستخدام تطبيق الجوال يرجى إنشاء حساب عميل أو مندوب',
-      });
-      return;
-    }
     if (body.expectedPortal === 'DESKTOP' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
       res.status(403).json({
         error: 'Desktop console is restricted to Merchant, Operations Admin, and System Admin roles',
@@ -685,11 +694,13 @@ export function createApiRouter() {
       return;
     }
 
+    const rememberMe = (req.body as { rememberMe?: boolean }).rememberMe !== false;
+    const ttlSeconds = rememberMe ? 30 * 86400 : 12 * 3600;
     const signed = signSessionToken({
       userId: record.user.id,
       email: record.user.email,
       roleCode,
-    });
+    }, ttlSeconds);
     await Promise.all([
       persistSessionRecord(record.user.id, signed.jti, signed.expiresAt, body.expectedPortal || roleCode, req),
       db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: true, reason: 'OK' }),

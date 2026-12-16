@@ -1,7 +1,31 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ImageBackground, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Bike, Car, Check, Eye, EyeOff, FileText, KeyRound, ShieldCheck, ShoppingBag, Truck, UserPlus, X } from 'lucide-react-native';
+import {
+  Bike,
+  Car,
+  Check,
+  Eye,
+  EyeOff,
+  FileText,
+  Fingerprint,
+  KeyRound,
+  ShieldCheck,
+  ShoppingBag,
+  Truck,
+  UserPlus,
+  X,
+} from 'lucide-react-native';
 import { mobileApi, setMobileToken } from '../api/client';
+import {
+  getBiometricCapabilities,
+  getRememberMePreference,
+  getStoredBiometricConfig,
+  resetPasswordWithBiometrics,
+  setRememberMePreference,
+  signInWithBiometrics,
+  type BiometricCapabilities,
+  type StoredBiometricConfig,
+} from '../services/biometrics';
 import { PALETTE, UI_IMAGES } from '../theme';
 import { DeliveryZone, Lang, SiteConfig } from '../types';
 
@@ -9,7 +33,7 @@ interface AuthGateProps {
   lang: Lang;
   siteConfig: SiteConfig | null;
   zones?: DeliveryZone[];
-  onAuthenticated: () => Promise<void>;
+  onAuthenticated: (justSignedIn?: boolean) => Promise<void>;
   onMessage: (msg: string) => void;
 }
 
@@ -22,10 +46,16 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [regRole, setRegRole] = useState<'CUSTOMER' | 'DRIVER'>('CUSTOMER');
   const [submitting, setSubmitting] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [acceptedTerms, setAcceptedTerms] = useState(true);
   const [termsModalVisible, setTermsModalVisible] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [forgotNotice, setForgotNotice] = useState('');
+
+  const [storedBio, setStoredBio] = useState<StoredBiometricConfig | null>(null);
+  const [bioCaps, setBioCaps] = useState<BiometricCapabilities | null>(null);
 
   const [form, setForm] = useState({
     identifier: '',
@@ -36,14 +66,68 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
     vehicleType: 'MOTORCYCLE',
     plateNumber: '',
     nationalId: '',
-    zoneId: zones[0]?.id ?? null as number | null,
+    zoneId: zones[0]?.id ?? (null as number | null),
     city: zones[0]?.city ?? siteConfig?.deliveryDefaults.defaultCity ?? 'صنعاء',
   });
   const [resetForm, setResetForm] = useState({ token: '', newPassword: '' });
 
-  const handleSubmit = async () => {
-    if (submitting) return;
+  useEffect(() => {
+    Promise.all([getRememberMePreference(), getStoredBiometricConfig(), getBiometricCapabilities()])
+      .then(([rem, bioCfg, caps]) => {
+        setRememberMe(rem);
+        setStoredBio(bioCfg);
+        setBioCaps(caps);
+        if (bioCfg?.email && !form.identifier) {
+          setForm((prev) => (prev.identifier ? prev : { ...prev, identifier: bioCfg.email }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleBiometricLogin = async () => {
+    if (biometricBusy || submitting) return;
     setLocalError('');
+    setBiometricBusy(true);
+    try {
+      await signInWithBiometrics(lang);
+      await onAuthenticated(false);
+      onMessage(t('تم تسجيل الدخول بالبصمة بنجاح', 'Signed in with Biometrics'));
+    } catch (err) {
+      const msg = (err as Error).message;
+      setLocalError(msg);
+      onMessage(msg);
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
+
+  const handleBiometricReset = async () => {
+    if (biometricBusy || submitting) return;
+    setLocalError('');
+    if (resetForm.newPassword.length < 6) {
+      const msg = t('أدخل كلمة مرور جديدة من 6 أحرف على الأقل', 'Enter a new password (min 6 characters)');
+      setLocalError(msg);
+      onMessage(msg);
+      return;
+    }
+    setBiometricBusy(true);
+    try {
+      const res = await resetPasswordWithBiometrics(resetForm.newPassword, lang);
+      await onAuthenticated(false);
+      onMessage(isAr ? res.messageAr || 'تم تحديث كلمة المرور والدخول بالبصمة' : res.messageEn || 'Password reset via biometrics');
+    } catch (err) {
+      const msg = (err as Error).message;
+      setLocalError(msg);
+      onMessage(msg);
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (submitting || biometricBusy) return;
+    setLocalError('');
+    setForgotNotice('');
 
     const cleanIdentifier = form.identifier.trim();
     const digitsOnly = cleanIdentifier.replace(/[\s+()-]/g, '');
@@ -110,10 +194,12 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
             identifier: cleanIdentifier,
             password: form.password,
             expectedPortal: 'MOBILE',
+            rememberMe,
           },
         });
-        await setMobileToken(res.token);
-        await onAuthenticated();
+        await setRememberMePreference(rememberMe);
+        await setMobileToken(res.token, rememberMe);
+        await onAuthenticated(true);
         onMessage(t('تم تسجيل الدخول بنجاح', 'Signed in successfully'));
       } else if (authMode === 'register') {
         const chosenZone = zones.find((z) => z.id === form.zoneId) ?? zones[0];
@@ -126,6 +212,7 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
             phone: form.phone.trim(),
             role: regRole,
             preferredLang: lang,
+            rememberMe,
             ...(regRole === 'DRIVER'
               ? {
                   vehicleType: form.vehicleType,
@@ -137,8 +224,9 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
               : {}),
           },
         });
-        await setMobileToken(res.token);
-        await onAuthenticated();
+        await setRememberMePreference(rememberMe);
+        await setMobileToken(res.token, rememberMe);
+        await onAuthenticated(true);
         onMessage(
           regRole === 'DRIVER'
             ? t('تم إنشاء حساب المندوب — يرجى استكمال توثيق الهوية', 'Driver account created — proceed to KYC verification')
@@ -149,7 +237,9 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
           method: 'POST',
           body: { email: cleanIdentifier },
         });
-        onMessage(isAr ? res.messageAr || 'تم إرسال طلب استعادة كلمة المرور' : res.messageEn || 'Reset request sent');
+        const info = isAr ? res.messageAr || 'تم إرسال طلب استعادة كلمة المرور' : res.messageEn || 'Reset request sent';
+        setForgotNotice(info);
+        onMessage(info);
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -183,8 +273,8 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
           </Text>
           <Text style={[styles.heroSubtitle, { textAlign }]}>
             {t(
-              'سجل دخولك بحساب العميل أو المندوب للوصول إلى خدمات مواصل جولد.',
-              'Sign in with your Customer or Courier account to access MAWASIL GOLD.',
+              'سجل دخولك بحساب العميل أو المندوب للوصول السريع إلى خدمات مواصل جولد.',
+              'Sign in with your Customer or Courier account for instant MAWASIL GOLD access.',
             )}
           </Text>
         </View>
@@ -219,9 +309,38 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
           </View>
         )}
 
+        {/* Quick Biometric Sign-In Button if previously enrolled on this phone */}
+        {authMode === 'login' && storedBio && (
+          <Pressable
+            disabled={biometricBusy || submitting}
+            onPress={handleBiometricLogin}
+            style={[styles.biometricHeroBtn, biometricBusy && { opacity: 0.7 }, { flexDirection: rowDir }]}
+          >
+            <View style={styles.biometricIconCircle}>
+              <Fingerprint color={PALETTE.obsidian} size={22} />
+            </View>
+            <View style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+              <Text style={styles.biometricBtnTitle}>
+                {biometricBusy
+                  ? t('جاري التحقق من البصمة...', 'Verifying Biometrics...')
+                  : t('الدخول السريع بالبصمة', 'Quick Biometric Sign-In')}
+              </Text>
+              <Text style={styles.biometricBtnSub} numberOfLines={1}>
+                {storedBio.fullName} · {storedBio.email}
+              </Text>
+            </View>
+          </Pressable>
+        )}
+
         {!!localError && (
           <View style={styles.errorBox}>
             <Text style={[styles.errorText, { textAlign }]}>{localError}</Text>
+          </View>
+        )}
+
+        {!!forgotNotice && authMode === 'forgot' && (
+          <View style={styles.infoBox}>
+            <Text style={[styles.infoText, { textAlign }]}>{forgotNotice}</Text>
           </View>
         )}
 
@@ -417,10 +536,31 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
           </>
         )}
 
+        {authMode !== 'forgot' && (
+          <Pressable
+            onPress={() => setRememberMe((v) => !v)}
+            style={[styles.rememberRow, { flexDirection: rowDir }]}
+          >
+            <View style={[styles.checkboxBox, rememberMe && styles.checkboxBoxActive]}>
+              {rememberMe && <Check color={PALETTE.obsidian} size={14} />}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rememberTitle, { textAlign }]}>
+                {t('حفظ تسجيل الدخول تلقائياً (البقاء متصلاً)', 'Keep me signed in automatically')}
+              </Text>
+              <Text style={[styles.rememberSub, { textAlign }]}>
+                {bioCaps?.hardwareAvailable
+                  ? t('يدعم الدخول الفوري بالبصمة بعد التسجيل', 'Supports instant Biometric unlock after sign-in')
+                  : t('يحفظ جلستك بأمان دون الحاجة لإعادة الدخول في كل مرة', 'Securely saves your session across app launches')}
+              </Text>
+            </View>
+          </Pressable>
+        )}
+
         <Pressable
-          disabled={submitting}
+          disabled={submitting || biometricBusy}
           onPress={handleSubmit}
-          style={[styles.primaryBtn, submitting && { opacity: 0.65 }, { flexDirection: rowDir }]}
+          style={[styles.primaryBtn, (submitting || biometricBusy) && { opacity: 0.65 }, { flexDirection: rowDir }]}
         >
           {authMode === 'register' && <UserPlus color={PALETTE.obsidian} size={17} />}
           {authMode === 'forgot' && <KeyRound color={PALETTE.obsidian} size={17} />}
@@ -435,13 +575,44 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
                 ? t('دخول للحساب', 'Sign In Now')
                 : authMode === 'register'
                   ? t('إنشاء الحساب والبدء الآن', 'Create Account & Continue')
-                  : t('إرسال رمز الاستعادة', 'Send Recovery Token')}
+                  : t('إرسال طلب الاستعادة', 'Send Recovery Request')}
           </Text>
         </Pressable>
 
         {authMode === 'forgot' && (
           <View style={styles.resetBox}>
-            <Text style={[styles.fieldLabel, { textAlign }]}>{t('إدخال رمز الاستعادة وتعيين كلمة مرور جديدة', 'Enter Recovery Token & New Password')}</Text>
+            <Text style={[styles.fieldLabel, { textAlign }]}>{t('تعيين كلمة مرور جديدة', 'Set a New Password')}</Text>
+            {storedBio && (
+              <View style={styles.bioResetCard}>
+                <Text style={[styles.bioResetTitle, { textAlign }]}>
+                  {t('استعادة فورية بالبصمة (متاحة على هذا الجهاز)', 'Instant Biometric Recovery Available')}
+                </Text>
+                <TextInput
+                  value={resetForm.newPassword}
+                  onChangeText={(v) => setResetForm({ ...resetForm, newPassword: v })}
+                  placeholder={t('أدخل كلمة المرور الجديدة (6 أحرف+)', 'New Password (min 6 chars)')}
+                  placeholderTextColor="#9CA3AF"
+                  secureTextEntry
+                  style={[styles.input, { textAlign }]}
+                />
+                <Pressable
+                  disabled={biometricBusy}
+                  onPress={handleBiometricReset}
+                  style={[styles.biometricResetBtn, { flexDirection: rowDir }]}
+                >
+                  <Fingerprint color={PALETTE.obsidian} size={18} />
+                  <Text style={styles.primaryBtnText}>
+                    {biometricBusy
+                      ? t('جاري التحقق بالبصمة...', 'Verifying Biometrics...')
+                      : t('تعيين كلمة المرور والدخول بالبصمة', 'Reset & Sign In with Biometrics')}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
+            <Text style={[styles.fieldLabel, { textAlign, marginTop: 4 }]}>
+              {t('أو أدخل رمز الاستعادة المستلم:', 'Or enter received recovery code:')}
+            </Text>
             <TextInput
               value={resetForm.token}
               onChangeText={(v) => setResetForm({ ...resetForm, token: v })}
@@ -449,16 +620,19 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
               placeholderTextColor="#9CA3AF"
               style={[styles.input, { textAlign }]}
             />
-            <TextInput
-              value={resetForm.newPassword}
-              onChangeText={(v) => setResetForm({ ...resetForm, newPassword: v })}
-              placeholder={t('كلمة المرور الجديدة', 'New Password')}
-              placeholderTextColor="#9CA3AF"
-              secureTextEntry
-              style={[styles.input, { textAlign }]}
-            />
+            {!storedBio && (
+              <TextInput
+                value={resetForm.newPassword}
+                onChangeText={(v) => setResetForm({ ...resetForm, newPassword: v })}
+                placeholder={t('كلمة المرور الجديدة', 'New Password')}
+                placeholderTextColor="#9CA3AF"
+                secureTextEntry
+                style={[styles.input, { textAlign }]}
+              />
+            )}
             <Pressable
               onPress={async () => {
+                setLocalError('');
                 try {
                   await mobileApi('/api/auth/reset-password', {
                     method: 'POST',
@@ -478,7 +652,7 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
               }}
               style={styles.darkBtn}
             >
-              <Text style={styles.darkBtnText}>{t('تأكيد كلمة المرور الجديدة', 'Confirm New Password')}</Text>
+              <Text style={styles.darkBtnText}>{t('تأكيد كلمة المرور الجديدة بالرمز', 'Confirm New Password with Code')}</Text>
             </Pressable>
           </View>
         )}
@@ -488,6 +662,7 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
             onPress={() => {
               setAuthMode(authMode === 'login' ? 'register' : 'login');
               setLocalError('');
+              setForgotNotice('');
             }}
             style={styles.linkTouch}
           >
@@ -499,6 +674,7 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
             onPress={() => {
               setAuthMode(authMode === 'forgot' ? 'login' : 'forgot');
               setLocalError('');
+              setForgotNotice('');
             }}
             style={styles.linkTouch}
           >
@@ -578,6 +754,25 @@ const styles = StyleSheet.create({
   segmentBtnActive: { backgroundColor: PALETTE.obsidian },
   segmentText: { color: PALETTE.inkMuted, fontSize: 13, fontWeight: '700' },
   segmentTextActive: { color: PALETTE.gold },
+  biometricHeroBtn: {
+    backgroundColor: '#13161D',
+    borderWidth: 1.5,
+    borderColor: PALETTE.goldBtn,
+    borderRadius: 14,
+    padding: 12,
+    alignItems: 'center',
+    gap: 12,
+  },
+  biometricIconCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: PALETTE.goldBtn,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  biometricBtnTitle: { color: PALETTE.gold, fontSize: 14, fontWeight: '800' },
+  biometricBtnSub: { color: '#D1D5DB', fontSize: 11, marginTop: 2 },
   errorBox: {
     backgroundColor: PALETTE.crimsonSoft,
     borderWidth: 1,
@@ -585,7 +780,15 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 10,
   },
-  errorText: { color: PALETTE.crimson, fontSize: 12, fontWeight: '600' },
+  errorText: { color: PALETTE.crimson, fontSize: 12, fontWeight: '600', lineHeight: 18 },
+  infoBox: {
+    backgroundColor: '#FEF9C3',
+    borderWidth: 1,
+    borderColor: '#FDE047',
+    borderRadius: 10,
+    padding: 10,
+  },
+  infoText: { color: '#713F12', fontSize: 12, fontWeight: '600', lineHeight: 18 },
   roleGrid: { gap: 10 },
   roleCard: {
     flex: 1,
@@ -674,6 +877,18 @@ const styles = StyleSheet.create({
   },
   eyeBtn: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   termsRow: { alignItems: 'center', gap: 8, paddingVertical: 4 },
+  rememberRow: {
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    backgroundColor: '#FAF9F6',
+    borderWidth: 1,
+    borderColor: '#EDE9DE',
+  },
+  rememberTitle: { fontSize: 12, fontWeight: '700', color: PALETTE.ink },
+  rememberSub: { fontSize: 11, color: PALETTE.inkMuted, marginTop: 1 },
   checkboxBox: {
     width: 24,
     height: 24,
@@ -706,6 +921,23 @@ const styles = StyleSheet.create({
   },
   darkBtnText: { color: PALETTE.gold, fontSize: 13, fontWeight: '700' },
   resetBox: { marginTop: 8, gap: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: PALETTE.hairline },
+  bioResetCard: {
+    backgroundColor: '#FAF8F2',
+    borderWidth: 1,
+    borderColor: PALETTE.goldBtn,
+    borderRadius: 12,
+    padding: 12,
+    gap: 8,
+  },
+  bioResetTitle: { color: PALETTE.goldDeep, fontSize: 12, fontWeight: '800' },
+  biometricResetBtn: {
+    minHeight: 46,
+    backgroundColor: PALETTE.goldBtn,
+    borderRadius: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
   linksRow: { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   linkTouch: { minHeight: 44, justifyContent: 'center' },
   linkText: { fontSize: 12, color: PALETTE.goldDeep, fontWeight: '700' },

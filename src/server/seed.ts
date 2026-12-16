@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { count, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
@@ -9,6 +10,7 @@ import {
   scheduledJobs,
   users,
 } from '../db/schema.ts';
+import { setRuntimeSigningSecret } from './authTokens.ts';
 import { DEFAULT_DESKTOP_EXE_URL, DEFAULT_MOBILE_APK_URL } from './githubReleases.ts';
 
 let seedPromise: Promise<void> | null = null;
@@ -25,6 +27,32 @@ export async function ensureSeeded(): Promise<void> {
 
 async function runIdempotentSeed(): Promise<void> {
   await db.transaction(async (tx) => {
+    // 0. Persistent JWT signing key so saved sessions survive Cloud Run restarts
+    const [existingJwtKey] = await tx
+      .select()
+      .from(platformSettings)
+      .where(eq(platformSettings.key, 'internal_jwt_signing_key'))
+      .limit(1);
+    const persistedKeyVal = (existingJwtKey?.valueJson as { secret?: string } | undefined)?.secret;
+    if (persistedKeyVal && persistedKeyVal.length >= 32) {
+      setRuntimeSigningSecret(persistedKeyVal);
+    } else {
+      const generatedSecret = crypto.randomBytes(48).toString('hex');
+      await tx
+        .insert(platformSettings)
+        .values({
+          key: 'internal_jwt_signing_key',
+          valueJson: { secret: generatedSecret },
+        })
+        .onConflictDoNothing({ target: platformSettings.key });
+      const [reloadedKey] = await tx
+        .select()
+        .from(platformSettings)
+        .where(eq(platformSettings.key, 'internal_jwt_signing_key'))
+        .limit(1);
+      const finalSecret = (reloadedKey?.valueJson as { secret?: string } | undefined)?.secret || generatedSecret;
+      setRuntimeSigningSecret(finalSecret);
+    }
     // 1. Standard RBAC roles
     const roleSeed = [
       { code: 'CUSTOMER', nameAr: 'عميل', nameEn: 'Customer', description: 'Customer ordering via Web or unified MAWASIL Android app' },

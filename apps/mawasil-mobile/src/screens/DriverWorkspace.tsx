@@ -24,6 +24,7 @@ import {
   Clock,
   Compass,
   FileCheck,
+  Fingerprint,
   Home,
   LogOut,
   MapPin,
@@ -44,6 +45,7 @@ import {
   mobileApi,
   pushOfflineGpsPoint,
 } from '../api/client';
+import type { BiometricCapabilities, StoredBiometricConfig } from '../services/biometrics';
 import { startDriverBackgroundGps, stopDriverBackgroundGps } from '../services/backgroundLocation';
 import { getImageSource, getOrderStatusLabel, PALETTE, UI_IMAGES } from '../theme';
 import {
@@ -79,7 +81,14 @@ interface DriverWorkspaceProps {
   notifications: Array<{ id: number; titleAr: string; titleEn: string; bodyAr?: string; bodyEn?: string; isRead?: boolean }>;
   offlineQueueCount: number;
   setOfflineQueueCount: (n: number) => void;
-  onReload: () => Promise<void>;
+  bioCaps: BiometricCapabilities | null;
+  storedBio: StoredBiometricConfig | null;
+  rememberMePref: boolean;
+  onToggleRememberMe: (enabled: boolean) => Promise<void>;
+  onEnrollBiometrics: () => Promise<void>;
+  onDisableBiometrics: () => Promise<void>;
+  onToggleAppLock: (enabled: boolean) => Promise<void>;
+  onReload: (justSignedIn?: boolean) => Promise<void>;
   onSignOut: () => Promise<void>;
   onMessage: (msg: string) => void;
 }
@@ -102,6 +111,13 @@ export function DriverWorkspace({
   notifications,
   offlineQueueCount,
   setOfflineQueueCount,
+  bioCaps,
+  storedBio,
+  rememberMePref,
+  onToggleRememberMe,
+  onEnrollBiometrics,
+  onDisableBiometrics,
+  onToggleAppLock,
   onReload,
   onSignOut,
   onMessage,
@@ -999,6 +1015,89 @@ export function DriverWorkspace({
                   <Text style={styles.goldText}>{d.status}</Text>
                 </View>
               ))}
+            </View>
+
+            <View style={styles.card}>
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <Text style={[styles.cardTitle, { textAlign }]}>
+                  {t('البصمة وحفظ تسجيل الدخول والأمان', 'Biometrics, Auto-Login & Security')}
+                </Text>
+                <Fingerprint color={PALETTE.gold} size={18} />
+              </View>
+
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[{ color: '#FFFFFF', fontSize: 13, fontWeight: '700', textAlign }]}>
+                    {t('حفظ تسجيل الدخول تلقائياً', 'Keep Me Signed In (Remember Me)')}
+                  </Text>
+                  <Text style={[styles.muted, { textAlign }]}>
+                    {t('استمرار الجلسة بعد إغلاق التطبيق', 'Stay logged in across app restarts')}
+                  </Text>
+                </View>
+                <Switch
+                  value={rememberMePref}
+                  onValueChange={(v) => {
+                    onToggleRememberMe(v).catch(() => {});
+                  }}
+                  trackColor={{ false: '#374151', true: PALETTE.goldBtn }}
+                />
+              </View>
+
+              {(() => {
+                const linkedToMe = Boolean(storedBio && storedBio.email.toLowerCase() === user.email.toLowerCase());
+                return (
+                  <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#252A36' }}>
+                    <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                      <Text style={[{ color: '#FFFFFF', fontSize: 13, fontWeight: '700', textAlign }]}>
+                        {isAr ? bioCaps?.labelAr || 'بصمة الإصبع' : bioCaps?.labelEn || 'Fingerprint'}
+                      </Text>
+                      <Text style={{ color: linkedToMe ? PALETTE.emerald : '#9CA3AF', fontSize: 12, fontWeight: '800' }}>
+                        {linkedToMe ? t('مفعّلة لهذا الحساب', 'Active') : t('غير مفعّلة', 'Not Enabled')}
+                      </Text>
+                    </View>
+
+                    {linkedToMe && (
+                      <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                        <Text style={[styles.muted, { flex: 1, textAlign }]}>
+                          {t('قفل التطبيق بالبصمة عند الفتح', 'Require Biometrics on Launch')}
+                        </Text>
+                        <Switch
+                          value={Boolean(storedBio?.appLockEnabled)}
+                          onValueChange={(v) => {
+                            onToggleAppLock(v).catch(() => {});
+                          }}
+                          trackColor={{ false: '#374151', true: PALETTE.goldBtn }}
+                        />
+                      </View>
+                    )}
+
+                    {linkedToMe ? (
+                      <Pressable
+                        onPress={() => {
+                          onDisableBiometrics().catch(() => {});
+                        }}
+                        style={styles.outlineBtn}
+                      >
+                        <Text style={styles.outlineBtnText}>
+                          {t('إلغاء ربط البصمة بهذا الجهاز', 'Unlink Biometrics from Device')}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        onPress={() => {
+                          onEnrollBiometrics().catch(() => {});
+                        }}
+                        style={[styles.goldBtn, { flexDirection: rowDir, gap: 6 }]}
+                      >
+                        <Fingerprint color={PALETTE.obsidian} size={17} />
+                        <Text style={styles.goldBtnText}>
+                          {t('تفعيل الدخول السريع بالبصمة', 'Enable Biometric Sign-In')}
+                        </Text>
+                      </Pressable>
+                    )}
+                  </View>
+                );
+              })()}
             </View>
 
             <View style={styles.card}>

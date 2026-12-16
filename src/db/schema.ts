@@ -805,6 +805,23 @@ export const sessions = pgTable(
   (table) => [index('sessions_user_idx').on(table.userId)],
 );
 
+export const biometricCredentials = pgTable(
+  'biometric_credentials',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    deviceId: text('device_id').notNull(),
+    secretHash: text('secret_hash').notNull(),
+    deviceLabel: text('device_label').default('Android Device'),
+    isActive: boolean('is_active').notNull().default(true),
+    lastUsedAt: timestamp('last_used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('biometric_user_device_idx').on(table.userId, table.deviceId)],
+);
+
 export const loginAttempts = pgTable(
   'login_attempts',
   {
