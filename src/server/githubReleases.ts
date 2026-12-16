@@ -1,8 +1,10 @@
 export const OFFICIAL_GITHUB_REPO = 'm415331415331m/M';
 export const DEFAULT_APK_ASSET_NAME = 'MAWASIL-Mobile.apk';
+export const DEFAULT_IOS_ASSET_NAME = 'MAWASIL-Mobile-iOS.ipa';
 export const DEFAULT_EXE_ASSET_NAME = 'MAWASIL-Desktop-Setup.exe';
 
 export const DEFAULT_MOBILE_APK_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest/download/${DEFAULT_APK_ASSET_NAME}`;
+export const DEFAULT_IOS_IPA_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest/download/${DEFAULT_IOS_ASSET_NAME}`;
 export const DEFAULT_DESKTOP_EXE_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest/download/${DEFAULT_EXE_ASSET_NAME}`;
 export const DEFAULT_RELEASES_PAGE_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest`;
 
@@ -12,6 +14,8 @@ export interface LiveGithubReleaseMeta {
   releaseUrl?: string;
   apkAssetUrl?: string;
   apkSizeBytes?: number;
+  ipaAssetUrl?: string;
+  ipaSizeBytes?: number;
   exeAssetUrl?: string;
   exeSizeBytes?: number;
 }
@@ -44,6 +48,7 @@ function isAutoManagedGithubReleaseUrl(url: string): boolean {
   if (!url) return true;
   return (
     url === DEFAULT_MOBILE_APK_URL ||
+    url === DEFAULT_IOS_IPA_URL ||
     url === DEFAULT_DESKTOP_EXE_URL ||
     url.startsWith(`https://github.com/${OFFICIAL_GITHUB_REPO}/releases/`)
   );
@@ -55,15 +60,19 @@ export function mergeAppVersionsWithRelease(
 ): Record<string, any> {
   const base = stored && typeof stored === 'object' ? stored : {};
   const mobileStored = (base.mobileAndroid ?? base.customerAndroid ?? base.driverAndroid ?? {}) as Record<string, any>;
+  const iosStored = (base.mobileIos ?? {}) as Record<string, any>;
   const desktopStored = (base.desktopWindows ?? base.windowsDesktop ?? {}) as Record<string, any>;
 
   const mobileCustomRaw = extractSafeHttpUrl(mobileStored.downloadUrl || mobileStored.apkUrl);
+  const iosCustomRaw = extractSafeHttpUrl(iosStored.downloadUrl || iosStored.ipaUrl);
   const desktopCustomRaw = extractSafeHttpUrl(desktopStored.downloadUrl || desktopStored.installerUrl);
 
   const mobileCustomOverride = isAutoManagedGithubReleaseUrl(mobileCustomRaw) ? '' : mobileCustomRaw;
+  const iosCustomOverride = isAutoManagedGithubReleaseUrl(iosCustomRaw) ? '' : iosCustomRaw;
   const desktopCustomOverride = isAutoManagedGithubReleaseUrl(desktopCustomRaw) ? '' : desktopCustomRaw;
 
   const resolvedMobileUrl = mobileCustomOverride || liveRelease?.apkAssetUrl || DEFAULT_MOBILE_APK_URL;
+  const resolvedIosUrl = iosCustomOverride || liveRelease?.ipaAssetUrl || DEFAULT_IOS_IPA_URL;
   const resolvedDesktopUrl = desktopCustomOverride || liveRelease?.exeAssetUrl || DEFAULT_DESKTOP_EXE_URL;
 
   const liveVersionClean = liveRelease?.tagName
@@ -88,6 +97,18 @@ export function mergeAppVersionsWithRelease(
       releaseNotes:
         mobileStored.releaseNotes ||
         'Unified Customer + Driver Android app with biometric lock, 30-day session persistence, offline GPS & KYC onboarding',
+    },
+    mobileIos: {
+      version: liveVersionClean || iosStored.version || '2.1.0',
+      releaseTag: liveRelease?.tagName || iosStored.releaseTag || undefined,
+      buildNumber: iosStored.buildNumber ?? 3,
+      bundleIdentifier: iosStored.bundleIdentifier || 'com.mawasil.app',
+      downloadUrl: resolvedIosUrl,
+      ipaUrl: resolvedIosUrl,
+      fileSizeBytes: liveRelease?.ipaSizeBytes || iosStored.fileSizeBytes || undefined,
+      releaseNotes:
+        iosStored.releaseNotes ||
+        'Unified Customer + Driver Apple iOS app with Face ID / Touch ID lock, 30-day saved login & live GPS',
     },
     desktopWindows: {
       version: liveVersionClean || desktopStored.version || '2.1.0',
@@ -134,7 +155,10 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
     const releases = Array.isArray(list) ? list.filter((r) => !r.draft && !r.prerelease) : [];
     const newestWithAssets =
       releases.find((r) =>
-        (r.assets || []).some((a) => String(a.name || '').endsWith('.apk') || String(a.name || '').endsWith('.exe')),
+        (r.assets || []).some((a) => {
+          const n = String(a.name || '').toLowerCase();
+          return n.endsWith('.apk') || n.endsWith('.ipa') || n.endsWith('.exe');
+        }),
       ) ?? releases[0];
 
     if (!newestWithAssets) {
@@ -146,6 +170,9 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
     const apkAsset =
       assets.find((a) => a.name === DEFAULT_APK_ASSET_NAME) ??
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
+    const ipaAsset =
+      assets.find((a) => a.name === DEFAULT_IOS_ASSET_NAME) ??
+      assets.find((a) => String(a.name || '').toLowerCase().endsWith('.ipa'));
     const exeAsset =
       assets.find((a) => a.name === DEFAULT_EXE_ASSET_NAME) ??
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
@@ -156,6 +183,8 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
       releaseUrl: newestWithAssets.html_url || DEFAULT_RELEASES_PAGE_URL,
       apkAssetUrl: extractSafeHttpUrl(apkAsset?.browser_download_url) || DEFAULT_MOBILE_APK_URL,
       apkSizeBytes: typeof apkAsset?.size === 'number' ? apkAsset.size : undefined,
+      ipaAssetUrl: extractSafeHttpUrl(ipaAsset?.browser_download_url) || DEFAULT_IOS_IPA_URL,
+      ipaSizeBytes: typeof ipaAsset?.size === 'number' ? ipaAsset.size : undefined,
       exeAssetUrl: extractSafeHttpUrl(exeAsset?.browser_download_url) || DEFAULT_DESKTOP_EXE_URL,
       exeSizeBytes: typeof exeAsset?.size === 'number' ? exeAsset.size : undefined,
     };

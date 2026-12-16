@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   I18nManager,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -603,19 +605,24 @@ export default function App() {
           </Text>
         </View>
       ) : !user ? (
-        <ScrollView
+        <KeyboardAvoidingView
           style={{ flex: 1 }}
-          contentContainerStyle={styles.authScrollContent}
-          keyboardShouldPersistTaps="handled"
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <AuthGate
-            lang={lang}
-            siteConfig={siteConfig}
-            zones={zones}
-            onAuthenticated={loadAll}
-            onMessage={setMessage}
-          />
-        </ScrollView>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.authScrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            <AuthGate
+              lang={lang}
+              siteConfig={siteConfig}
+              zones={zones}
+              onAuthenticated={loadAll}
+              onMessage={setMessage}
+            />
+          </ScrollView>
+        </KeyboardAvoidingView>
       ) : biometricLocked ? (
         <View style={styles.lockOverlayBox}>
           <View style={styles.lockCard}>

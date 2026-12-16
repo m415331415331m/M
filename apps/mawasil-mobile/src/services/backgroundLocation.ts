@@ -42,7 +42,7 @@ if (Platform.OS !== 'web') {
 
 export async function startDriverBackgroundGps(): Promise<{ ok: boolean; reason?: string }> {
   if (Platform.OS === 'web') {
-    return { ok: false, reason: 'Background GPS service requires native Android device' };
+    return { ok: false, reason: 'Background GPS service requires native Android or iOS device' };
   }
   const fg = await Location.requestForegroundPermissionsAsync();
   if (fg.status !== 'granted') {
@@ -59,6 +59,8 @@ export async function startDriverBackgroundGps(): Promise<{ ok: boolean; reason?
       accuracy: Location.Accuracy.Balanced,
       timeInterval: 15000,
       distanceInterval: 35,
+      showsBackgroundLocationIndicator: true,
+      activityType: Location.ActivityType.AutomotiveNavigation,
       foregroundService: {
         notificationTitle: 'مواصل — وضع المندوب متصل',
         notificationBody: 'تتم مشاركة موقعك الفعلي لاستلام طلبات التوصيل القريبة',

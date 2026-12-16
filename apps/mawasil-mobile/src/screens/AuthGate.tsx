@@ -522,13 +522,15 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
             <View style={[styles.termsRow, { flexDirection: rowDir }]}>
               <Pressable
                 onPress={() => setAcceptedTerms((v) => !v)}
-                style={[styles.checkboxBox, acceptedTerms && styles.checkboxBoxActive]}
+                style={{ flex: 1, flexDirection: rowDir, alignItems: 'center', gap: 8 }}
               >
-                {acceptedTerms && <Check color={PALETTE.obsidian} size={14} />}
+                <View style={[styles.checkboxBox, acceptedTerms && styles.checkboxBoxActive]}>
+                  {acceptedTerms && <Check color={PALETTE.obsidian} size={14} />}
+                </View>
+                <Text style={[styles.termsText, { flex: 1, textAlign }]}>
+                  {t('أوافق على شروط الاستخدام وسياسة الخصوصية وحفظ الموقع.', 'I accept the Terms of Service & Privacy Policy.')}
+                </Text>
               </Pressable>
-              <Text style={[styles.termsText, { flex: 1, textAlign }]}>
-                {t('أوافق على شروط الاستخدام وسياسة الخصوصية وحفظ الموقع.', 'I accept the Terms of Service & Privacy Policy.')}
-              </Text>
               <Pressable onPress={() => setTermsModalVisible(true)} style={styles.termsLinkBtn}>
                 <FileText color={PALETTE.goldDeep} size={15} />
               </Pressable>

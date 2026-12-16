@@ -39,6 +39,7 @@ export function SystemAdminApp() {
     maintenanceMode: { enabled: boolean; messageAr?: string; messageEn?: string };
     appVersions: {
       mobileAndroid?: { version?: string; buildCode?: number; apkUrl?: string; downloadUrl?: string };
+      mobileIos?: { version?: string; buildNumber?: number; ipaUrl?: string; downloadUrl?: string };
       customerAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
       driverAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
       desktopWindows?: { version?: string; build?: number; installerUrl?: string; downloadUrl?: string };
@@ -59,14 +60,17 @@ export function SystemAdminApp() {
   const [maintForm, setMaintForm] = useState({ enabled: false, messageAr: '', messageEn: '' });
   const [providerForm, setProviderForm] = useState({ smsProviderName: '', smsSenderId: '', mapsProviderName: 'OpenStreetMap + Leaflet', paymentProviderName: 'COD + Internal Wallet', smtpFrom: '' });
   const [versionsForm, setVersionsForm] = useState({
-    customerVersion: '2.0.0',
-    customerBuild: '2',
+    customerVersion: '2.1.0',
+    customerBuild: '3',
     customerApkUrl: '',
-    driverVersion: '2.0.0',
-    driverBuild: '2',
+    iosVersion: '2.1.0',
+    iosBuild: '3',
+    iosIpaUrl: '',
+    driverVersion: '2.1.0',
+    driverBuild: '3',
     driverApkUrl: '',
-    desktopVersion: '2.0.0',
-    desktopBuild: '2',
+    desktopVersion: '2.1.0',
+    desktopBuild: '3',
     desktopUrl: '',
   });
   const [verifyBackupText, setVerifyBackupText] = useState('');
@@ -115,11 +119,15 @@ export function SystemAdminApp() {
         smtpFrom: prov.providers.emailSmtp.fromAddress,
       });
       const mobVer = ov.appVersions?.mobileAndroid || ov.appVersions?.customerAndroid || ov.appVersions?.driverAndroid;
+      const iosVer = ov.appVersions?.mobileIos;
       const deskVer = ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop;
       setVersionsForm({
         customerVersion: mobVer?.version || '2.1.0',
         customerBuild: String((mobVer as { buildCode?: number; build?: number } | undefined)?.buildCode ?? (mobVer as { build?: number } | undefined)?.build ?? 3),
         customerApkUrl: mobVer?.downloadUrl || mobVer?.apkUrl || '',
+        iosVersion: iosVer?.version || '2.1.0',
+        iosBuild: String(iosVer?.buildNumber ?? 3),
+        iosIpaUrl: iosVer?.downloadUrl || iosVer?.ipaUrl || '',
         driverVersion: mobVer?.version || '2.1.0',
         driverBuild: String((mobVer as { buildCode?: number; build?: number } | undefined)?.buildCode ?? (mobVer as { build?: number } | undefined)?.build ?? 3),
         driverApkUrl: mobVer?.downloadUrl || mobVer?.apkUrl || '',
@@ -581,6 +589,13 @@ export function SystemAdminApp() {
                         apkUrl: versionsForm.customerApkUrl,
                         downloadUrl: versionsForm.customerApkUrl,
                       },
+                      mobileIos: {
+                        version: versionsForm.iosVersion,
+                        buildNumber: Number(versionsForm.iosBuild),
+                        bundleIdentifier: 'com.mawasil.app',
+                        ipaUrl: versionsForm.iosIpaUrl,
+                        downloadUrl: versionsForm.iosIpaUrl,
+                      },
                       desktopWindows: {
                         version: versionsForm.desktopVersion,
                         build: Number(versionsForm.desktopBuild),
@@ -602,25 +617,25 @@ export function SystemAdminApp() {
                 <input
                   value={versionsForm.customerVersion}
                   onChange={(e) => setVersionsForm({ ...versionsForm, customerVersion: e.target.value })}
-                  placeholder="Customer APK Version"
+                  placeholder="Android APK Version"
                   className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
                 />
                 <input
                   value={versionsForm.customerApkUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, customerApkUrl: e.target.value })}
-                  placeholder="Customer APK URL (if hosted)"
+                  placeholder="Android APK URL (auto-synced from GitHub)"
                   className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
                 <input
-                  value={versionsForm.driverVersion}
-                  onChange={(e) => setVersionsForm({ ...versionsForm, driverVersion: e.target.value })}
-                  placeholder="Driver APK Version"
+                  value={versionsForm.iosVersion}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, iosVersion: e.target.value })}
+                  placeholder="Apple iOS IPA Version"
                   className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
                 />
                 <input
-                  value={versionsForm.driverApkUrl}
-                  onChange={(e) => setVersionsForm({ ...versionsForm, driverApkUrl: e.target.value })}
-                  placeholder="Driver APK URL (if hosted)"
+                  value={versionsForm.iosIpaUrl}
+                  onChange={(e) => setVersionsForm({ ...versionsForm, iosIpaUrl: e.target.value })}
+                  placeholder="Apple iOS IPA URL (auto-synced from GitHub)"
                   className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
                 <input
@@ -632,7 +647,7 @@ export function SystemAdminApp() {
                 <input
                   value={versionsForm.desktopUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, desktopUrl: e.target.value })}
-                  placeholder="Windows EXE URL (if hosted)"
+                  placeholder="Windows EXE URL (auto-synced from GitHub)"
                   className="px-3 py-2 border border-stone-300 rounded-lg"
                 />
               </div>

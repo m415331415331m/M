@@ -13,6 +13,23 @@
       "resizeMode": "contain",
       "backgroundColor": "#0D0E11"
     },
+    "ios": {
+      "bundleIdentifier": "com.mawasil.app",
+      "buildNumber": "3",
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSFaceIDUsageDescription": "يستخدم تطبيق مواصل Face ID أو Touch ID لتسجيل الدخول السريع وحماية حسابك ومحفظتك.",
+        "NSLocationWhenInUseUsageDescription": "يستخدم تطبيق مواصل موقعك لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "يحتاج تطبيق مواصل في وضع المندوب إلى الوصول لموقعك أثناء العمل لإسناد الطلبات القريبة وتحديث مسار التوصيل الفعلي.",
+        "NSCameraUsageDescription": "يستخدم تطبيق مواصل الكاميرا لالتقاط صورة إثبات التسليم والوثائق.",
+        "NSPhotoLibraryUsageDescription": "يستخدم تطبيق مواصل مكتبة الصور لرفع وثائق التوثيق وإثبات التسليم ومرفقات الدعم.",
+        "UIBackgroundModes": [
+          "location",
+          "fetch"
+        ]
+      }
+    },
     "android": {
       "package": "com.mawasil.app",
       "versionCode": 3,

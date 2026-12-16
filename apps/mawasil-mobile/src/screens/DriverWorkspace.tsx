@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Image,
   ImageBackground,
+  KeyboardAvoidingView,
   Linking,
   Modal,
   Platform,
@@ -1216,109 +1217,114 @@ export function DriverWorkspace({
 
       {/* Handover Delivery Bottom Sheet */}
       <Modal visible={Boolean(handoverOrder)} animationType="slide" transparent>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.dragHandle} />
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <Text style={styles.cardTitle}>
-                {t('تأكيد تسليم الطلب', 'Confirm Handover')} #{handoverOrder?.orderNumber}
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.dragHandle} />
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <Text style={styles.cardTitle}>
+                  {t('تأكيد تسليم الطلب', 'Confirm Handover')} #{handoverOrder?.orderNumber}
+                </Text>
+                <Pressable onPress={() => setHandoverOrder(null)} style={styles.closeTouch}>
+                  <X color="#9CA3AF" size={20} />
+                </Pressable>
+              </View>
+              <Text style={[styles.muted, { textAlign }]}>
+                {t('أدخل رمز التسليم المكون من أرقام من شاشة العميل لإتمام التسليم وتوثيق الإيصال.', 'Enter the customer OTP code to confirm handover and credit earnings.')}
               </Text>
-              <Pressable onPress={() => setHandoverOrder(null)} style={styles.closeTouch}>
-                <X color="#9CA3AF" size={20} />
+              <TextInput
+                value={deliveryOtp}
+                onChangeText={setDeliveryOtp}
+                placeholder={t('رمز التسليم (OTP)', 'Customer Delivery OTP')}
+                placeholderTextColor="#9CA3AF"
+                keyboardType="numeric"
+                style={[styles.input, { textAlign: 'center', fontSize: 18, fontWeight: '800', letterSpacing: 4 }]}
+              />
+              <Pressable
+                onPress={async () => {
+                  try {
+                    const url = await pickAndUploadImage('PROOF_OF_DELIVERY');
+                    if (url) {
+                      setProofPhotoUrl(url);
+                      onMessage(t('تم رفع صورة إثبات التسليم', 'Proof photo uploaded'));
+                    }
+                  } catch (err) {
+                    onMessage((err as Error).message);
+                  }
+                }}
+                style={[styles.outlineBtn, { flexDirection: rowDir, gap: 8 }]}
+              >
+                {proofPhotoUrl ? <CheckCircle2 color="#34D399" size={16} /> : <Camera color={PALETTE.gold} size={16} />}
+                <Text style={styles.outlineBtnText}>
+                  {proofPhotoUrl
+                    ? t('تم إرفاق صورة إثبات التسليم', 'Proof Photo Attached')
+                    : t('إرفاق صورة إثبات التسليم (اختياري)', 'Attach Proof Photo (Optional)')}
+                </Text>
+              </Pressable>
+              {!!proofPhotoUrl && (
+                <Image source={getImageSource(proofPhotoUrl, UI_IMAGES.courierCockpit)} style={styles.proofThumb} />
+              )}
+              <TextInput
+                value={proofNote}
+                onChangeText={setProofNote}
+                placeholder={t('ملاحظة التسليم (اختياري)', 'Handover note (optional)')}
+                placeholderTextColor="#9CA3AF"
+                style={[styles.input, { textAlign }]}
+              />
+              <Pressable onPress={submitDeliveredHandover} style={styles.goldBtn}>
+                <Text style={styles.goldBtnText}>{t('إتمام التسليم وإيداع الأرباح', 'Complete Delivery')}</Text>
               </Pressable>
             </View>
-            <Text style={[styles.muted, { textAlign }]}>
-              {t('أدخل رمز التسليم المكون من أرقام من شاشة العميل لإتمام التسليم وتوثيق الإيصال.', 'Enter the customer OTP code to confirm handover and credit earnings.')}
-            </Text>
-            <TextInput
-              value={deliveryOtp}
-              onChangeText={setDeliveryOtp}
-              placeholder={t('رمز التسليم (OTP)', 'Customer Delivery OTP')}
-              placeholderTextColor="#9CA3AF"
-              keyboardType="numeric"
-              style={[styles.input, { textAlign: 'center', fontSize: 18, fontWeight: '800', letterSpacing: 4 }]}
-            />
-            <Pressable
-              onPress={async () => {
-                try {
-                  const url = await pickAndUploadImage('PROOF_OF_DELIVERY');
-                  if (url) {
-                    setProofPhotoUrl(url);
-                    onMessage(t('تم رفع صورة إثبات التسليم', 'Proof photo uploaded'));
-                  }
-                } catch (err) {
-                  onMessage((err as Error).message);
-                }
-              }}
-              style={[styles.outlineBtn, { flexDirection: rowDir, gap: 8 }]}
-            >
-              {proofPhotoUrl ? <CheckCircle2 color="#34D399" size={16} /> : <Camera color={PALETTE.gold} size={16} />}
-              <Text style={styles.outlineBtnText}>
-                {proofPhotoUrl
-                  ? t('تم إرفاق صورة إثبات التسليم', 'Proof Photo Attached')
-                  : t('إرفاق صورة إثبات التسليم (اختياري)', 'Attach Proof Photo (Optional)')}
-              </Text>
-            </Pressable>
-            {!!proofPhotoUrl && (
-              <Image source={getImageSource(proofPhotoUrl, UI_IMAGES.courierCockpit)} style={styles.proofThumb} />
-            )}
-            <TextInput
-              value={proofNote}
-              onChangeText={setProofNote}
-              placeholder={t('ملاحظة التسليم (اختياري)', 'Handover note (optional)')}
-              placeholderTextColor="#9CA3AF"
-              style={[styles.input, { textAlign }]}
-            />
-            <Pressable onPress={submitDeliveredHandover} style={styles.goldBtn}>
-              <Text style={styles.goldBtnText}>{t('إتمام التسليم وإيداع الأرباح', 'Complete Delivery')}</Text>
-            </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Order Chat Modal */}
       <Modal visible={Boolean(chatOrder)} animationType="slide" transparent>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.dragHandle} />
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <Text style={styles.cardTitle}>{t('محادثة الطلب', 'Order Chat')} #{chatOrder?.orderNumber}</Text>
-              <Pressable onPress={() => setChatOrder(null)} style={styles.closeTouch}>
-                <X color="#9CA3AF" size={20} />
-              </Pressable>
-            </View>
-            <ScrollView style={{ maxHeight: 240 }}>
-              {chatMessages.length === 0 ? (
-                <Text style={[styles.muted, { textAlign: 'center', paddingVertical: 18 }]}>
-                  {t('ابدأ المراسلة المباشرة مع العميل أو المتجر.', 'Start live chat with customer or store.')}
-                </Text>
-              ) : (
-                chatMessages.map((m) => (
-                  <View key={m.id} style={styles.chatBubble}>
-                    <Text style={[styles.goldText, { textAlign }]}>{m.senderName} ({m.senderRole})</Text>
-                    <Text style={[styles.chatBody, { textAlign }]}>{m.message}</Text>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <TextInput
-                value={chatInput}
-                onChangeText={setChatInput}
-                placeholder={t('اكتب رسالة...', 'Write message...')}
-                placeholderTextColor="#9CA3AF"
-                style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign }]}
-              />
-              <Pressable onPress={sendOrderChat} style={styles.goldBtn}>
-                <Send color={PALETTE.obsidian} size={17} />
-              </Pressable>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.dragHandle} />
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <Text style={styles.cardTitle}>{t('محادثة الطلب', 'Order Chat')} #{chatOrder?.orderNumber}</Text>
+                <Pressable onPress={() => setChatOrder(null)} style={styles.closeTouch}>
+                  <X color="#9CA3AF" size={20} />
+                </Pressable>
+              </View>
+              <ScrollView style={{ maxHeight: 240 }}>
+                {chatMessages.length === 0 ? (
+                  <Text style={[styles.muted, { textAlign: 'center', paddingVertical: 18 }]}>
+                    {t('ابدأ المراسلة المباشرة مع العميل أو المتجر.', 'Start live chat with customer or store.')}
+                  </Text>
+                ) : (
+                  chatMessages.map((m) => (
+                    <View key={m.id} style={styles.chatBubble}>
+                      <Text style={[styles.goldText, { textAlign }]}>{m.senderName} ({m.senderRole})</Text>
+                      <Text style={[styles.chatBody, { textAlign }]}>{m.message}</Text>
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <TextInput
+                  value={chatInput}
+                  onChangeText={setChatInput}
+                  placeholder={t('اكتب رسالة...', 'Write message...')}
+                  placeholderTextColor="#9CA3AF"
+                  style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign }]}
+                />
+                <Pressable onPress={sendOrderChat} style={styles.goldBtn}>
+                  <Send color={PALETTE.obsidian} size={17} />
+                </Pressable>
+              </View>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Offer Rejection Reason Modal */}
       <Modal visible={Boolean(rejectOfferTarget)} animationType="slide" transparent>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.dragHandle} />
@@ -1377,6 +1383,7 @@ export function DriverWorkspace({
             </Pressable>
           </View>
         </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

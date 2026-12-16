@@ -165,6 +165,130 @@ jobs:
           name: MAWASIL-Mobile-APK
           path: MAWASIL-Mobile.apk
 
+  build-ios-mobile:
+    name: Build MAWASIL-Mobile-iOS.ipa (Unified Customer + Driver)
+    needs: verify-core-and-web
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install Unified Mobile App dependencies
+        working-directory: apps/mawasil-mobile
+        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+
+      - name: TypeScript & Expo iOS JS bundle check
+        working-directory: apps/mawasil-mobile
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+        run: |
+          npx tsc --noEmit
+          npx expo export --platform ios
+
+      - name: Prebuild iOS Xcode project
+        working-directory: apps/mawasil-mobile
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods dependencies
+        working-directory: apps/mawasil-mobile/ios
+        run: pod install
+
+      - name: Build & Package MAWASIL-Mobile-iOS.ipa
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          WORKSPACE_FILE=$(find apps/mawasil-mobile/ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME_NAME=$(basename "$WORKSPACE_FILE" .xcworkspace)
+          echo "Building scheme: $SCHEME_NAME from $WORKSPACE_FILE"
+
+          if [ -n "${IOS_CERT_B64:-}" ] && [ -n "${IOS_CERT_PASS:-}" ] && [ -n "${IOS_PROFILE_B64:-}" ] && [ -n "${IOS_TEAM_ID:-}" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            security create-keychain -p "mawasil-ci" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "mawasil-ci" "$KEYCHAIN_PATH"
+            echo "$IOS_CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$IOS_CERT_PASS" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "mawasil-ci" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/mawasil.mobileprovision"
+
+            xcodebuild -workspace "$WORKSPACE_FILE" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Release \
+              -sdk iphoneos \
+              -archivePath "$RUNNER_TEMP/mawasil.xcarchive" \
+              archive \
+              DEVELOPMENT_TEAM="$IOS_TEAM_ID"
+
+            cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>release-testing</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+          </dict>
+          </plist>
+          EOF
+
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/mawasil.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+              -exportPath "$RUNNER_TEMP/export"
+
+            IPA_BUILT=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+            cp "$IPA_BUILT" MAWASIL-Mobile-iOS.ipa
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          else
+            xcodebuild -workspace "$WORKSPACE_FILE" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath "$RUNNER_TEMP/ios-derived" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+
+            APP_PATH=$(find "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+            test -d "$APP_PATH"
+            mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
+            cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-stage/Payload/"
+            (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/MAWASIL-Mobile-iOS.ipa" Payload)
+          fi
+
+          test -s MAWASIL-Mobile-iOS.ipa
+          unzip -tq MAWASIL-Mobile-iOS.ipa
+          ls -lh MAWASIL-Mobile-iOS.ipa
+
+      - name: Upload Unified Mobile iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAWASIL-Mobile-iOS-IPA
+          path: MAWASIL-Mobile-iOS.ipa
+
   build-windows-desktop:
     name: Build MAWASIL-Desktop-Setup.exe
     needs: verify-core-and-web
@@ -213,7 +337,7 @@ jobs:
   publish-release:
     name: Publish MAWASIL GOLD — Stable Release
     if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
-    needs: [verify-core-and-web, build-android-mobile, build-windows-desktop]
+    needs: [verify-core-and-web, build-android-mobile, build-ios-mobile, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout docs & release notes
@@ -228,11 +352,12 @@ jobs:
         run: |
           mkdir -p final-release
           cp release-assets/MAWASIL-Mobile-APK/MAWASIL-Mobile.apk final-release/
+          cp release-assets/MAWASIL-Mobile-iOS-IPA/MAWASIL-Mobile-iOS.ipa final-release/
           cp release-assets/MAWASIL-Desktop-Setup/MAWASIL-Desktop-Setup.exe final-release/
           cp release-assets/MAWASIL-Web-Production/MAWASIL-Web-Production.tar.gz final-release/
           cp release-assets/MAWASIL-Web-Production/TEST_REPORT.md final-release/
           cp INSTALL.md CHANGELOG.md final-release/
-          (cd final-release && sha256sum MAWASIL-Mobile.apk MAWASIL-Desktop-Setup.exe MAWASIL-Web-Production.tar.gz TEST_REPORT.md INSTALL.md CHANGELOG.md > SHA256SUMS.txt)
+          (cd final-release && sha256sum MAWASIL-Mobile.apk MAWASIL-Mobile-iOS.ipa MAWASIL-Desktop-Setup.exe MAWASIL-Web-Production.tar.gz TEST_REPORT.md INSTALL.md CHANGELOG.md > SHA256SUMS.txt)
           ls -lh final-release/
 
       - name: Create MAWASIL GOLD — Stable Release
@@ -247,6 +372,7 @@ jobs:
           body_path: CHANGELOG.md
           files: |
             final-release/MAWASIL-Mobile.apk
+            final-release/MAWASIL-Mobile-iOS.ipa
             final-release/MAWASIL-Desktop-Setup.exe
             final-release/MAWASIL-Web-Production.tar.gz
             final-release/TEST_REPORT.md

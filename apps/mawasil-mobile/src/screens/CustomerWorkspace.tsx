@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Image,
   ImageBackground,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -1632,8 +1633,8 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                           {bioCaps && !bioCaps.hardwareAvailable && (
                             <Text style={[styles.muted, { textAlign }]}>
                               {t(
-                                'ميزة البصمة الحقيقية تعمل تلقائياً على هواتف الأندرويد المزودة بمستشعر بصمة.',
-                                'Hardware biometrics activate automatically on Android phones with a fingerprint sensor.',
+                                'ميزة البصمة الحقيقية تعمل تلقائياً على هواتف الأندرويد والآيفون المزودة بمستشعر البصمة أو Face ID.',
+                                'Hardware biometrics activate automatically on Android & iPhone devices with Fingerprint or Face ID.',
                               )}
                             </Text>
                           )}
@@ -1641,8 +1642,8 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                           {bioCaps?.hardwareAvailable && !bioCaps.isEnrolled && (
                             <Text style={[styles.muted, { color: '#B45309', textAlign }]}>
                               {t(
-                                'أضف بصمة في إعدادات الهاتف أولاً ثم اضغط تفعيل بالأسفل.',
-                                'Add a fingerprint in Android Settings first, then tap Enable below.',
+                                'أضف بصمة أو Face ID في إعدادات الهاتف أولاً ثم اضغط تفعيل بالأسفل.',
+                                'Add a Fingerprint or Face ID in device Settings first, then tap Enable below.',
                               )}
                             </Text>
                           )}
@@ -1918,55 +1919,59 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
             )}
           </View>
         </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Order Chat Modal */}
       <Modal visible={Boolean(chatOrder)} animationType="slide" transparent>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.dragHandle} />
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <Text style={styles.cardTitle}>
-                {t('محادثة الطلب', 'Order Chat')} #{chatOrder?.orderNumber}
-              </Text>
-              <Pressable onPress={() => setChatOrder(null)} style={styles.closeTouch}>
-                <X color={PALETTE.inkMuted} size={20} />
-              </Pressable>
-            </View>
-            <ScrollView style={{ maxHeight: 240 }}>
-              {chatMessages.length === 0 ? (
-                <Text style={[styles.muted, { textAlign: 'center', paddingVertical: 18 }]}>
-                  {t('ابدأ المحادثة مع المتجر أو المندوب هنا.', 'Send a message to the store or courier.')}
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.dragHandle} />
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <Text style={styles.cardTitle}>
+                  {t('محادثة الطلب', 'Order Chat')} #{chatOrder?.orderNumber}
                 </Text>
-              ) : (
-                chatMessages.map((m) => (
-                  <View key={m.id} style={styles.chatBubble}>
-                    <Text style={[styles.chatSender, { textAlign }]}>
-                      {m.senderName} · {m.senderRole}
-                    </Text>
-                    <Text style={[styles.chatText, { textAlign }]}>{m.message}</Text>
-                  </View>
-                ))
-              )}
-            </ScrollView>
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <TextInput
-                value={chatInput}
-                onChangeText={setChatInput}
-                placeholder={t('اكتب رسالة...', 'Write a message...')}
-                placeholderTextColor="#9CA3AF"
-                style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign }]}
-              />
-              <Pressable onPress={sendOrderChat} style={styles.goldBtn}>
-                <Send color={PALETTE.obsidian} size={17} />
-              </Pressable>
+                <Pressable onPress={() => setChatOrder(null)} style={styles.closeTouch}>
+                  <X color={PALETTE.inkMuted} size={20} />
+                </Pressable>
+              </View>
+              <ScrollView style={{ maxHeight: 240 }}>
+                {chatMessages.length === 0 ? (
+                  <Text style={[styles.muted, { textAlign: 'center', paddingVertical: 18 }]}>
+                    {t('ابدأ المحادثة مع المتجر أو المندوب هنا.', 'Send a message to the store or courier.')}
+                  </Text>
+                ) : (
+                  chatMessages.map((m) => (
+                    <View key={m.id} style={styles.chatBubble}>
+                      <Text style={[styles.chatSender, { textAlign }]}>
+                        {m.senderName} · {m.senderRole}
+                      </Text>
+                      <Text style={[styles.chatText, { textAlign }]}>{m.message}</Text>
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <TextInput
+                  value={chatInput}
+                  onChangeText={setChatInput}
+                  placeholder={t('اكتب رسالة...', 'Write a message...')}
+                  placeholderTextColor="#9CA3AF"
+                  style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign }]}
+                />
+                <Pressable onPress={sendOrderChat} style={styles.goldBtn}>
+                  <Send color={PALETTE.obsidian} size={17} />
+                </Pressable>
+              </View>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Full Bag & Checkout Bottom Sheet */}
       <Modal visible={cartModalVisible} animationType="slide" transparent>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.dragHandle} />

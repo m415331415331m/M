@@ -17,6 +17,7 @@ import {
   driverAssignments,
   driverLocations,
   drivers,
+  favorites,
   loginAttempts,
   merchants,
   notifications,
@@ -94,6 +95,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       appVersions?: {
         releasesPageUrl?: string;
         mobileAndroid?: { packageId?: string; downloadUrl?: string };
+        mobileIos?: { bundleIdentifier?: string; downloadUrl?: string };
         desktopWindows?: { packageId?: string; downloadUrl?: string };
       };
     }>('/api/public/site-config');
@@ -101,10 +103,15 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(siteCfg.data.deliveryDefaults.currencyCode, 'YER');
     assert.equal(siteCfg.data.deliveryDefaults.countryCode, 'YE');
     assert.equal(siteCfg.data.appVersions?.mobileAndroid?.packageId, 'com.mawasil.app');
+    assert.equal(siteCfg.data.appVersions?.mobileIos?.bundleIdentifier, 'com.mawasil.app');
     assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.mawasil.desktop');
     assert.ok(
       siteCfg.data.appVersions?.mobileAndroid?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
       'Mobile Android downloadUrl must point to official GitHub Releases',
+    );
+    assert.ok(
+      siteCfg.data.appVersions?.mobileIos?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
+      'Mobile iOS downloadUrl must point to official GitHub Releases',
     );
     assert.ok(
       siteCfg.data.appVersions?.desktopWindows?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
@@ -393,16 +400,25 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     });
     assert.equal(bioAfterDisable.status, 401, 'Disabled biometric credential must fail login immediately');
 
-    // Public dynamic GitHub releases endpoint & automatic download redirect check
+    // Public dynamic GitHub releases endpoint & automatic download redirect check (Android + Apple iOS + Windows)
     const relMetaRes = await api<{
-      appVersions?: { mobileAndroid?: { downloadUrl?: string }; desktopWindows?: { downloadUrl?: string } };
+      appVersions?: {
+        mobileAndroid?: { downloadUrl?: string };
+        mobileIos?: { downloadUrl?: string };
+        desktopWindows?: { downloadUrl?: string };
+      };
     }>('/api/public/releases/latest');
     assert.equal(relMetaRes.status, 200);
     assert.ok(relMetaRes.data.appVersions?.mobileAndroid?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.mobileIos?.downloadUrl?.startsWith('https://github.com/'));
 
     const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
     assert.equal(androidRedirect.status, 302, 'Direct Android latest download endpoint must 302 redirect');
     assert.ok(androidRedirect.headers.get('location')?.includes('MAWASIL-Mobile.apk'));
+
+    const iosRedirect = await fetch(`${BASE_URL}/api/downloads/ios/latest`, { redirect: 'manual' });
+    assert.equal(iosRedirect.status, 302, 'Direct Apple iOS latest download endpoint must 302 redirect');
+    assert.ok(iosRedirect.headers.get('location')?.includes('MAWASIL-Mobile-iOS.ipa'));
 
     const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
     assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
@@ -646,6 +662,31 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.ok(myOffer, 'Driver should receive offer');
     assert.equal((await api(`/api/driver/offers/${myOffer.id}/accept`, { method: 'POST', token: drvToken })).status, 200);
 
+    // Storefront browsing, search & Customer Favorites ("Heart" / القلب) toggle flow
+    const storesSearch = await api<{ stores: Array<{ id: number; slug: string }> }>(
+      `/api/public/stores?q=${encodeURIComponent(suffix)}`,
+    );
+    assert.equal(storesSearch.status, 200);
+    assert.ok(storesSearch.data.stores.some((s) => s.id === merchReg.data.store.id));
+
+    const favAdd = await api<{ isFavorite: boolean }>(`/api/customer/favorites/${merchReg.data.store.id}`, {
+      method: 'POST',
+      token: custAToken,
+    });
+    assert.equal(favAdd.status, 200);
+    assert.equal(favAdd.data.isFavorite, true);
+
+    const favList = await api<{ favorites: Array<{ id: number }> }>('/api/customer/favorites', { token: custAToken });
+    assert.equal(favList.status, 200);
+    assert.equal(favList.data.favorites.some((s) => s.id === merchReg.data.store.id), true);
+
+    const favRemove = await api<{ isFavorite: boolean }>(`/api/customer/favorites/${merchReg.data.store.id}`, {
+      method: 'POST',
+      token: custAToken,
+    });
+    assert.equal(favRemove.status, 200);
+    assert.equal(favRemove.data.isFavorite, false);
+
     // Per-order chat isolation check: Customer B CANNOT access Customer A's order messages
     assert.equal((await api(`/api/orders/${orderId}/messages`, { token: custBToken })).status, 403);
     assert.equal(
@@ -656,6 +697,19 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       })).status,
       201,
     );
+    assert.equal(
+      (await api(`/api/orders/${orderId}/messages`, {
+        method: 'POST',
+        token: drvToken,
+        body: { message: 'أهلاً بك، أنا في طريقي لاستلام الطلب' },
+      })).status,
+      201,
+    );
+    const chatMsgs = await api<{ messages: Array<{ message: string }> }>(`/api/orders/${orderId}/messages`, {
+      token: custAToken,
+    });
+    assert.equal(chatMsgs.status, 200);
+    assert.equal(chatMsgs.data.messages.length >= 2, true);
 
     // Driver arrival at store milestone, pickup, arrival at customer milestone & delivery
     assert.equal(
@@ -723,6 +777,25 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(merchCsv.status, 200);
     assert.ok(merchCsv.text?.includes('OrderNumber'));
 
+    // Customer submits delivered order review + Merchant & Admin dashboards respond cleanly
+    const reviewRes = await api<{ review: { id: number; merchantRating: number } }>(
+      `/api/customer/orders/${orderId}/review`,
+      {
+        method: 'POST',
+        token: custAToken,
+        body: { merchantRating: 5, courierRating: 5, comment: 'توصيل سريع وممتاز' },
+      },
+    );
+    assert.equal(reviewRes.status, 201);
+    assert.equal(reviewRes.data.review.merchantRating, 5);
+
+    const merchStoreRes = await api<{ store: { id: number } }>('/api/merchant/my-store', { token: merchToken });
+    assert.equal(merchStoreRes.status, 200);
+    assert.equal(merchStoreRes.data.store.id, merchReg.data.store.id);
+
+    const opsDashRes = await api<{ summary: unknown }>('/api/admin/dashboard', { token: adminToken });
+    assert.equal(opsDashRes.status, 200);
+
     // Offer rejection reason logging test on a fresh READY order
     const offerRejectOrderRes = await api<{ order: { id: number } }>('/api/customer/orders', {
       method: 'POST',
@@ -773,7 +846,39 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       );
     }
 
-    // 8. Public Contact Inquiry -> Admin Ticket Reply
+    // 8. Authenticated Customer Support Ticket & Public Contact Inquiry -> Admin Ticket Reply
+    const custTicket = await api<{ ticket: { id: number } }>('/api/support/tickets', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        subject: 'استفسار طلب',
+        message: 'هل يمكن تعديل ملاحظة الطلب؟',
+        priority: 'HIGH',
+      },
+    });
+    assert.equal(custTicket.status, 201);
+    createdTicketIds.push(custTicket.data.ticket.id);
+
+    assert.equal(
+      (await api(`/api/admin/tickets/${custTicket.data.ticket.id}/reply`, {
+        method: 'POST',
+        token: adminToken,
+        body: { reply: 'تم تحديث الملاحظة وإبلاغ المندوب', status: 'RESOLVED' },
+      })).status,
+      200,
+    );
+    const myTickets = await api<{ tickets: Array<{ id: number; status: string; adminReply?: string }> }>(
+      '/api/support/tickets',
+      { token: custAToken },
+    );
+    assert.equal(myTickets.status, 200);
+    assert.equal(
+      myTickets.data.tickets.some(
+        (tk) => tk.id === custTicket.data.ticket.id && tk.status === 'RESOLVED' && Boolean(tk.adminReply),
+      ),
+      true,
+    );
+
     const pubContact = await api<{ ticket: { id: number } }>('/api/public/contact', {
       method: 'POST',
       body: {
@@ -942,6 +1047,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     }
     if (createdMerchantIds.length > 0) await db.delete(merchants).where(inArray(merchants.id, createdMerchantIds));
     if (createdCustomerIds.length > 0) {
+      await db.delete(favorites).where(inArray(favorites.customerId, createdCustomerIds));
       await db.delete(addresses).where(inArray(addresses.customerId, createdCustomerIds));
       await db.delete(customers).where(inArray(customers.id, createdCustomerIds));
     }

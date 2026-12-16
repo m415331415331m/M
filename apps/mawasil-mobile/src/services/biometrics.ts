@@ -85,8 +85,8 @@ export async function getBiometricCapabilities(): Promise<BiometricCapabilities>
       supportedOnPlatform: false,
       hardwareAvailable: false,
       isEnrolled: false,
-      labelAr: 'بصمة الإصبع (على جهاز أندرويد)',
-      labelEn: 'Biometrics (Android Device)',
+      labelAr: 'بصمة الإصبع أو Face ID (على الهاتف)',
+      labelEn: 'Biometrics (Android / iPhone)',
     };
   }
 
@@ -135,22 +135,22 @@ async function promptHardwareBiometrics(promptAr: string, promptEn: string, lang
   if (!caps.supportedOnPlatform) {
     throw new Error(
       lang === 'ar'
-        ? 'المصادقة بالبصمة متاحة على تطبيق الأندرويد المثبت على الهاتف'
-        : 'Biometric authentication runs on the native Android device app',
+        ? 'المصادقة بالبصمة وFace ID متاحة على تطبيق الهاتف المثبت (أندرويد أو آيفون)'
+        : 'Biometric authentication runs on the native Android or iOS app',
     );
   }
   if (!caps.hardwareAvailable) {
     throw new Error(
       lang === 'ar'
-        ? 'هذا الجهاز لا يحتوي على مستشعر بصمة متاح'
+        ? 'هذا الجهاز لا يحتوي على مستشعر بصمة أو Face ID متاح'
         : 'Biometric sensor is not available on this device',
     );
   }
   if (!caps.isEnrolled) {
     throw new Error(
       lang === 'ar'
-        ? 'لم يتم تسجيل بصمة في إعدادات الهاتف بعد — يرجى إضافة بصمة من إعدادات الأمان في جهازك أولاً'
-        : 'No biometrics enrolled on this phone — please add a fingerprint in Android Settings first',
+        ? 'لم يتم تسجيل بصمة أو Face ID في إعدادات الهاتف بعد — يرجى إضافتها في إعدادات الجهاز أولاً'
+        : 'No biometrics enrolled on this device — please add Fingerprint or Face ID in Settings first',
     );
   }
 
@@ -186,12 +186,19 @@ export async function enrollBiometricsForUser(
   const deviceId = `mw-${bytesToHex(idBytes)}`;
   const deviceSecret = bytesToHex(secretBytes);
 
+  const deviceLabel =
+    Platform.OS === 'ios'
+      ? 'iPhone / iOS · MAWASIL GOLD'
+      : Platform.OS === 'android'
+        ? 'Android · MAWASIL GOLD'
+        : `${Platform.OS} · MAWASIL GOLD`;
+
   await mobileApi('/api/auth/biometric/register', {
     method: 'POST',
     body: {
       deviceId,
       deviceSecret,
-      deviceLabel: `${Platform.OS === 'android' ? 'Android' : Platform.OS} · MAWASIL GOLD`,
+      deviceLabel,
     },
   });
 

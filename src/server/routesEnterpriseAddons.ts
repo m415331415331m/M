@@ -142,6 +142,12 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     res.redirect(302, String(merged.mobileAndroid.downloadUrl));
   });
 
+  router.get('/downloads/ios/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.mobileIos.downloadUrl));
+  });
+
   router.get('/downloads/windows/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);

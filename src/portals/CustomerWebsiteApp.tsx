@@ -2788,14 +2788,14 @@ export function CustomerWebsiteApp() {
         )}
 
         {view === 'downloads' && (
-          <div className="max-w-4xl mx-auto space-y-6">
+          <div className="max-w-6xl mx-auto space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
                 <p className="text-sm text-stone-600 mt-1">
                   {t(
-                    'يتم تحديث الروابط أدناه تلقائياً إلى أحدث إصدار يتم تجميعه على GitHub لتطبيق الأندرويد وبرنامج سطح المكتب.',
-                    'Download links below update automatically to the newest compiled GitHub release for Android and Windows Desktop.',
+                    'يتم تحديث الروابط أدناه تلقائياً إلى أحدث إصدار يتم تجميعه على GitHub لتطبيق الأندرويد، وتطبيق الآيفون (Apple iOS)، وبرنامج سطح المكتب.',
+                    'Download links below update automatically to the newest compiled GitHub release for Android, Apple iOS, and Windows Desktop.',
                   )}
                 </p>
               </div>
@@ -2832,22 +2832,43 @@ export function CustomerWebsiteApp() {
                 </a>
               </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               {[
                 {
                   key: 'mobileAndroid',
                   fallbackKey: 'customerAndroid',
                   defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Mobile.apk',
                   ctaAr: 'تنزيل تطبيق الأندرويد مباشرة (APK)',
-                  ctaEn: 'Download Android APK Now',
+                  ctaEn: 'Download Android APK',
                   fileName: 'MAWASIL-Mobile.apk',
+                  badgeAr: 'Android APK',
+                  badgeEn: 'Android APK',
                   isDesktop: false,
-                  title: t('تطبيق مواصل الموحد (أندرويد — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Android — Customer & Driver)'),
+                  title: t('تطبيق مواصل الموحد (أندرويد — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Android)'),
                   desc: t(
-                    'تطبيق واحد يفتح واجهة التسوق والطلبات للعملاء أو واجهة استلام العروض والتوصيل وGPS للمندوبين تلقائياً حسب نوع الحساب.',
-                    'One unified Android app routing automatically between the Customer Storefront and the Driver Dispatch/GPS workspace based on verified account role.',
+                    'تطبيق واحد يفتح واجهة التسوق والطلبات للعملاء أو واجهة التوصيل وGPS للمندوبين تلقائياً مع دعم بصمة الإصبع وحفظ الجلسة.',
+                    'Unified Android app routing automatically between Customer Storefront and Driver GPS workspace with biometric sign-in.',
                   ),
+                  hint: t('تثبيت مباشر بصيغة APK على جميع أجهزة أندرويد.', 'Direct APK install on Android devices.'),
                   pkg: 'com.mawasil.app',
+                },
+                {
+                  key: 'mobileIos',
+                  fallbackKey: 'mobileIos',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Mobile-iOS.ipa',
+                  ctaAr: 'تنزيل تطبيق الآيفون والآيباد (IPA)',
+                  ctaEn: 'Download Apple iOS (IPA)',
+                  fileName: 'MAWASIL-Mobile-iOS.ipa',
+                  badgeAr: 'Apple iOS IPA',
+                  badgeEn: 'Apple iOS IPA',
+                  isDesktop: false,
+                  title: t('تطبيق مواصل الموحد (أبل آيفون — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Apple iOS)'),
+                  desc: t(
+                    'نسخة أبل iOS المتكاملة للعميل والمندوب مع بصمة الوجه Face ID / Touch ID، حفظ الجلسة تلقائياً، وتنبيهات وتنقل iOS السلس.',
+                    'Full Apple iOS app for Customers and Drivers with Face ID / Touch ID lock, persistent login, and native iOS navigation.',
+                  ),
+                  hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
+                  pkg: 'com.mawasil.app (iOS)',
                 },
                 {
                   key: 'desktopWindows',
@@ -2856,12 +2877,15 @@ export function CustomerWebsiteApp() {
                   ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
                   ctaEn: 'Download Windows Installer (EXE)',
                   fileName: 'MAWASIL-Desktop-Setup.exe',
+                  badgeAr: 'Windows EXE',
+                  badgeEn: 'Windows EXE',
                   isDesktop: true,
-                  title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows — Merchants & Operations)'),
+                  title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows)'),
                   desc: t(
                     'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
-                    'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin inside strict role-isolated workspaces.',
+                    'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin workspaces.',
                   ),
+                  hint: t('مثبت رسمي لويندوز 10/11 بواجهة معزولة للتجار والإدارة.', 'Official Windows 10/11 setup for Merchants & Operations.'),
                   pkg: 'com.mawasil.desktop',
                 },
               ].map((appItem) => {
@@ -2871,11 +2895,12 @@ export function CustomerWebsiteApp() {
                   releaseTag?: string;
                   downloadUrl?: string;
                   apkUrl?: string;
+                  ipaUrl?: string;
                   installerUrl?: string;
                   fileSizeBytes?: number;
                   releaseNotes?: string;
                 };
-                const rawUrl = (verInfo.downloadUrl || verInfo.apkUrl || verInfo.installerUrl || appItem.defaultUrl).trim();
+                const rawUrl = (verInfo.downloadUrl || verInfo.apkUrl || verInfo.ipaUrl || verInfo.installerUrl || appItem.defaultUrl).trim();
                 const safeDownloadUrl =
                   rawUrl.startsWith('https://') || rawUrl.startsWith('http://') || rawUrl.startsWith('/')
                     ? rawUrl
@@ -2888,11 +2913,16 @@ export function CustomerWebsiteApp() {
                   <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 flex flex-col justify-between">
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        {appItem.isDesktop ? (
-                          <Monitor className="w-6 h-6 text-[#C59B27]" />
-                        ) : (
-                          <Smartphone className="w-6 h-6 text-[#C59B27]" />
-                        )}
+                        <div className="flex items-center gap-2">
+                          {appItem.isDesktop ? (
+                            <Monitor className="w-6 h-6 text-[#C59B27]" />
+                          ) : (
+                            <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                          )}
+                          <span className="text-[11px] font-bold text-stone-500">
+                            {isAr ? appItem.badgeAr : appItem.badgeEn}
+                          </span>
+                        </div>
                         {(verInfo.releaseTag || rawVersions?.latestTag) && (
                           <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
                             {String(verInfo.releaseTag || rawVersions?.latestTag)}
@@ -2901,6 +2931,7 @@ export function CustomerWebsiteApp() {
                       </div>
                       <h2 className="font-bold text-base text-[#0D0E11]">{appItem.title}</h2>
                       <p className="text-xs text-stone-600 leading-relaxed">{appItem.desc}</p>
+                      <p className="text-[11px] text-stone-500 leading-relaxed">{appItem.hint}</p>
                       <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
                       <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700">
                         <span>
