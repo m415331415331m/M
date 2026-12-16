@@ -921,6 +921,7 @@ export function CustomerWebsiteApp() {
               { path: '/offers', view: 'offers' as CustomerView, ar: 'العروض', en: 'Offers' },
               { path: '/orders', view: 'orders' as CustomerView, ar: 'طلباتي', en: 'My Orders' },
               { path: '/favorites', view: 'favorites' as CustomerView, ar: 'المفضلة', en: 'Favorites' },
+              { path: '/downloads', view: 'downloads' as CustomerView, ar: 'التطبيقات', en: 'Apps' },
               { path: '/company', view: 'home' as CustomerView, ar: 'عن الشركة', en: 'Corporate', external: true },
             ].map((item) =>
               item.external ? (
@@ -2778,83 +2779,110 @@ export function CustomerWebsiteApp() {
 
         {view === 'downloads' && (
           <div className="max-w-4xl mx-auto space-y-6">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Versions')}</h1>
-            <p className="text-sm text-stone-600">
-              {t(
-                'تعرض هذه الصفحة حالة الإصدارات الفعلية المسجلة في النظام لكل تطبيق دون روابط تحميل وهمية.',
-                'Displays real configured release versions and binary availability without placeholder links.',
-              )}
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
+                <p className="text-sm text-stone-600 mt-1">
+                  {t(
+                    'قم بتنزيل أحدث إصدار رسمي مباشر لتطبيق الأندرويد الموحد (للعملاء والمناديب) أو برنامج سطح المكتب (للتجار والإدارة).',
+                    'Download the latest verified release directly for the Unified Android App (Customers & Couriers) or Windows Desktop Console (Merchants & Admin).',
+                  )}
+                </p>
+              </div>
+              <a
+                href={String(siteConfig?.appVersions?.releasesPageUrl || 'https://github.com/m415331415331m/M/releases/latest')}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 bg-white text-xs font-bold text-[#0D0E11] hover:bg-stone-50 shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-[#C59B27]" />
+                <span>{t('صفحة الإصدارات على GitHub', 'GitHub Releases')}</span>
+              </a>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {[
                 {
                   key: 'mobileAndroid',
                   fallbackKey: 'customerAndroid',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Mobile.apk',
+                  ctaAr: 'تنزيل تطبيق الأندرويد مباشرة (APK)',
+                  ctaEn: 'Download Android APK Now',
+                  fileName: 'MAWASIL-Mobile.apk',
                   title: t('تطبيق مواصل الموحد (أندرويد — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Android — Customer & Driver)'),
                   desc: t(
                     'تطبيق واحد يفتح واجهة التسوق والطلبات للعملاء أو واجهة استلام العروض والتوصيل وGPS للمندوبين تلقائياً حسب نوع الحساب.',
                     'One unified Android app routing automatically between the Customer Storefront and the Driver Dispatch/GPS workspace based on verified account role.',
                   ),
                   pkg: 'com.mawasil.app',
-                  src: '/apps/mawasil-mobile',
                 },
                 {
                   key: 'desktopWindows',
                   fallbackKey: 'windowsDesktop',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Desktop-Setup.exe',
+                  ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
+                  ctaEn: 'Download Windows Installer (EXE)',
+                  fileName: 'MAWASIL-Desktop-Setup.exe',
                   title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows — Merchants & Operations)'),
                   desc: t(
                     'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
                     'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin inside strict role-isolated workspaces.',
                   ),
                   pkg: 'com.mawasil.desktop',
-                  src: '/apps/mawasil-desktop',
                 },
               ].map((appItem) => {
-                const verInfo = (siteConfig?.appVersions?.[appItem.key] ??
-                  siteConfig?.appVersions?.[appItem.fallbackKey] ??
-                  {}) as {
+                const rawVersions = siteConfig?.appVersions as Record<string, any> | undefined;
+                const verInfo = (rawVersions?.[appItem.key] ?? rawVersions?.[appItem.fallbackKey] ?? {}) as {
                   version?: string;
+                  releaseTag?: string;
                   downloadUrl?: string;
                   apkUrl?: string;
                   installerUrl?: string;
+                  fileSizeBytes?: number;
                   releaseNotes?: string;
-                  notes?: string;
                 };
-                const rawUrl = (verInfo.downloadUrl || verInfo.apkUrl || verInfo.installerUrl || '').trim();
+                const rawUrl = (verInfo.downloadUrl || verInfo.apkUrl || verInfo.installerUrl || appItem.defaultUrl).trim();
                 const safeDownloadUrl =
                   rawUrl.startsWith('https://') || rawUrl.startsWith('http://') || rawUrl.startsWith('/')
                     ? rawUrl
+                    : appItem.defaultUrl;
+                const sizeMb =
+                  typeof verInfo.fileSizeBytes === 'number' && verInfo.fileSizeBytes > 0
+                    ? `${(verInfo.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB`
                     : '';
                 return (
                   <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 flex flex-col justify-between">
                     <div className="space-y-2.5">
-                      <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                      <div className="flex items-center justify-between gap-2">
+                        <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                        {(verInfo.releaseTag || rawVersions?.latestTag) && (
+                          <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                            {String(verInfo.releaseTag || rawVersions?.latestTag)}
+                          </span>
+                        )}
+                      </div>
                       <h2 className="font-bold text-base text-[#0D0E11]">{appItem.title}</h2>
                       <p className="text-xs text-stone-600 leading-relaxed">{appItem.desc}</p>
                       <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
-                      <div className="text-xs text-stone-700">
-                        {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.1.0'}</span>
-                      </div>
-                      <div className="text-[11px] text-stone-500 font-mono">{appItem.src}</div>
-                    </div>
-                    {safeDownloadUrl ? (
-                      <a
-                        href={safeDownloadUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{t('تنزيل الحزمة الرسمية', 'Download Release')}</span>
-                      </a>
-                    ) : (
-                      <div className="p-3 rounded-lg bg-stone-50 border border-stone-200 text-[11px] text-stone-600">
-                        {t(
-                          'حزمة البناء المصدري جاهزة؛ ستتوفر روابط التنزيل المباشرة فور نشر إصدار GitHub Actions وتحديثها من وحدة النظام.',
-                          'Source workspace verified; signed APK/EXE download links populate once published via CI release or System Admin.',
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700">
+                        <span>
+                          {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.1.0'}</span>
+                        </span>
+                        {sizeMb && (
+                          <span className="font-mono text-stone-500">· {sizeMb}</span>
                         )}
                       </div>
-                    )}
+                    </div>
+                    <a
+                      href={safeDownloadUrl}
+                      download={appItem.fileName}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid={`download-${appItem.key}`}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold hover:bg-[#1C1E26] transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{isAr ? appItem.ctaAr : appItem.ctaEn}</span>
+                    </a>
                   </div>
                 );
               })}

@@ -50,10 +50,17 @@ export interface SiteConfigDto {
     messageAr?: string;
     messageEn?: string;
   };
-  appVersions: Record<
-    string,
-    { version?: string; build?: number; apkUrl?: string; installerUrl?: string; downloadUrl?: string } | undefined
-  >;
+  appVersions: {
+    releasesPageUrl?: string;
+    latestTag?: string;
+    publishedAt?: string;
+    mobileAndroid?: { version?: string; releaseTag?: string; buildCode?: number; minRequired?: string; packageId?: string; apkUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
+    desktopWindows?: { version?: string; releaseTag?: string; build?: number; packageId?: string; installerUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
+    customerAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
+    driverAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
+    windowsDesktop?: { version?: string; build?: number; installerUrl?: string; downloadUrl?: string };
+    [key: string]: unknown;
+  };
 }
 
 export interface DeliveryZoneDto {

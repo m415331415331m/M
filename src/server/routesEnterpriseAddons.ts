@@ -31,6 +31,7 @@ import {
 } from '../db/schema.ts';
 import { requireAuth, requireRole, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
+import { getLatestGithubReleaseMeta, mergeAppVersionsWithRelease } from './githubReleases.ts';
 import { wsHub } from './wsHub.ts';
 
 function csvEscape(val: unknown): string {
@@ -90,10 +91,13 @@ async function resolveMerchantStores(user: AuthenticatedUser, requestedStoreId?:
 export function registerEnterpriseAddonRoutes(router: express.Router) {
   // 1. PUBLIC SITE CONFIG, SEARCH & PRODUCT DETAILS
   router.get('/public/site-config', async (_req, res) => {
-    const rows = await db
-      .select()
-      .from(platformSettings)
-      .where(inArray(platformSettings.key, ['delivery_defaults', 'company_profile', 'maintenance_mode', 'app_versions']));
+    const [rows, liveRelease] = await Promise.all([
+      db
+        .select()
+        .from(platformSettings)
+        .where(inArray(platformSettings.key, ['delivery_defaults', 'company_profile', 'maintenance_mode', 'app_versions'])),
+      getLatestGithubReleaseMeta(),
+    ]);
 
     const map = Object.fromEntries(rows.map((r) => [r.key, r.valueJson]));
     res.json({
@@ -116,7 +120,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       },
       companyProfile: map['company_profile'] ?? {},
       maintenanceMode: map['maintenance_mode'] ?? { enabled: false },
-      appVersions: map['app_versions'] ?? {},
+      appVersions: mergeAppVersionsWithRelease(map['app_versions'] as Record<string, any> | undefined, liveRelease),
     });
   });
 

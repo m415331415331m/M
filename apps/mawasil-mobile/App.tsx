@@ -4,12 +4,12 @@ import {
   I18nManager,
   Modal,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Bell, Crown, LogOut, ShoppingBag, X } from 'lucide-react-native';
 import appConfig from './app.json';
@@ -282,8 +282,9 @@ export default function App() {
   };
 
   return (
-    <SafeAreaView style={[styles.container, isDriverMode && styles.containerDark]}>
-      <StatusBar style="light" />
+    <SafeAreaProvider>
+      <SafeAreaView style={[styles.container, isDriverMode && styles.containerDark]} edges={['top', 'right', 'left', 'bottom']}>
+        <StatusBar style="light" backgroundColor={PALETTE.obsidian} translucent={false} />
 
       <View style={[styles.header, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
         <View style={[styles.brandCluster, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
@@ -541,7 +542,8 @@ export default function App() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+      </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 

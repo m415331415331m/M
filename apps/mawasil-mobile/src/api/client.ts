@@ -131,13 +131,24 @@ export async function mobileApi<T>(
     throw new Error('تعذر إتمام الاتصال حالياً، يرجى التحقق من الشبكة والمحاولة مرة أخرى');
   }
 
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string; errorAr?: string };
+  const rawText = await res.text().catch(() => '');
+  let data = {} as T & { error?: string; errorAr?: string };
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as T & { error?: string; errorAr?: string };
+    } catch {
+      // Non-JSON response (e.g. unpublished Cloud Run 404 or HTML redirect)
+    }
+  }
+
   if (!res.ok) {
-    throw new Error(
-      data.errorAr ||
-        data.error ||
-        'تعذر إتمام الطلب، يرجى التحقق من البيانات والمحاولة مرة أخرى',
-    );
+    if (data.errorAr || data.error) {
+      throw new Error(data.errorAr || data.error);
+    }
+    if (res.status === 404 || res.status === 502 || res.status === 503) {
+      throw new Error('الخادم السحابي قيد التحديث أو لم يتم نشره بعد، يرجى المحاولة بعد قليل');
+    }
+    throw new Error('تعذر إتمام الطلب، يرجى التحقق من البيانات والمحاولة مرة أخرى');
   }
   return data;
 }

@@ -9,6 +9,7 @@ import {
   scheduledJobs,
   users,
 } from '../db/schema.ts';
+import { DEFAULT_DESKTOP_EXE_URL, DEFAULT_MOBILE_APK_URL } from './githubReleases.ts';
 
 let seedPromise: Promise<void> | null = null;
 
@@ -265,8 +266,24 @@ async function runIdempotentSeed(): Promise<void> {
       .values({
         key: 'app_versions',
         valueJson: {
-          mobileAndroid: { version: '2.1.0', buildCode: 3, minRequired: '2.0.0', packageId: 'com.mawasil.app', releaseNotes: 'Unified Customer + Driver app with automatic role routing, SecureStore, offline GPS & KYC onboarding' },
-          desktopWindows: { version: '2.1.0', build: 3, channel: 'stable', packageId: 'com.mawasil.desktop', releaseNotes: 'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console' },
+          mobileAndroid: {
+            version: '2.1.0',
+            buildCode: 3,
+            minRequired: '2.0.0',
+            packageId: 'com.mawasil.app',
+            downloadUrl: DEFAULT_MOBILE_APK_URL,
+            apkUrl: DEFAULT_MOBILE_APK_URL,
+            releaseNotes: 'Unified Customer + Driver app with automatic role routing, SecureStore, offline GPS & KYC onboarding',
+          },
+          desktopWindows: {
+            version: '2.1.0',
+            build: 3,
+            channel: 'stable',
+            packageId: 'com.mawasil.desktop',
+            downloadUrl: DEFAULT_DESKTOP_EXE_URL,
+            installerUrl: DEFAULT_DESKTOP_EXE_URL,
+            releaseNotes: 'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console',
+          },
           webPortal: { version: '2.1.0', releaseNotes: 'Customer & Corporate Public Web Storefront' },
           centralApi: { version: '2.1.0', schema: 'v2-enterprise' },
         },
@@ -280,9 +297,14 @@ async function runIdempotentSeed(): Promise<void> {
       .limit(1);
     if (existingVersions?.valueJson && typeof existingVersions.valueJson === 'object') {
       const current = existingVersions.valueJson as Record<string, any>;
-      if (!current.mobileAndroid || !current.desktopWindows) {
-        const legacyAndroid = current.customerAndroid || current.driverAndroid || {};
-        const legacyDesktop = current.windowsDesktop || {};
+      const missingUnified = !current.mobileAndroid || !current.desktopWindows;
+      const missingMobileUrl = !current.mobileAndroid?.downloadUrl && !current.mobileAndroid?.apkUrl;
+      const missingDesktopUrl = !current.desktopWindows?.downloadUrl && !current.desktopWindows?.installerUrl;
+      if (missingUnified || missingMobileUrl || missingDesktopUrl) {
+        const legacyAndroid = current.mobileAndroid || current.customerAndroid || current.driverAndroid || {};
+        const legacyDesktop = current.desktopWindows || current.windowsDesktop || {};
+        const mobileUrl = legacyAndroid.downloadUrl || legacyAndroid.apkUrl || DEFAULT_MOBILE_APK_URL;
+        const desktopUrl = legacyDesktop.downloadUrl || legacyDesktop.installerUrl || DEFAULT_DESKTOP_EXE_URL;
         await tx
           .update(platformSettings)
           .set({
@@ -292,7 +314,8 @@ async function runIdempotentSeed(): Promise<void> {
                 buildCode: legacyAndroid.buildCode || 3,
                 minRequired: legacyAndroid.minRequired || '2.0.0',
                 packageId: 'com.mawasil.app',
-                downloadUrl: legacyAndroid.downloadUrl || undefined,
+                downloadUrl: mobileUrl,
+                apkUrl: mobileUrl,
                 releaseNotes: 'Unified Customer + Driver app with automatic role routing, SecureStore, offline GPS & KYC onboarding',
               },
               desktopWindows: {
@@ -300,7 +323,8 @@ async function runIdempotentSeed(): Promise<void> {
                 build: legacyDesktop.build || 3,
                 channel: legacyDesktop.channel || 'stable',
                 packageId: 'com.mawasil.desktop',
-                downloadUrl: legacyDesktop.downloadUrl || undefined,
+                downloadUrl: desktopUrl,
+                installerUrl: desktopUrl,
                 releaseNotes: 'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console',
               },
               webPortal: current.webPortal || { version: '2.1.0', releaseNotes: 'Customer & Corporate Public Web Storefront' },

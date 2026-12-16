@@ -38,9 +38,10 @@ export function SystemAdminApp() {
     backups: Array<{ id: number; checksum: string; summaryJson: { orders?: number; stores?: number; sizeBytes?: number }; createdAt: string }>;
     maintenanceMode: { enabled: boolean; messageAr?: string; messageEn?: string };
     appVersions: {
-      customerAndroid?: { version?: string; build?: number; apkUrl?: string };
-      driverAndroid?: { version?: string; build?: number; apkUrl?: string };
-      desktopWindows?: { version?: string; build?: number; installerUrl?: string };
+      mobileAndroid?: { version?: string; buildCode?: number; apkUrl?: string; downloadUrl?: string };
+      customerAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
+      driverAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
+      desktopWindows?: { version?: string; build?: number; installerUrl?: string; downloadUrl?: string };
     };
   } | null>(null);
 
@@ -113,16 +114,18 @@ export function SystemAdminApp() {
         paymentProviderName: prov.providers.paymentGateway.providerName,
         smtpFrom: prov.providers.emailSmtp.fromAddress,
       });
+      const mobVer = ov.appVersions?.mobileAndroid || ov.appVersions?.customerAndroid || ov.appVersions?.driverAndroid;
+      const deskVer = ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop;
       setVersionsForm({
-        customerVersion: ov.appVersions?.customerAndroid?.version || '2.0.0',
-        customerBuild: String(ov.appVersions?.customerAndroid?.build || 2),
-        customerApkUrl: ov.appVersions?.customerAndroid?.apkUrl || '',
-        driverVersion: ov.appVersions?.driverAndroid?.version || '2.0.0',
-        driverBuild: String(ov.appVersions?.driverAndroid?.build || 2),
-        driverApkUrl: ov.appVersions?.driverAndroid?.apkUrl || '',
-        desktopVersion: (ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop)?.version || '2.0.0',
-        desktopBuild: String((ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop)?.build || 2),
-        desktopUrl: ov.appVersions?.desktopWindows?.installerUrl || (ov.appVersions as Record<string, { installerUrl?: string; downloadUrl?: string }> | undefined)?.desktopWindows?.downloadUrl || '',
+        customerVersion: mobVer?.version || '2.1.0',
+        customerBuild: String((mobVer as { buildCode?: number; build?: number } | undefined)?.buildCode ?? (mobVer as { build?: number } | undefined)?.build ?? 3),
+        customerApkUrl: mobVer?.downloadUrl || mobVer?.apkUrl || '',
+        driverVersion: mobVer?.version || '2.1.0',
+        driverBuild: String((mobVer as { buildCode?: number; build?: number } | undefined)?.buildCode ?? (mobVer as { build?: number } | undefined)?.build ?? 3),
+        driverApkUrl: mobVer?.downloadUrl || mobVer?.apkUrl || '',
+        desktopVersion: deskVer?.version || '2.1.0',
+        desktopBuild: String(deskVer?.build || 3),
+        desktopUrl: deskVer?.downloadUrl || deskVer?.installerUrl || '',
       });
     } catch {
       setUser(null);
@@ -571,21 +574,17 @@ export function SystemAdminApp() {
                   await apiRequest('/api/sysadmin/versions', {
                     method: 'POST',
                     body: {
-                      customerAndroid: {
+                      mobileAndroid: {
                         version: versionsForm.customerVersion,
-                        build: Number(versionsForm.customerBuild),
+                        buildCode: Number(versionsForm.customerBuild),
+                        packageId: 'com.mawasil.app',
                         apkUrl: versionsForm.customerApkUrl,
                         downloadUrl: versionsForm.customerApkUrl,
-                      },
-                      driverAndroid: {
-                        version: versionsForm.driverVersion,
-                        build: Number(versionsForm.driverBuild),
-                        apkUrl: versionsForm.driverApkUrl,
-                        downloadUrl: versionsForm.driverApkUrl,
                       },
                       desktopWindows: {
                         version: versionsForm.desktopVersion,
                         build: Number(versionsForm.desktopBuild),
+                        packageId: 'com.mawasil.desktop',
                         installerUrl: versionsForm.desktopUrl,
                         downloadUrl: versionsForm.desktopUrl,
                       },

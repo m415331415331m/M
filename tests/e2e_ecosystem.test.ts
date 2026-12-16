@@ -91,8 +91,9 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     const siteCfg = await api<{
       deliveryDefaults: { currencyCode: string; defaultCity: string; countryCode: string };
       appVersions?: {
-        mobileAndroid?: { packageId?: string };
-        desktopWindows?: { packageId?: string };
+        releasesPageUrl?: string;
+        mobileAndroid?: { packageId?: string; downloadUrl?: string };
+        desktopWindows?: { packageId?: string; downloadUrl?: string };
       };
     }>('/api/public/site-config');
     assert.equal(siteCfg.status, 200);
@@ -100,6 +101,14 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(siteCfg.data.deliveryDefaults.countryCode, 'YE');
     assert.equal(siteCfg.data.appVersions?.mobileAndroid?.packageId, 'com.mawasil.app');
     assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.mawasil.desktop');
+    assert.ok(
+      siteCfg.data.appVersions?.mobileAndroid?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
+      'Mobile Android downloadUrl must point to official GitHub Releases',
+    );
+    assert.ok(
+      siteCfg.data.appVersions?.desktopWindows?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
+      'Desktop Windows downloadUrl must point to official GitHub Releases',
+    );
 
     // Unknown API routes MUST return JSON 404, never SPA HTML
     const notFoundRes = await api<{ error?: string }>('/api/nonexistent-endpoint-test');

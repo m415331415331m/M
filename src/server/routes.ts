@@ -665,8 +665,8 @@ export function createApiRouter() {
     }
     if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
       res.status(403).json({
-        error: 'Management accounts sign in through MAWASIL Desktop Console',
-        errorAr: 'حسابات المتاجر والإدارة تسجل الدخول عبر برنامج سطح المكتب MAWASIL Desktop',
+        error: 'Management and merchant accounts sign in through MAWASIL Desktop Console. Register or sign in as a Customer or Driver here.',
+        errorAr: 'هذا الحساب مخصص للإدارة أو المتجر عبر برنامج MAWASIL Desktop — لاستخدام تطبيق الجوال يرجى إنشاء حساب عميل أو مندوب',
       });
       return;
     }

@@ -43,7 +43,7 @@ jobs:
       - name: Run core unit tests & generate TEST_REPORT.md
         run: |
           set -o pipefail
-          bun x tsx --test src/core/*.test.ts | tee unit-test-output.txt
+          bun x tsx --test src/core/*.test.ts src/server/*.test.ts | tee unit-test-output.txt
           {
             echo "# MAWASIL GOLD — CI Verification & Test Report"
             echo ""
@@ -122,6 +122,10 @@ jobs:
 
       - name: Assemble Release APK
         working-directory: apps/mawasil-mobile/android
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
