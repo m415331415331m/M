@@ -556,14 +556,15 @@ export function createApiRouter() {
   });
 
   router.post('/auth/login', async (req, res) => {
-    const body = req.body as { email?: string; password?: string; expectedPortal?: string };
-    const email = String(body.email || '').trim().toLowerCase();
+    const body = req.body as { email?: string; identifier?: string; phone?: string; password?: string; expectedPortal?: string };
+    const rawIdentifier = String(body.email || body.identifier || body.phone || '').trim();
+    const identifierLower = rawIdentifier.toLowerCase();
     const password = String(body.password || '');
 
-    if (!email || !password) {
+    if (!rawIdentifier || !password) {
       res.status(400).json({
-        error: 'Email and password are required',
-        errorAr: 'يرجى إدخال البريد الإلكتروني وكلمة المرور',
+        error: 'Email or phone and password are required',
+        errorAr: 'يرجى إدخال البريد الإلكتروني أو رقم الجوال وكلمة المرور',
       });
       return;
     }
@@ -574,7 +575,7 @@ export function createApiRouter() {
       .from(loginAttempts)
       .where(
         and(
-          eq(loginAttempts.email, email),
+          eq(loginAttempts.email, identifierLower),
           eq(loginAttempts.success, false),
           sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
         ),
@@ -587,6 +588,8 @@ export function createApiRouter() {
       return;
     }
 
+    const isEmailInput = identifierLower.includes('@');
+    const normalizedPhoneDigits = rawIdentifier.replace(/[\s-]/g, '');
     const rows = await db
       .select({
         user: users,
@@ -594,15 +597,20 @@ export function createApiRouter() {
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
-      .where(eq(users.email, email))
+      .where(
+        isEmailInput
+          ? eq(users.email, identifierLower)
+          : sql`(${users.email} = ${identifierLower} OR replace(replace(${users.phone}, ' ', ''), '-', '') = ${normalizedPhoneDigits})`,
+      )
       .limit(1);
 
+    const email = rows[0]?.user.email || identifierLower;
     const record = rows[0];
     if (!record || !record.user.isActive) {
-      await db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' });
+      await db.insert(loginAttempts).values({ email: identifierLower, ipAddress: req.ip ?? '', success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' });
       res.status(401).json({
-        error: 'Invalid email or password',
-        errorAr: 'البريد الإلكتروني أو كلمة المرور غير صحيحة',
+        error: 'Invalid credentials or suspended account',
+        errorAr: 'بيانات الدخول غير صحيحة أو الحساب موقوف',
       });
       return;
     }
@@ -1119,6 +1127,54 @@ export function createApiRouter() {
       .returning();
 
     res.status(201).json({ address: created });
+  });
+
+  router.patch('/customer/addresses/:id', requireAuth, async (req: AuthRequest, res) => {
+    const addrId = parsePositiveId(req.params.id);
+    if (!addrId) {
+      res.status(400).json({ error: 'Invalid address ID' });
+      return;
+    }
+    const customer = await ensureCustomerRow(req.authUser!);
+    const body = req.body as {
+      label?: string;
+      city?: string;
+      district?: string;
+      street?: string;
+      building?: string;
+      lat?: number;
+      lng?: number;
+      isDefault?: boolean;
+    };
+
+    const patch: Partial<typeof addresses.$inferInsert> = {};
+    if (body.label?.trim()) patch.label = body.label.trim();
+    if (body.city?.trim()) patch.city = body.city.trim();
+    if (body.district?.trim()) patch.district = body.district.trim();
+    if (body.street?.trim()) patch.street = body.street.trim();
+    if (typeof body.building === 'string') patch.building = body.building.trim();
+    if (Number.isFinite(Number(body.lat)) && Number.isFinite(Number(body.lng))) {
+      patch.lat = Number(body.lat);
+      patch.lng = Number(body.lng);
+    }
+    if (typeof body.isDefault === 'boolean') {
+      if (body.isDefault) {
+        await db.update(addresses).set({ isDefault: false }).where(eq(addresses.customerId, customer.id));
+      }
+      patch.isDefault = body.isDefault;
+    }
+
+    const [updated] = await db
+      .update(addresses)
+      .set(patch)
+      .where(and(eq(addresses.id, addrId), eq(addresses.customerId, customer.id)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Address not found', errorAr: 'العنوان غير موجود' });
+      return;
+    }
+    res.json({ address: updated });
   });
 
   router.delete('/customer/addresses/:id', requireAuth, async (req: AuthRequest, res) => {
@@ -3006,6 +3062,8 @@ export function createApiRouter() {
       const drv = await getOrRequireDriver(req, res);
       if (!drv) return;
 
+      const reason = String((req.body as { reason?: string })?.reason || '').trim().slice(0, 240);
+
       const [offer] = await db
         .select()
         .from(driverAssignments)
@@ -3022,8 +3080,80 @@ export function createApiRouter() {
         .set({ status: 'REJECTED', respondedAt: new Date() })
         .where(eq(driverAssignments.id, offer.id));
 
+      await logAudit(
+        req.authUser!.id,
+        'OFFER_REJECTED',
+        'DRIVER_ASSIGNMENT',
+        offer.id,
+        { orderId: offer.orderId, driverId: drv.id, reason: reason || 'NO_REASON' },
+        req.ip ?? '',
+      );
+
       const nextOffer = await dispatchOrderToNextDriver(offer.orderId);
       res.json({ ok: true, reassignedOffer: nextOffer });
+    },
+  );
+
+  router.post(
+    '/driver/orders/:id/milestone',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) {
+        res.status(400).json({ error: 'Invalid order ID' });
+        return;
+      }
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const body = req.body as { milestone?: string; note?: string };
+      const milestone = String(body.milestone || '').toUpperCase();
+      if (milestone !== 'ARRIVED_AT_STORE' && milestone !== 'ARRIVED_AT_CUSTOMER') {
+        res.status(400).json({ error: 'Invalid milestone (expected ARRIVED_AT_STORE or ARRIVED_AT_CUSTOMER)' });
+        return;
+      }
+
+      const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!order || order.driverId !== drv.id) {
+        res.status(403).json({ error: 'Forbidden: Order is not assigned to you' });
+        return;
+      }
+
+      const noteText =
+        body.note?.trim() ||
+        (milestone === 'ARRIVED_AT_STORE'
+          ? 'وصل المندوب إلى موقع المتجر لاستلام الطلب'
+          : 'وصل المندوب إلى موقع العميل للتسليم');
+
+      await db.insert(statusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: milestone,
+        changedByUserId: req.authUser!.id,
+        changedByRole: 'DRIVER',
+        note: noteText,
+      });
+
+      const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+      if (cust?.userId) {
+        await db.insert(notifications).values({
+          userId: cust.userId,
+          titleAr: milestone === 'ARRIVED_AT_CUSTOMER' ? `المندوب وصل لموقعك — ${order.orderNumber}` : `المندوب وصل للمتجر — ${order.orderNumber}`,
+          titleEn: milestone === 'ARRIVED_AT_CUSTOMER' ? `Courier Arrived — ${order.orderNumber}` : `Courier at Store — ${order.orderNumber}`,
+          bodyAr: noteText,
+          bodyEn: milestone === 'ARRIVED_AT_CUSTOMER' ? 'Your courier has arrived at your dropoff location.' : 'Your courier arrived at the store for pickup.',
+          type: 'DELIVERY',
+        });
+      }
+
+      wsHub.broadcast(
+        'order:milestone',
+        { orderId: order.id, orderNumber: order.orderNumber, milestone, storeId: order.storeId, driverId: drv.id },
+        { storeId: order.storeId, driverId: drv.id, userIds: cust?.userId ? [cust.userId] : [] },
+      );
+
+      res.json({ ok: true, milestone });
     },
   );
 
@@ -3071,7 +3201,7 @@ export function createApiRouter() {
 
       const drvWallet = await ensureWalletForUser(req.authUser!.id, order.currencyCode);
 
-      const [updated] = await db.transaction(async (tx) => {
+      const txResult = await db.transaction(async (tx) => {
         const patch: Partial<typeof orders.$inferInsert> = {
           status: targetStatus,
           paymentStatus: targetStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus,
@@ -3083,7 +3213,16 @@ export function createApiRouter() {
           if (body.proofNote?.trim()) patch.proofNote = body.proofNote.trim();
         }
 
-        const rows = await tx.update(orders).set(patch).where(eq(orders.id, order.id)).returning();
+        // Atomic status guard prevents concurrent double-completion / double-earning
+        const rows = await tx
+          .update(orders)
+          .set(patch)
+          .where(and(eq(orders.id, order.id), eq(orders.status, order.status)))
+          .returning();
+
+        if (!rows[0]) {
+          return { conflict: true as const };
+        }
 
         if (targetStatus === 'DELIVERED') {
           await tx
@@ -3101,12 +3240,27 @@ export function createApiRouter() {
             .set({ loyaltyPoints: sql`${customers.loyaltyPoints} + 10` })
             .where(eq(customers.id, order.customerId));
 
-          // Credit driver wallet earning & record COD cash collected if applicable
+          // Idempotent earning credit guard (prevents crediting driver wallet twice for the same order)
+          const existingEarning = await tx
+            .select({ id: walletTransactions.id })
+            .from(walletTransactions)
+            .where(
+              and(
+                eq(walletTransactions.walletId, drvWallet.id),
+                eq(walletTransactions.type, 'EARNING'),
+                eq(walletTransactions.referenceType, 'ORDER'),
+                eq(walletTransactions.referenceId, order.orderNumber),
+              ),
+            )
+            .limit(1);
+
           const earning = Number(order.driverEarning || 0);
-          if (earning > 0) {
+          if (earning > 0 && !existingEarning[0]) {
+            const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, drvWallet.id)).limit(1);
+            const curBalance = Number(freshWallet?.balance ?? drvWallet.balance);
             await tx
               .update(wallets)
-              .set({ balance: (Number(drvWallet.balance) + earning).toFixed(2), updatedAt: new Date() })
+              .set({ balance: (curBalance + earning).toFixed(2), updatedAt: new Date() })
               .where(eq(wallets.id, drvWallet.id));
             await tx.insert(walletTransactions).values({
               walletId: drvWallet.id,
@@ -3118,14 +3272,28 @@ export function createApiRouter() {
             });
           }
           if (order.paymentMethod === 'COD') {
-            await tx.insert(walletTransactions).values({
-              walletId: drvWallet.id,
-              type: 'CASH_COLLECTED',
-              amount: Number(order.totalAmount).toFixed(2),
-              referenceType: 'ORDER',
-              referenceId: order.orderNumber,
-              note: `تحصيل نقدي عند الاستلام للطلب ${order.orderNumber}`,
-            });
+            const existingCod = await tx
+              .select({ id: walletTransactions.id })
+              .from(walletTransactions)
+              .where(
+                and(
+                  eq(walletTransactions.walletId, drvWallet.id),
+                  eq(walletTransactions.type, 'CASH_COLLECTED'),
+                  eq(walletTransactions.referenceType, 'ORDER'),
+                  eq(walletTransactions.referenceId, order.orderNumber),
+                ),
+              )
+              .limit(1);
+            if (!existingCod[0]) {
+              await tx.insert(walletTransactions).values({
+                walletId: drvWallet.id,
+                type: 'CASH_COLLECTED',
+                amount: Number(order.totalAmount).toFixed(2),
+                referenceType: 'ORDER',
+                referenceId: order.orderNumber,
+                note: `تحصيل نقدي عند الاستلام للطلب ${order.orderNumber}`,
+              });
+            }
           }
         }
 
@@ -3150,9 +3318,18 @@ export function createApiRouter() {
           });
         }
 
-        return rows;
+        return { conflict: false as const, order: rows[0] };
       });
 
+      if (txResult.conflict || !txResult.order) {
+        res.status(409).json({
+          error: 'Order status was already updated concurrently',
+          errorAr: 'تم تحديث حالة الطلب مسبقاً',
+        });
+        return;
+      }
+
+      const updated = txResult.order;
       const [custAfter] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
       wsHub.broadcast(
         'order:status_changed',
@@ -3182,19 +3359,53 @@ export function createApiRouter() {
       const drv = await getOrRequireDriver(req, res);
       if (!drv) return;
 
-      const delivered = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'DELIVERED')))
-        .orderBy(desc(orders.updatedAt));
+      const [delivered, cancelledRows] = await Promise.all([
+        db
+          .select()
+          .from(orders)
+          .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'DELIVERED')))
+          .orderBy(desc(orders.updatedAt)),
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'CANCELLED'))),
+      ]);
 
-      const totalEarnings = delivered.reduce((s, o) => s + Number(o.driverEarning || 0), 0);
-      const codCollected = delivered
-        .filter((o) => o.paymentMethod === 'COD')
-        .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+      const now = new Date();
+      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const startOfWeek = startOfDay - 6 * 86400000;
+      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+      let todayEarnings = 0;
+      let weekEarnings = 0;
+      let monthEarnings = 0;
+      let totalEarnings = 0;
+      let codCollected = 0;
+      let durationSumMins = 0;
+      let durationCount = 0;
+
+      for (const o of delivered) {
+        const earn = Number(o.driverEarning || 0);
+        const ts = o.updatedAt.getTime();
+        totalEarnings += earn;
+        if (ts >= startOfDay) todayEarnings += earn;
+        if (ts >= startOfWeek) weekEarnings += earn;
+        if (ts >= startOfMonth) monthEarnings += earn;
+        if (o.paymentMethod === 'COD') codCollected += Number(o.totalAmount || 0);
+        const mins = Math.max(1, Math.round((ts - o.createdAt.getTime()) / 60000));
+        if (Number.isFinite(mins)) {
+          durationSumMins += mins;
+          durationCount += 1;
+        }
+      }
 
       res.json({
         totalDeliveries: drv.totalDeliveries,
+        cancelledCount: cancelledRows[0]?.cnt ?? 0,
+        avgDeliveryMinutes: durationCount > 0 ? Math.round(durationSumMins / durationCount) : 0,
+        todayEarnings: Number(todayEarnings.toFixed(2)),
+        weekEarnings: Number(weekEarnings.toFixed(2)),
+        monthEarnings: Number(monthEarnings.toFixed(2)),
         totalEarnings: Number(totalEarnings.toFixed(2)),
         codCollected: Number(codCollected.toFixed(2)),
         deliveries: delivered,
@@ -3376,12 +3587,35 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Invalid driver ID' });
         return;
       }
-      const status = (req.body as { status?: string })?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+      const rawStatus = String((req.body as { status?: string })?.status || 'APPROVED').toUpperCase();
+      const allowedStatuses = ['APPROVED', 'REJECTED', 'NEEDS_MORE_INFO', 'SUSPENDED', 'PENDING'] as const;
+      const status = allowedStatuses.includes(rawStatus as (typeof allowedStatuses)[number]) ? rawStatus : 'APPROVED';
+
       const [updated] = await db
         .update(drivers)
-        .set({ verificationStatus: status })
+        .set({
+          verificationStatus: status,
+          ...(status !== 'APPROVED' ? { isOnline: false } : {}),
+        })
         .where(eq(drivers.id, driverId))
         .returning();
+
+      if (updated?.userId) {
+        await db.insert(notifications).values({
+          userId: updated.userId,
+          titleAr: `تحديث حالة اعتماد المندوب: ${status}`,
+          titleEn: `Courier Account Status: ${status}`,
+          bodyAr:
+            status === 'APPROVED'
+              ? 'تم اعتماد حسابك كمندوب بنجاح! يمكنك الآن الاتصال واستقبال طلبات التوصيل.'
+              : `تم تحديث حالة حسابك إلى (${status})، يرجى مراجعة صفحة التوثيق.`,
+          bodyEn:
+            status === 'APPROVED'
+              ? 'Your courier account is approved. You can now go online and accept delivery tasks.'
+              : `Your courier account status is now (${status}). Please review KYC requirements.`,
+          type: 'KYC',
+        });
+      }
 
       await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status }, req.ip ?? '');
       res.json({ driver: updated });
@@ -3601,6 +3835,39 @@ export function createApiRouter() {
 
     await logAudit(req.authUser!.id, 'SETTING_UPDATED', 'SETTING', saved.key, body.valueJson, req.ip ?? '');
     res.json({ setting: saved });
+  });
+
+  router.put('/admin/settings', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as {
+      deliveryDefaults?: Record<string, unknown>;
+      companyProfile?: Record<string, unknown>;
+    };
+
+    const updatedKeys: string[] = [];
+    for (const [settingKey, patch] of [
+      ['delivery_defaults', body.deliveryDefaults],
+      ['company_profile', body.companyProfile],
+    ] as const) {
+      if (!patch || typeof patch !== 'object') continue;
+      const [existing] = await db.select().from(platformSettings).where(eq(platformSettings.key, settingKey)).limit(1);
+      const merged = { ...((existing?.valueJson as Record<string, unknown>) ?? {}), ...patch };
+      await db
+        .insert(platformSettings)
+        .values({
+          key: settingKey,
+          valueJson: merged,
+          updatedByUserId: req.authUser!.id,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: platformSettings.key,
+          set: { valueJson: merged, updatedByUserId: req.authUser!.id, updatedAt: new Date() },
+        });
+      updatedKeys.push(settingKey);
+    }
+
+    await logAudit(req.authUser!.id, 'PLATFORM_SETTINGS_SAVED', 'SETTING', updatedKeys.join(','), body, req.ip ?? '');
+    res.json({ ok: true, updatedKeys });
   });
 
   router.get('/admin/audit-logs', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {

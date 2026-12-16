@@ -31,6 +31,18 @@ export interface SiteConfig {
     messageAr?: string;
     messageEn?: string;
   };
+  appVersions?: Record<string, string>;
+}
+
+export interface NotificationItem {
+  id: number;
+  titleAr: string;
+  titleEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  isRead: boolean;
+  type?: string;
+  createdAt?: string;
 }
 
 export interface DeliveryZone {
@@ -120,6 +132,15 @@ export interface QuotePreview {
   currencyCode?: string;
 }
 
+export interface CustomerOrderItem {
+  id: number;
+  nameArSnapshot: string;
+  nameEnSnapshot: string;
+  quantity: number;
+  unitPrice: string;
+  totalPrice: string;
+}
+
 export interface CustomerOrder {
   id: number;
   orderNumber: string;
@@ -132,7 +153,9 @@ export interface CustomerOrder {
   deliveryAddressText: string;
   paymentMethod: string;
   deliveryOtpCode?: string;
+  notes?: string;
   createdAt: string;
+  items?: CustomerOrderItem[];
   store?: { nameAr: string; nameEn: string } | null;
   driver?: {
     fullName: string;
@@ -150,8 +173,10 @@ export interface Address {
   city: string;
   district: string;
   street: string;
+  building?: string;
   lat: number;
   lng: number;
+  isDefault?: boolean;
 }
 
 export interface OrderMessage {
@@ -214,6 +239,17 @@ export interface DriverOffer {
   expiresAt: string;
   order?: DriverOrder | null;
   store?: { nameAr: string; nameEn: string; addressText: string; lat: number; lng: number } | null;
+}
+
+export interface DriverEarnings {
+  totalDeliveries: number;
+  cancelledCount: number;
+  avgDeliveryMinutes: number;
+  todayEarnings: number;
+  weekEarnings: number;
+  monthEarnings: number;
+  totalEarnings: number;
+  codCollected: number;
 }
 
 export interface DriverDocument {

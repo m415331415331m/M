@@ -399,7 +399,7 @@ export function registerSysAdminRoutes(router: express.Router) {
     });
   });
 
-  router.post('/sysadmin/versions', ...onlySysAdmin, async (req: AuthRequest, res) => {
+  const saveAppVersions = async (req: AuthRequest, res: express.Response) => {
     const body = req.body as Record<string, unknown>;
     const [saved] = await db
       .insert(platformSettings)
@@ -424,5 +424,8 @@ export function registerSysAdminRoutes(router: express.Router) {
       ipAddress: req.ip ?? '',
     });
     res.json({ appVersions: saved.valueJson });
-  });
+  };
+
+  router.post('/sysadmin/versions', ...onlySysAdmin, saveAppVersions);
+  router.put('/sysadmin/versions', ...onlySysAdmin, saveAppVersions);
 }

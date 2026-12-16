@@ -19,6 +19,8 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Edit3,
+  FileText,
   Grid,
   Heart,
   Home,
@@ -165,6 +167,14 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
     reviews: StoreReview[];
   } | null>(null);
   const [storeCategoryFilter, setStoreCategoryFilter] = useState<number | 'all'>('all');
+  const [storeSearchText, setStoreSearchText] = useState('');
+
+  const [ordersFilter, setOrdersFilter] = useState<'ALL' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED'>('ALL');
+  const [detailOrder, setDetailOrder] = useState<{
+    order: CustomerOrder;
+    items: Array<{ id: number; nameArSnapshot: string; nameEnSnapshot: string; quantity: number; totalPrice: string }>;
+    history: Array<{ id: number; toStatus: string; note: string; createdAt: string }>;
+  } | null>(null);
 
   const [productModal, setProductModal] = useState<Product | null>(null);
   const [selectedOpts, setSelectedOpts] = useState<string[]>([]);
@@ -191,6 +201,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
   const [otpPhone, setOtpPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [pushTokenInput, setPushTokenInput] = useState('');
+  const [editingAddressId, setEditingAddressId] = useState<number | null>(null);
   const [newAddress, setNewAddress] = useState({
     label: isAr ? 'المنزل' : 'Home',
     city: siteConfig?.deliveryDefaults.defaultCity || 'صنعاء',
@@ -198,6 +209,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
     street: '',
   });
   const [reviewForm, setReviewForm] = useState({ merchantRating: 5, courierRating: 5, comment: '' });
+  const [supportCategory, setSupportCategory] = useState('');
   const [supportForm, setSupportForm] = useState({ subject: '', message: '' });
 
   const favoriteStoreIds = useMemo(() => new Set(favorites.map((f) => f.id)), [favorites]);
@@ -228,7 +240,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
       }
       const chosenAddr = addresses.find((a) => a.id === (selectedAddressId ?? addresses[0]?.id));
       try {
-        const res = await mobileApi<QuotePreview>('/api/public/quote', {
+        const res = await mobileApi<{ pricing?: QuotePreview } & QuotePreview>('/api/public/quote', {
           method: 'POST',
           body: {
             storeId: cart[0].store.id,
@@ -242,7 +254,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
             })),
           },
         });
-        setQuotePreview(res);
+        setQuotePreview(res.pricing ?? res);
       } catch {
         setQuotePreview({
           subtotal: localCartSubtotal,
@@ -300,6 +312,24 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
         reviews: res.reviews ?? [],
       });
       setStoreCategoryFilter('all');
+      setStoreSearchText('');
+    } catch (err) {
+      onMessage((err as Error).message);
+    }
+  };
+
+  const openOrderDetails = async (ord: CustomerOrder) => {
+    try {
+      const res = await mobileApi<{
+        order: CustomerOrder;
+        items: Array<{ id: number; nameArSnapshot: string; nameEnSnapshot: string; quantity: number; totalPrice: string }>;
+        history: Array<{ id: number; toStatus: string; note: string; createdAt: string }>;
+      }>(`/api/customer/orders/${ord.id}`);
+      setDetailOrder({
+        order: res.order ?? ord,
+        items: res.items ?? ord.items ?? [],
+        history: res.history ?? [],
+      });
     } catch (err) {
       onMessage((err as Error).message);
     }
@@ -444,9 +474,30 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
 
   const filteredStoreProducts = useMemo(() => {
     if (!selectedStore) return [];
-    if (storeCategoryFilter === 'all') return selectedStore.products;
-    return selectedStore.products.filter((p) => p.categoryId === storeCategoryFilter);
-  }, [selectedStore, storeCategoryFilter]);
+    const q = storeSearchText.trim().toLowerCase();
+    return selectedStore.products
+      .filter((p) => storeCategoryFilter === 'all' || p.categoryId === storeCategoryFilter)
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          p.nameAr.toLowerCase().includes(q) ||
+          p.nameEn.toLowerCase().includes(q) ||
+          p.descriptionAr.toLowerCase().includes(q) ||
+          p.descriptionEn.toLowerCase().includes(q)
+        );
+      });
+  }, [selectedStore, storeCategoryFilter, storeSearchText]);
+
+  const filteredOrders = useMemo(() => {
+    if (ordersFilter === 'ALL') return orders;
+    if (ordersFilter === 'ACTIVE') {
+      return orders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status));
+    }
+    if (ordersFilter === 'COMPLETED') {
+      return orders.filter((o) => o.status === 'DELIVERED');
+    }
+    return orders.filter((o) => ['CANCELLED', 'REJECTED'].includes(o.status));
+  }, [orders, ordersFilter]);
 
   const renderStoreCard = (st: Store) => {
     const isFav = favoriteStoreIds.has(st.id);
@@ -628,6 +679,25 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                 </Text>
               </View>
             )}
+          </View>
+
+          {/* In-Store Product Search */}
+          <View style={{ paddingHorizontal: 14, marginBottom: 8 }}>
+            <View style={[styles.searchBox, { flexDirection: rowDir }]}>
+              <Search color={PALETTE.inkMuted} size={17} />
+              <TextInput
+                value={storeSearchText}
+                onChangeText={setStoreSearchText}
+                placeholder={t('ابحث داخل قائمة هذا المتجر...', 'Search inside this store...')}
+                placeholderTextColor="#9CA3AF"
+                style={[styles.searchInput, { textAlign }]}
+              />
+              {storeSearchText.length > 0 && (
+                <Pressable onPress={() => setStoreSearchText('')} style={styles.clearSearchBtn}>
+                  <X color={PALETTE.inkMuted} size={16} />
+                </Pressable>
+              )}
+            </View>
           </View>
 
           {/* In-Store Category Tabs */}
@@ -965,6 +1035,26 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
           {activeTab === 'orders' && (
             <View style={styles.section}>
               <Text style={[styles.pageTitle, { textAlign }]}>{t('طلباتي والتتبع المباشر', 'My Orders & Live Tracking')}</Text>
+              {user && orders.length > 0 && (
+                <View style={[styles.chipRow, { flexDirection: rowDir }]}>
+                  {[
+                    { id: 'ALL' as const, ar: 'الكل', en: 'All' },
+                    { id: 'ACTIVE' as const, ar: 'النشطة', en: 'Active' },
+                    { id: 'COMPLETED' as const, ar: 'السابقة', en: 'Completed' },
+                    { id: 'CANCELLED' as const, ar: 'الملغاة', en: 'Cancelled' },
+                  ].map((ft) => (
+                    <Pressable
+                      key={ft.id}
+                      onPress={() => setOrdersFilter(ft.id)}
+                      style={[styles.chip, ordersFilter === ft.id && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, ordersFilter === ft.id && styles.chipTextActive]}>
+                        {isAr ? ft.ar : ft.en}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
               {!user ? (
                 <View style={styles.emptyCard}>
                   <Package color={PALETTE.goldBtn} size={30} />
@@ -976,16 +1066,18 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                     <Text style={styles.darkBtnText}>{t('الانتقال لتسجيل الدخول', 'Go to Sign In')}</Text>
                   </Pressable>
                 </View>
-              ) : orders.length === 0 ? (
+              ) : filteredOrders.length === 0 ? (
                 <View style={styles.emptyCard}>
                   <Package color={PALETTE.inkMuted} size={28} />
-                  <Text style={styles.cardTitle}>{t('لا توجد طلبات مسجلة حتى الآن', 'No orders placed yet')}</Text>
-                  <Pressable onPress={() => setActiveTab('home')} style={styles.goldBtn}>
-                    <Text style={styles.goldBtnText}>{t('استكشاف المتاجر الآن', 'Explore Stores')}</Text>
+                  <Text style={styles.cardTitle}>
+                    {orders.length === 0 ? t('لا توجد طلبات مسجلة حتى الآن', 'No orders placed yet') : t('لا توجد طلبات في هذا التبويب', 'No orders in this filter')}
+                  </Text>
+                  <Pressable onPress={() => (orders.length === 0 ? setActiveTab('home') : setOrdersFilter('ALL'))} style={styles.goldBtn}>
+                    <Text style={styles.goldBtnText}>{orders.length === 0 ? t('استكشاف المتاجر الآن', 'Explore Stores') : t('عرض كل الطلبات', 'Show All Orders')}</Text>
                   </Pressable>
                 </View>
               ) : (
-                orders.map((ord) => {
+                filteredOrders.map((ord) => {
                   const statusMeta = ORDER_STATUS_LABELS[ord.status] ?? { stepIndex: 0 };
                   const isCancelled = ord.status === 'CANCELLED';
                   const isDelivered = ord.status === 'DELIVERED';
@@ -1071,6 +1163,10 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                       </View>
 
                       <View style={[styles.orderActionsRow, { flexDirection: rowDir }]}>
+                        <Pressable onPress={() => openOrderDetails(ord)} style={[styles.outlineBtn, { flexDirection: 'row', gap: 5 }]}>
+                          <FileText color={PALETTE.ink} size={14} />
+                          <Text style={styles.outlineBtnText}>{t('التفاصيل', 'Details')}</Text>
+                        </Pressable>
                         <Pressable onPress={() => openOrderChat(ord)} style={[styles.outlineBtn, { flexDirection: 'row', gap: 5 }]}>
                           <MessageCircle color={PALETTE.ink} size={14} />
                           <Text style={styles.outlineBtnText}>{t('المحادثة', 'Chat')}</Text>
@@ -1228,6 +1324,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                 <AuthGate
                   lang={lang}
                   siteConfig={siteConfig}
+                  zones={zones}
                   onAuthenticated={onReload}
                   onMessage={onMessage}
                 />
@@ -1240,7 +1337,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                         <Text style={[styles.walletUserName, { textAlign }]} numberOfLines={1}>{user.fullName}</Text>
                         <Text style={[styles.walletUserMeta, { textAlign }]} numberOfLines={1}>{user.email} · {user.phone}</Text>
                       </View>
-                      <Pressable onPress={onSignOut} style={styles.signOutDarkBtn}>
+                      <Pressable testID="customer-signout-btn" onPress={onSignOut} style={styles.signOutDarkBtn}>
                         <LogOut color="#FCA5A5" size={16} />
                       </Pressable>
                     </View>
@@ -1258,7 +1355,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
 
                     {walletTxs.slice(0, 3).map((tx) => (
                       <View key={tx.id} style={[styles.txRow, { flexDirection: rowDir }]}>
-                        <Text style={styles.txNote} numberOfLines={1}>{tx.note || tx.type}</Text>
+                        <Text style={[styles.txNote, { textAlign }]} numberOfLines={1}>{tx.note || tx.type}</Text>
                         <Text style={styles.txAmt}>{formatMoneyApp(tx.amount, lang, currency)}</Text>
                       </View>
                     ))}
@@ -1327,15 +1424,52 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                     {addresses.map((a) => (
                       <View key={a.id} style={[styles.savedAddrItem, { flexDirection: rowDir }]}>
                         <MapPin color={PALETTE.inkMuted} size={14} />
-                        <Text style={[styles.muted, { flex: 1, textAlign }]}>
+                        <Text style={[styles.muted, { flex: 1, minWidth: 0, textAlign }]}>
                           {a.label} ({a.city}) — {a.district}, {a.street}
                         </Text>
+                        <Pressable
+                          onPress={() => {
+                            setEditingAddressId(a.id);
+                            setNewAddress({
+                              label: a.label,
+                              city: a.city,
+                              district: a.district,
+                              street: a.street,
+                            });
+                            setCurrentCoords({ lat: a.lat, lng: a.lng });
+                          }}
+                          style={styles.addrIconBtn}
+                        >
+                          <Edit3 color={PALETTE.goldDeep} size={15} />
+                        </Pressable>
+                        <Pressable
+                          onPress={async () => {
+                            try {
+                              await mobileApi(`/api/customer/addresses/${a.id}`, { method: 'DELETE' });
+                              if (editingAddressId === a.id) setEditingAddressId(null);
+                              await onReload();
+                              onMessage(t('تم حذف العنوان', 'Address deleted'));
+                            } catch (err) {
+                              onMessage((err as Error).message);
+                            }
+                          }}
+                          style={styles.addrIconBtn}
+                        >
+                          <Trash2 color={PALETTE.crimson} size={15} />
+                        </Pressable>
                       </View>
                     ))}
                     <Pressable onPress={detectDeviceLocation} style={[styles.goldBtn, { flexDirection: rowDir, gap: 6 }]}>
                       <Navigation color={PALETTE.obsidian} size={16} />
                       <Text style={styles.goldBtnText}>{t('التقاط موقعي الحالي (GPS)', 'Capture Live GPS Coordinates')}</Text>
                     </Pressable>
+                    <TextInput
+                      value={newAddress.label}
+                      onChangeText={(v) => setNewAddress({ ...newAddress, label: v })}
+                      placeholder={t('تسمية العنوان (المنزل، العمل...)', 'Label (Home, Work...)')}
+                      placeholderTextColor="#9CA3AF"
+                      style={[styles.input, { textAlign }]}
+                    />
                     <TextInput
                       value={newAddress.city}
                       onChangeText={(v) => setNewAddress({ ...newAddress, city: v })}
@@ -1357,23 +1491,58 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                       placeholderTextColor="#9CA3AF"
                       style={[styles.input, { textAlign }]}
                     />
-                    <Pressable
-                      onPress={async () => {
-                        try {
-                          await mobileApi('/api/customer/addresses', {
-                            method: 'POST',
-                            body: { ...newAddress, lat: currentCoords.lat, lng: currentCoords.lng, isDefault: true },
-                          });
-                          await onReload();
-                          onMessage(t('تم حفظ العنوان بنجاح', 'Address saved'));
-                        } catch (err) {
-                          onMessage((err as Error).message);
-                        }
-                      }}
-                      style={styles.darkBtn}
-                    >
-                      <Text style={styles.darkBtnText}>{t('حفظ العنوان الجديد', 'Save New Address')}</Text>
-                    </Pressable>
+                    <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                      <Pressable
+                        onPress={async () => {
+                          try {
+                            if (editingAddressId) {
+                              await mobileApi(`/api/customer/addresses/${editingAddressId}`, {
+                                method: 'PATCH',
+                                body: { ...newAddress, lat: currentCoords.lat, lng: currentCoords.lng },
+                              });
+                              setEditingAddressId(null);
+                              onMessage(t('تم تحديث العنوان بنجاح', 'Address updated'));
+                            } else {
+                              await mobileApi('/api/customer/addresses', {
+                                method: 'POST',
+                                body: { ...newAddress, lat: currentCoords.lat, lng: currentCoords.lng, isDefault: true },
+                              });
+                              onMessage(t('تم حفظ العنوان بنجاح', 'Address saved'));
+                            }
+                            setNewAddress({
+                              label: isAr ? 'المنزل' : 'Home',
+                              city: siteConfig?.deliveryDefaults.defaultCity || 'صنعاء',
+                              district: '',
+                              street: '',
+                            });
+                            await onReload();
+                          } catch (err) {
+                            onMessage((err as Error).message);
+                          }
+                        }}
+                        style={[styles.darkBtn, { flex: 1 }]}
+                      >
+                        <Text style={styles.darkBtnText}>
+                          {editingAddressId ? t('حفظ التعديلات', 'Update Address') : t('حفظ العنوان الجديد', 'Save New Address')}
+                        </Text>
+                      </Pressable>
+                      {editingAddressId !== null && (
+                        <Pressable
+                          onPress={() => {
+                            setEditingAddressId(null);
+                            setNewAddress({
+                              label: isAr ? 'المنزل' : 'Home',
+                              city: siteConfig?.deliveryDefaults.defaultCity || 'صنعاء',
+                              district: '',
+                              street: '',
+                            });
+                          }}
+                          style={styles.outlineBtn}
+                        >
+                          <Text style={styles.outlineBtnText}>{t('إلغاء', 'Cancel')}</Text>
+                        </Pressable>
+                      )}
+                    </View>
                   </View>
 
                   <View style={styles.card}>
@@ -1454,6 +1623,29 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                         • #{tk.id} {tk.subject} [{tk.status}] {tk.adminReply ? `— ${tk.adminReply}` : ''}
                       </Text>
                     ))}
+                    <View style={[styles.chipRow, { flexDirection: rowDir }]}>
+                      {[
+                        { id: 'DELAY', ar: 'تأخر الطلب', en: 'Order Delay' },
+                        { id: 'STORE', ar: 'مشكلة في المتجر', en: 'Store Issue' },
+                        { id: 'ITEM', ar: 'مشكلة في المنتج', en: 'Item Issue' },
+                        { id: 'PAYMENT', ar: 'مشكلة في الدفع', en: 'Payment' },
+                        { id: 'COURIER', ar: 'مشكلة في المندوب', en: 'Courier' },
+                        { id: 'CANCEL', ar: 'إلغاء الطلب', en: 'Cancel Order' },
+                        { id: 'ACCOUNT', ar: 'مشكلة في الحساب', en: 'Account' },
+                      ].map((cat) => {
+                        const label = isAr ? cat.ar : cat.en;
+                        const active = supportCategory === label;
+                        return (
+                          <Pressable
+                            key={cat.id}
+                            onPress={() => setSupportCategory(active ? '' : label)}
+                            style={[styles.chip, active && styles.chipActive]}
+                          >
+                            <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
                     <TextInput
                       value={supportForm.subject}
                       onChangeText={(v) => setSupportForm({ ...supportForm, subject: v })}
@@ -1471,7 +1663,14 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                     <Pressable
                       onPress={async () => {
                         try {
-                          await mobileApi('/api/support/tickets', { method: 'POST', body: supportForm });
+                          const combinedSubject = supportCategory
+                            ? `[${supportCategory}] ${supportForm.subject.trim() || supportCategory}`
+                            : supportForm.subject.trim();
+                          await mobileApi('/api/support/tickets', {
+                            method: 'POST',
+                            body: { subject: combinedSubject, message: supportForm.message },
+                          });
+                          setSupportCategory('');
                           setSupportForm({ subject: '', message: '' });
                           await onReload();
                           onMessage(t('تم إرسال تذكرة الدعم', 'Ticket sent'));
@@ -1861,6 +2060,74 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                       )}`}
                 </Text>
               </Pressable>
+            )}
+          </View>
+        </View>
+      </Modal>
+      {/* Order Details & Status Timeline Modal */}
+      <Modal visible={Boolean(detailOrder)} animationType="slide" transparent>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.dragHandle} />
+            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+              <Text style={styles.modalTitle}>
+                {t('تفاصيل الطلب', 'Order Details')} #{detailOrder?.order.orderNumber}
+              </Text>
+              <Pressable onPress={() => setDetailOrder(null)} style={styles.closeTouch}>
+                <X color={PALETTE.inkMuted} size={20} />
+              </Pressable>
+            </View>
+            {detailOrder && (
+              <ScrollView style={{ maxHeight: 400 }}>
+                <View style={{ gap: 10 }}>
+                  <View style={styles.receiptBox}>
+                    <Text style={[styles.cardTitle, { textAlign }]}>
+                      {t('الأصناف المطلوبة', 'Ordered Items')} ({detailOrder.items.length})
+                    </Text>
+                    {detailOrder.items.map((it) => (
+                      <View key={it.id} style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                        <Text style={[styles.muted, { flex: 1, textAlign }]}>
+                          {it.quantity}× {isAr ? it.nameArSnapshot : it.nameEnSnapshot}
+                        </Text>
+                        <Text style={styles.receiptNum}>
+                          {formatMoneyApp(it.totalPrice, lang, detailOrder.order.currencyCode || currency)}
+                        </Text>
+                      </View>
+                    ))}
+                    <View style={styles.receiptDivider} />
+                    <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                      <Text style={styles.muted}>{t('رسوم التوصيل', 'Delivery Fee')}</Text>
+                      <Text style={styles.receiptNum}>
+                        {formatMoneyApp(detailOrder.order.deliveryFee, lang, detailOrder.order.currencyCode || currency)}
+                      </Text>
+                    </View>
+                    <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                      <Text style={styles.cardTitle}>{t('الإجمالي', 'Total')}</Text>
+                      <Text style={styles.receiptTotal}>
+                        {formatMoneyApp(detailOrder.order.totalAmount, lang, detailOrder.order.currencyCode || currency)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {!!detailOrder.order.notes && (
+                    <Text style={[styles.muted, { textAlign }]}>
+                      {t('ملاحظات:', 'Notes:')} {detailOrder.order.notes}
+                    </Text>
+                  )}
+
+                  {detailOrder.history.length > 0 && (
+                    <View style={styles.card}>
+                      <Text style={[styles.cardTitle, { textAlign }]}>{t('سجل حالة الطلب', 'Status Timeline')}</Text>
+                      {detailOrder.history.map((h) => (
+                        <View key={h.id} style={styles.notifRow}>
+                          <Text style={[styles.fieldLabel, { textAlign }]}>{h.toStatus}</Text>
+                          <Text style={[styles.muted, { textAlign }]}>{h.note}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              </ScrollView>
             )}
           </View>
         </View>
@@ -2263,8 +2530,8 @@ const styles = StyleSheet.create({
   loyaltyBox: { alignItems: 'center', backgroundColor: '#1E1B12', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   loyaltyLabel: { color: '#D1D5DB', fontSize: 10 },
   loyaltyVal: { color: PALETTE.gold, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  txRow: { justifyContent: 'space-between', paddingTop: 6, borderTopWidth: 1, borderTopColor: '#222630' },
-  txNote: { color: '#D1D5DB', fontSize: 12, flex: 1 },
+  txRow: { justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#222630' },
+  txNote: { color: '#D1D5DB', fontSize: 12, flex: 1, minWidth: 0 },
   txAmt: { color: PALETTE.gold, fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
   // Common Surfaces & Controls
@@ -2309,7 +2576,8 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: PALETTE.obsidian, borderColor: PALETTE.goldBtn },
   chipText: { fontSize: 12, color: PALETTE.inkSecondary, fontWeight: '600' },
   chipTextActive: { color: PALETTE.gold, fontWeight: '700' },
-  savedAddrItem: { alignItems: 'center', gap: 8, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' },
+  savedAddrItem: { alignItems: 'center', gap: 6, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' },
+  addrIconBtn: { minWidth: 34, minHeight: 34, justifyContent: 'center', alignItems: 'center' },
   notifRow: { paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' },
 
   // Tab Bar

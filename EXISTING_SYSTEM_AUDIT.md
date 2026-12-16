@@ -1,0 +1,17 @@
+# MAWASIL GOLD — Existing System Engineering Audit
+
+## 1. Repository & Topology Verification
+- **Architecture Pattern**: Single Central Express + WebSocket Server (`server.ts` / `src/server/*`), Single Central PostgreSQL + Drizzle ORM Schema (`src/db/schema.ts`), Unified Mobile App (`apps/mawasil-mobile`), Unified Windows Desktop Console (`apps/mawasil-desktop`), and Public Customer/Corporate Website (`src/App.tsx`, `src/portals/CustomerWebsiteApp.tsx`, `src/portals/CorporateWebsiteApp.tsx`).
+- **Pre-Edit Restore Checkpoints**: Verified intact inside `backups/mawasil-gold-pre-sync-2026-12-14.tar.gz` and `backups/mawasil-v1-backup/`.
+
+## 2. Subsystem Status & Verified Findings
+
+| Subsystem | Inspected Target | Verified Status & Remediation |
+|---|---|---|
+| **Public Web Separation** | `src/App.tsx`, `CustomerWebsiteApp.tsx`, `CorporateWebsiteApp.tsx` | Verified public web serves Customer storefront & Corporate pages only; `/admin`, `/merchant`, `/sysadmin` return `DesktopRequiredNotice`. |
+| **Unified Mobile App** | `apps/mawasil-mobile/` (`App.tsx`, `AuthGate.tsx`, `CustomerWorkspace.tsx`, `DriverPendingScreen.tsx`, `DriverWorkspace.tsx`) | Single Expo app routes `CUSTOMER` and `DRIVER` dynamically from `/api/auth/me`. Expanded with Logout confirmation dialog, header Notification badge & deep-link modal, Confirm Password + Terms consent + Zone/City selection on signup, Customer address edit/delete, in-store search, order filters & detail view, Courier arrival milestones, offer decline reason modal, GPS transparency panel, and server-computed timeframe earnings. |
+| **Windows Desktop App** | `apps/mawasil-desktop/` (`main.ts`, `preload.ts`, `AuthPanel.tsx`, `AdminWorkspace.tsx`, `MerchantWorkspace.tsx`, `SysAdminWorkspace.tsx`) | Verified Electron console serves Merchant/KDS, Operations Admin, and System Admin. Detected HTTP method mismatch where `AdminWorkspace` sent `PUT /api/admin/settings` and `SysAdminWorkspace` sent `PUT /api/sysadmin/versions` while server only listened on `POST`; added `PUT` handlers + driver extended statuses (`NEEDS_MORE_INFO`, `SUSPENDED`). |
+| **Auth, Sessions & Password Reset** | `src/server/routes.ts`, `routesUploadsAndAuthExtra.ts`, `authTokens.ts` | Password hashing (`scrypt`), HMAC/JWT sessions stored in `sessions`, brute-force lockout (`login_attempts`), `/api/auth/forgot-password` & `/api/auth/reset-password` active on API, enhanced `/api/auth/login` to accept email or registered phone number. |
+| **Orders, Dispatch & Wallets** | `src/core/orderEngine.ts`, `pricingEngine.ts`, `dispatchService.ts` | Atomic DB transactions enforce strict role/state transitions, COD & Wallet payments, and atomic conditional `ON_THE_WAY -> DELIVERED` check + ledger idempotency guard to prevent double driver earning credits. |
+| **Maps, GPS & Traffic Honesty** | `apps/mawasil-mobile/src/services/backgroundLocation.ts`, `src/components/LiveMap.tsx` | Uses real device GPS (`expo-location` / browser geolocation) with offline queue batching (`/api/driver/location/batch`) and OpenStreetMap/Leaflet tiles. Explicit notice when live traffic feeds are unavailable—no synthetic traffic or fake coordinates. |
+| **CI/CD & Packaging** | `.github/workflows/mawasil-release.yml` | Verified `bun.lock` compatibility (`oven-sh/setup-bun`), TypeScript checks, unit tests, Web archive (`MAWASIL-Web-Production.tar.gz`), Android APK (`MAWASIL-Mobile.apk`), and Windows NSIS installer (`MAWASIL-Desktop-Setup.exe`). |

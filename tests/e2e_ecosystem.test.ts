@@ -276,6 +276,22 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(addrRes.status, 201);
     const addressId = addrRes.data.address.id;
 
+    // Update address via PATCH & test normalized phone login
+    const addrPatch = await api<{ address: { id: number; label: string; building?: string } }>(`/api/customer/addresses/${addressId}`, {
+      method: 'PATCH',
+      token: custAToken,
+      body: { label: 'المنزل المحدث', building: 'برج 4', isDefault: true },
+    });
+    assert.equal(addrPatch.status, 200);
+    assert.equal(addrPatch.data.address.label, 'المنزل المحدث');
+
+    const phoneLogin = await api<{ token: string; user: { id: number } }>('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '+967 770-001111', password: 'Password123!', expectedPortal: 'MOBILE' },
+    });
+    assert.equal(phoneLogin.status, 200, 'Normalized phone login must succeed');
+    assert.equal(phoneLogin.data.user.id, custAReg.data.user.id);
+
     // 4. Hardened Upload Validation + Merchant Onboarding + KYC + Approval
     const badUpload = await api('/api/uploads', {
       method: 'POST',
@@ -525,8 +541,25 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       201,
     );
 
+    // Driver arrival at store milestone, pickup, arrival at customer milestone & delivery
+    assert.equal(
+      (await api(`/api/driver/orders/${orderId}/milestone`, {
+        method: 'POST',
+        token: drvToken,
+        body: { milestone: 'ARRIVED_AT_STORE' },
+      })).status,
+      200,
+    );
     assert.equal((await api(`/api/driver/orders/${orderId}/status`, { method: 'POST', token: drvToken, body: { status: 'PICKED_UP' } })).status, 200);
     assert.equal((await api(`/api/driver/orders/${orderId}/status`, { method: 'POST', token: drvToken, body: { status: 'ON_THE_WAY' } })).status, 200);
+    assert.equal(
+      (await api(`/api/driver/orders/${orderId}/milestone`, {
+        method: 'POST',
+        token: drvToken,
+        body: { milestone: 'ARRIVED_AT_CUSTOMER' },
+      })).status,
+      200,
+    );
     assert.equal(
       (await api(`/api/driver/orders/${orderId}/status`, {
         method: 'POST',
@@ -540,9 +573,89 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       200,
     );
 
+    // Duplicate completion attempt must fail cleanly & never double-credit driver wallet
+    const dupDeliver = await api(`/api/driver/orders/${orderId}/status`, {
+      method: 'POST',
+      token: drvToken,
+      body: { status: 'DELIVERED', deliveryOtp: order1.data.order.deliveryOtpCode },
+    });
+    assert.equal(dupDeliver.status, 400);
+
+    const drvEarnings = await api<{
+      totalDeliveries: number;
+      todayEarnings: number;
+      weekEarnings: number;
+      monthEarnings: number;
+      avgDeliveryMinutes: number;
+    }>('/api/driver/earnings', { token: drvToken });
+    assert.equal(drvEarnings.status, 200);
+    assert.equal(drvEarnings.data.totalDeliveries, 1);
+    assert.ok(drvEarnings.data.todayEarnings > 0);
+    assert.ok(drvEarnings.data.weekEarnings >= drvEarnings.data.todayEarnings);
+    assert.ok(drvEarnings.data.monthEarnings >= drvEarnings.data.todayEarnings);
+    assert.ok(drvEarnings.data.avgDeliveryMinutes >= 1);
+
+    const drvWalletRows = await db.select().from(wallets).where(eq(wallets.userId, drvReg.data.user.id)).limit(1);
+    assert.ok(drvWalletRows[0]);
+    const earnTxs = await db
+      .select()
+      .from(walletTransactions)
+      .where(eq(walletTransactions.walletId, drvWalletRows[0].id));
+    assert.equal(earnTxs.filter((t) => t.type === 'EARNING' && t.referenceId === order1.data.order.orderNumber).length, 1);
+
     const merchCsv = await api('/api/merchant/finance?format=csv', { token: merchToken });
     assert.equal(merchCsv.status, 200);
     assert.ok(merchCsv.text?.includes('OrderNumber'));
+
+    // Offer rejection reason logging test on a fresh READY order
+    const offerRejectOrderRes = await api<{ order: { id: number } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'COD',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(offerRejectOrderRes.status, 201);
+    const rejOfferOrderId = offerRejectOrderRes.data.order.id;
+    createdOrderIds.push(rejOfferOrderId);
+    assert.equal((await api(`/api/merchant/orders/${rejOfferOrderId}/accept`, { method: 'POST', token: merchToken, body: { prepMinutes: 10 } })).status, 200);
+    assert.equal((await api(`/api/merchant/orders/${rejOfferOrderId}/preparing`, { method: 'POST', token: merchToken })).status, 200);
+    assert.equal((await api(`/api/merchant/orders/${rejOfferOrderId}/ready`, { method: 'POST', token: merchToken })).status, 200);
+    const rejOffersRes = await api<{ offers: Array<{ id: number; orderId: number }> }>('/api/driver/offers', { token: drvToken });
+    const offerToReject = rejOffersRes.data.offers.find((o) => o.orderId === rejOfferOrderId);
+    assert.ok(offerToReject, 'Driver should receive offer for rejection test');
+    const rejExec = await api<{ ok: boolean }>(`/api/driver/offers/${offerToReject.id}/reject`, {
+      method: 'POST',
+      token: drvToken,
+      body: { reason: 'Traffic closure test' },
+    });
+    assert.equal(rejExec.status, 200);
+    assert.equal(rejExec.data.ok, true);
+
+    // Verify PUT /api/admin/settings and PUT /api/sysadmin/versions round-trip cleanly
+    const curSettings = await api<{ settings?: Record<string, unknown> }>('/api/admin/settings', { token: adminToken });
+    assert.equal(curSettings.status, 200);
+    assert.equal(
+      (await api('/api/admin/settings', {
+        method: 'PUT',
+        token: adminToken,
+        body: curSettings.data.settings || { baseDeliveryFee: 500 },
+      })).status,
+      200,
+    );
+    if (siteCfg.data.appVersions) {
+      assert.equal(
+        (await api('/api/sysadmin/versions', {
+          method: 'PUT',
+          token: adminToken,
+          body: siteCfg.data.appVersions,
+        })).status,
+        200,
+      );
+    }
 
     // 8. Public Contact Inquiry -> Admin Ticket Reply
     const pubContact = await api<{ ticket: { id: number } }>('/api/public/contact', {

@@ -10,6 +10,7 @@ export interface WsBroadcastEvent {
   event:
     | 'order:created'
     | 'order:status_changed'
+    | 'order:milestone'
     | 'order:reassigned'
     | 'order:message_created'
     | 'driver:offer_created'

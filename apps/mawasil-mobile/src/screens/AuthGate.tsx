@@ -1,18 +1,19 @@
 import React, { useState } from 'react';
-import { ImageBackground, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Bike, Car, Eye, EyeOff, KeyRound, ShieldCheck, ShoppingBag, Truck, UserPlus } from 'lucide-react-native';
+import { ImageBackground, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Bike, Car, Check, Eye, EyeOff, FileText, KeyRound, ShieldCheck, ShoppingBag, Truck, UserPlus, X } from 'lucide-react-native';
 import { mobileApi, setMobileToken } from '../api/client';
 import { PALETTE, UI_IMAGES } from '../theme';
-import { Lang, SiteConfig } from '../types';
+import { DeliveryZone, Lang, SiteConfig } from '../types';
 
 interface AuthGateProps {
   lang: Lang;
   siteConfig: SiteConfig | null;
+  zones?: DeliveryZone[];
   onAuthenticated: () => Promise<void>;
   onMessage: (msg: string) => void;
 }
 
-export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthGateProps) {
+export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMessage }: AuthGateProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
   const textAlign = isAr ? 'right' : 'left';
@@ -22,16 +23,21 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
   const [regRole, setRegRole] = useState<'CUSTOMER' | 'DRIVER'>('CUSTOMER');
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [termsModalVisible, setTermsModalVisible] = useState(false);
   const [localError, setLocalError] = useState('');
 
   const [form, setForm] = useState({
-    email: '',
+    identifier: '',
     password: '',
+    confirmPassword: '',
     fullName: '',
     phone: '',
     vehicleType: 'MOTORCYCLE',
     plateNumber: '',
     nationalId: '',
+    zoneId: zones[0]?.id ?? null as number | null,
+    city: zones[0]?.city ?? siteConfig?.deliveryDefaults.defaultCity ?? 'صنعاء',
   });
   const [resetForm, setResetForm] = useState({ token: '', newPassword: '' });
 
@@ -39,12 +45,25 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
     if (submitting) return;
     setLocalError('');
 
-    const cleanEmail = form.email.trim();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      const msg = t('يرجى إدخال بريد إلكتروني صحيح', 'Please enter a valid email address');
-      setLocalError(msg);
-      onMessage(msg);
-      return;
+    const cleanIdentifier = form.identifier.trim();
+    const digitsOnly = cleanIdentifier.replace(/[\s+()-]/g, '');
+
+    if (authMode === 'login') {
+      const validEmail = cleanIdentifier.includes('@');
+      const validPhone = digitsOnly.length >= 7 && /^\d+$/.test(digitsOnly);
+      if (!validEmail && !validPhone) {
+        const msg = t('يرجى إدخال بريد إلكتروني صحيح أو رقم جوال لا يقل عن 7 أرقام', 'Please enter a valid email or phone number');
+        setLocalError(msg);
+        onMessage(msg);
+        return;
+      }
+    } else {
+      if (!cleanIdentifier || !cleanIdentifier.includes('@')) {
+        const msg = t('يرجى إدخال بريد إلكتروني صحيح', 'Please enter a valid email address');
+        setLocalError(msg);
+        onMessage(msg);
+        return;
+      }
     }
 
     if (authMode !== 'forgot' && form.password.length < 6) {
@@ -57,6 +76,18 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
     if (authMode === 'register') {
       if (!form.fullName.trim() || !form.phone.trim()) {
         const msg = t('يرجى إدخال الاسم الكامل ورقم الجوال', 'Full name and phone number are required');
+        setLocalError(msg);
+        onMessage(msg);
+        return;
+      }
+      if (form.password !== form.confirmPassword) {
+        const msg = t('كلمة المرور وتأكيدها غير متطابقتين', 'Password and confirm password do not match');
+        setLocalError(msg);
+        onMessage(msg);
+        return;
+      }
+      if (!acceptedTerms) {
+        const msg = t('يجب الموافقة على الشروط والأحكام وسياسة الخصوصية للمتابعة', 'Please accept Terms & Privacy Policy to register');
         setLocalError(msg);
         onMessage(msg);
         return;
@@ -75,7 +106,8 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
         const res = await mobileApi<{ token: string }>('/api/auth/login', {
           method: 'POST',
           body: {
-            email: cleanEmail,
+            email: cleanIdentifier,
+            identifier: cleanIdentifier,
             password: form.password,
             expectedPortal: 'MOBILE',
           },
@@ -84,10 +116,11 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
         await onAuthenticated();
         onMessage(t('تم تسجيل الدخول والاتصال بالخادم بنجاح', 'Signed in and connected to live server'));
       } else if (authMode === 'register') {
+        const chosenZone = zones.find((z) => z.id === form.zoneId) ?? zones[0];
         const res = await mobileApi<{ token: string }>('/api/auth/register', {
           method: 'POST',
           body: {
-            email: cleanEmail,
+            email: cleanIdentifier,
             password: form.password,
             fullName: form.fullName.trim(),
             phone: form.phone.trim(),
@@ -98,6 +131,8 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
                   vehicleType: form.vehicleType,
                   plateNumber: form.plateNumber.trim(),
                   nationalId: form.nationalId.trim(),
+                  zoneId: chosenZone?.id ?? undefined,
+                  city: chosenZone?.city || form.city,
                 }
               : {}),
           },
@@ -112,7 +147,7 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
       } else {
         const res = await mobileApi<{ messageAr?: string; messageEn?: string }>('/api/auth/forgot-password', {
           method: 'POST',
-          body: { email: cleanEmail },
+          body: { email: cleanIdentifier },
         });
         onMessage(isAr ? res.messageAr || 'تم إرسال طلب استعادة كلمة المرور' : res.messageEn || 'Reset request sent');
       }
@@ -269,7 +304,7 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
                 </View>
 
                 <View style={[styles.twoCol, { flexDirection: rowDir }]}>
-                  <View style={{ flex: 1 }}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={[styles.fieldLabel, { textAlign }]}>{t('رقم اللوحة', 'Plate No.')}</Text>
                     <TextInput
                       value={form.plateNumber}
@@ -279,7 +314,7 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
                       style={[styles.input, { textAlign }]}
                     />
                   </View>
-                  <View style={{ flex: 1 }}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={[styles.fieldLabel, { textAlign }]}>{t('رقم الهوية الوطنية', 'National ID')}</Text>
                     <TextInput
                       value={form.nationalId}
@@ -290,20 +325,44 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
                     />
                   </View>
                 </View>
+
+                {zones.length > 0 && (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.fieldLabel, { textAlign }]}>{t('نطاق المدينة والعمل', 'Operating Delivery Zone')}</Text>
+                    <View style={[styles.zonesWrap, { flexDirection: rowDir }]}>
+                      {zones.map((z) => {
+                        const active = (form.zoneId ?? zones[0]?.id) === z.id;
+                        return (
+                          <Pressable
+                            key={z.id}
+                            onPress={() => setForm({ ...form, zoneId: z.id, city: z.city })}
+                            style={[styles.zoneChip, active && styles.zoneChipActive]}
+                          >
+                            <Text style={[styles.zoneChipText, active && styles.zoneChipTextActive]}>
+                              {isAr ? z.nameAr : z.nameEn}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
               </View>
             )}
           </>
         )}
 
         <View style={styles.fieldGroup}>
-          <Text style={[styles.fieldLabel, { textAlign }]}>{t('البريد الإلكتروني', 'Email Address')}</Text>
+          <Text style={[styles.fieldLabel, { textAlign }]}>
+            {authMode === 'login' ? t('البريد الإلكتروني أو رقم الجوال', 'Email or Mobile Number') : t('البريد الإلكتروني', 'Email Address')}
+          </Text>
           <TextInput
-            value={form.email}
-            onChangeText={(v) => setForm({ ...form, email: v })}
-            placeholder="name@example.com"
+            value={form.identifier}
+            onChangeText={(v) => setForm({ ...form, identifier: v })}
+            placeholder={authMode === 'login' ? 'name@example.com / 77xxxxxxx' : 'name@example.com'}
             placeholderTextColor="#9CA3AF"
             autoCapitalize="none"
-            keyboardType="email-address"
+            keyboardType={authMode === 'login' ? 'default' : 'email-address'}
             style={[styles.input, { textAlign: 'left' }]}
           />
         </View>
@@ -325,6 +384,37 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
               </Pressable>
             </View>
           </View>
+        )}
+
+        {authMode === 'register' && (
+          <>
+            <View style={styles.fieldGroup}>
+              <Text style={[styles.fieldLabel, { textAlign }]}>{t('تأكيد كلمة المرور', 'Confirm Password')}</Text>
+              <TextInput
+                value={form.confirmPassword}
+                onChangeText={(v) => setForm({ ...form, confirmPassword: v })}
+                placeholder={t('أعد إدخال كلمة المرور', 'Re-enter password')}
+                placeholderTextColor="#9CA3AF"
+                secureTextEntry={!showPassword}
+                style={[styles.input, { textAlign }]}
+              />
+            </View>
+
+            <View style={[styles.termsRow, { flexDirection: rowDir }]}>
+              <Pressable
+                onPress={() => setAcceptedTerms((v) => !v)}
+                style={[styles.checkboxBox, acceptedTerms && styles.checkboxBoxActive]}
+              >
+                {acceptedTerms && <Check color={PALETTE.obsidian} size={14} />}
+              </Pressable>
+              <Text style={[styles.termsText, { flex: 1, textAlign }]}>
+                {t('أوافق على شروط الاستخدام وسياسة الخصوصية وحفظ الموقع.', 'I accept the Terms of Service & Privacy Policy.')}
+              </Text>
+              <Pressable onPress={() => setTermsModalVisible(true)} style={styles.termsLinkBtn}>
+                <FileText color={PALETTE.goldDeep} size={15} />
+              </Pressable>
+            </View>
+          </>
         )}
 
         <Pressable
@@ -369,7 +459,7 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
                   await mobileApi('/api/auth/reset-password', {
                     method: 'POST',
                     body: {
-                      email: form.email.trim(),
+                      email: form.identifier.trim(),
                       token: resetForm.token.trim(),
                       newPassword: resetForm.newPassword,
                     },
@@ -412,6 +502,37 @@ export function AuthGate({ lang, siteConfig, onAuthenticated, onMessage }: AuthG
           </Pressable>
         </View>
       </View>
+
+      {/* Terms & Privacy Modal */}
+      <Modal visible={termsModalVisible} animationType="slide" transparent>
+        <View style={styles.termsModalBackdrop}>
+          <View style={styles.termsModalCard}>
+            <View style={[styles.termsModalHeader, { flexDirection: rowDir }]}>
+              <Text style={styles.termsModalTitle}>{t('الشروط والأحكام وسياسة الخصوصية', 'Terms & Privacy Policy')}</Text>
+              <Pressable onPress={() => setTermsModalVisible(false)} style={styles.eyeBtn}>
+                <X color={PALETTE.inkMuted} size={20} />
+              </Pressable>
+            </View>
+            <ScrollView style={{ maxHeight: 300 }}>
+              <Text style={[styles.termsBodyText, { textAlign }]}>
+                {t(
+                  '1. تستخدم منصة MAWASIL GOLD بيانات الحساب والموقع الجغرافي الحقيقي لتوصيل الطلبات والتحقق من هوية المندوبين (KYC) وضمان أمن المعاملات.\n\n2. تلتزم المنصة بحفظ جميع الطلبات والمحافظ والمدفوعات في الخادم المركزي المشفر دون مشاركة غير مصرح بها.\n\n3. يحق للعميل مراجعة وإدارة عناوين التوصيل والشكاوى، ويلتزم المندوب برفع الوثائق الحقيقية واستلام رمز التحقق (OTP) عند تسليم الطلبات.',
+                  '1. MAWASIL GOLD uses verified account details and real GPS coordinates solely for order fulfillment, courier KYC verification, and ledger security.\n\n2. All orders, wallets, and receipts are persisted on the central encrypted server without unauthorized third-party sharing.\n\n3. Customers control saved addresses and support tickets, while couriers submit valid KYC documents and verify handover OTP codes upon delivery.',
+                )}
+              </Text>
+            </ScrollView>
+            <Pressable
+              onPress={() => {
+                setAcceptedTerms(true);
+                setTermsModalVisible(false);
+              }}
+              style={styles.primaryBtn}
+            >
+              <Text style={styles.primaryBtnText}>{t('موافق وإغلاق', 'Accept & Close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -502,6 +623,20 @@ const styles = StyleSheet.create({
   vehicleBtnActive: { backgroundColor: PALETTE.obsidian, borderColor: PALETTE.goldBtn },
   vehicleText: { fontSize: 12, fontWeight: '600', color: PALETTE.inkSecondary },
   vehicleTextActive: { color: PALETTE.gold, fontWeight: '700' },
+  zonesWrap: { flexWrap: 'wrap', gap: 6 },
+  zoneChip: {
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: PALETTE.hairline,
+    backgroundColor: PALETTE.white,
+    justifyContent: 'center',
+  },
+  zoneChipActive: { backgroundColor: PALETTE.obsidian, borderColor: PALETTE.goldBtn },
+  zoneChipText: { fontSize: 11, fontWeight: '600', color: PALETTE.inkSecondary },
+  zoneChipTextActive: { color: PALETTE.gold, fontWeight: '700' },
   twoCol: { gap: 8 },
   fieldGroup: { gap: 5 },
   fieldLabel: { fontSize: 12, fontWeight: '700', color: PALETTE.inkSecondary },
@@ -527,12 +662,27 @@ const styles = StyleSheet.create({
   },
   passwordInput: {
     flex: 1,
+    minWidth: 0,
     minHeight: 44,
     paddingHorizontal: 8,
     fontSize: 14,
     color: PALETTE.ink,
   },
   eyeBtn: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  termsRow: { alignItems: 'center', gap: 8, paddingVertical: 4 },
+  checkboxBox: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: PALETTE.inkMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  checkboxBoxActive: { backgroundColor: PALETTE.goldBtn, borderColor: PALETTE.goldBtn },
+  termsText: { fontSize: 12, color: PALETTE.inkSecondary, lineHeight: 17 },
+  termsLinkBtn: { minWidth: 36, minHeight: 36, justifyContent: 'center', alignItems: 'center' },
   primaryBtn: {
     minHeight: 50,
     backgroundColor: PALETTE.goldBtn,
@@ -555,4 +705,15 @@ const styles = StyleSheet.create({
   linksRow: { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   linkTouch: { minHeight: 44, justifyContent: 'center' },
   linkText: { fontSize: 12, color: PALETTE.goldDeep, fontWeight: '700' },
+  termsModalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', justifyContent: 'flex-end' },
+  termsModalCard: {
+    backgroundColor: PALETTE.white,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    gap: 12,
+  },
+  termsModalHeader: { justifyContent: 'space-between', alignItems: 'center' },
+  termsModalTitle: { fontSize: 16, fontWeight: '800', color: PALETTE.ink },
+  termsBodyText: { fontSize: 13, color: PALETTE.inkSecondary, lineHeight: 22 },
 });

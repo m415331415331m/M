@@ -16,6 +16,7 @@ import {
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import {
+  AlertTriangle,
   Bell,
   Camera,
   CheckCircle2,
@@ -48,6 +49,7 @@ import { getImageSource, getOrderStatusLabel, PALETTE, UI_IMAGES } from '../them
 import {
   AuthUser,
   DriverDocument,
+  DriverEarnings,
   DriverOffer,
   DriverOrder,
   DriverProfile,
@@ -68,7 +70,7 @@ interface DriverWorkspaceProps {
   activeOrders: DriverOrder[];
   historyOrders: DriverOrder[];
   offers: DriverOffer[];
-  earnings: { totalDeliveries: number; totalEarnings: number; codCollected: number } | null;
+  earnings: DriverEarnings | null;
   walletBalance: number;
   walletTxs: WalletTx[];
   reviewsList: Array<{ id: number; courierRating: number; comment: string }>;
@@ -111,9 +113,17 @@ export function DriverWorkspace({
 
   const [nowMs, setNowMs] = useState(Date.now());
   const [bgGpsActive, setBgGpsActive] = useState(false);
+  const [gpsPermission, setGpsPermission] = useState<'granted' | 'denied' | 'unknown'>('unknown');
+  const [tasksSubTab, setTasksSubTab] = useState<'OFFERS' | 'ACTIVE' | 'COMPLETED'>('OFFERS');
   const [docType, setDocType] = useState('NATIONAL_ID');
   const [pushTokenInput, setPushTokenInput] = useState('');
+  const [supportIssueType, setSupportIssueType] = useState('');
   const [supportForm, setSupportForm] = useState({ subject: '', message: '' });
+
+  // Reject Offer Reason Modal
+  const [rejectOfferTarget, setRejectOfferTarget] = useState<DriverOffer | null>(null);
+  const [rejectReasonPreset, setRejectReasonPreset] = useState('');
+  const [rejectReasonCustom, setRejectReasonCustom] = useState('');
 
   // Handover Modal
   const [handoverOrder, setHandoverOrder] = useState<DriverOrder | null>(null);
@@ -130,6 +140,22 @@ export function DriverWorkspace({
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') {
+      Location.getForegroundPermissionsAsync()
+        .then((res) => setGpsPermission(res.status === 'granted' ? 'granted' : 'denied'))
+        .catch(() => setGpsPermission('unknown'));
+    } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      setGpsPermission('granted');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (offers.length === 0 && activeOrders.length > 0 && tasksSubTab === 'OFFERS') {
+      setTasksSubTab('ACTIVE');
+    }
+  }, [offers.length, activeOrders.length, tasksSubTab]);
 
   const sendRealLocationOnce = async () => {
     let lat = driver.currentLat ?? 15.3694;
@@ -420,209 +446,326 @@ export function DriverWorkspace({
 
         {tab === 'tasks' && (
           <View style={styles.section}>
-            <Text style={[styles.title, { textAlign }]}>{t('عروض التوصيل والمهام النشطة', 'Dispatch Offers & Active Tasks')}</Text>
+            <Text style={[styles.title, { textAlign }]}>{t('إدارة مهام التوصيل', 'Dispatch Tasks & Offers')}</Text>
 
-            {offers.map((of) => {
-              const remainSec = Math.max(0, Math.floor((new Date(of.expiresAt).getTime() - nowMs) / 1000));
-              const mins = Math.floor(remainSec / 60);
-              const secs = String(remainSec % 60).padStart(2, '0');
-              const pct = Math.max(4, Math.min(100, Math.round((remainSec / 180) * 100)));
+            <View style={[styles.subTabsRow, { flexDirection: rowDir }]}>
+              {[
+                { id: 'OFFERS' as const, label: `${t('عروض جديدة', 'Offers')} (${offers.length})` },
+                { id: 'ACTIVE' as const, label: `${t('نشطة', 'Active')} (${activeOrders.length})` },
+                { id: 'COMPLETED' as const, label: `${t('السجل', 'History')} (${historyOrders.length})` },
+              ].map((st) => {
+                const active = tasksSubTab === st.id;
+                return (
+                  <Pressable
+                    key={st.id}
+                    onPress={() => setTasksSubTab(st.id)}
+                    style={[styles.subTabBtn, active && styles.subTabBtnActive]}
+                  >
+                    <Text style={[styles.subTabText, active && styles.subTabTextActive]}>{st.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
 
-              return (
-                <View key={of.id} style={styles.offerCard}>
-                  <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-                    <View style={[styles.offerHeaderLeft, { flexDirection: rowDir }]}>
-                      <Clock color={PALETTE.gold} size={15} />
-                      <Text style={styles.goldText}>{t('عرض مهمة عاجل', 'New Dispatch Offer')}</Text>
-                    </View>
-                    <Text style={styles.timerDigits}>
-                      {mins}:{secs}
+            {tasksSubTab === 'OFFERS' && (
+              <>
+                {offers.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Compass color={PALETTE.gold} size={28} />
+                    <Text style={styles.cardTitle}>{t('لا توجد عروض جديدة حالياً', 'No Pending Dispatch Offers')}</Text>
+                    <Text style={[styles.muted, { textAlign: 'center' }]}>
+                      {t('حافظ على تفعيل الاتصال وإرسال موقعك الفعلي لاستقبال أقرب الطلبات.', 'Stay online with active GPS to receive nearby offers.')}
                     </Text>
                   </View>
+                ) : (
+                  offers.map((of) => {
+                    const remainSec = Math.max(0, Math.floor((new Date(of.expiresAt).getTime() - nowMs) / 1000));
+                    const mins = Math.floor(remainSec / 60);
+                    const secs = String(remainSec % 60).padStart(2, '0');
+                    const pct = Math.max(4, Math.min(100, Math.round((remainSec / 180) * 100)));
 
-                  <View style={styles.timerTrack}>
-                    <View style={[styles.timerFill, { width: `${pct}%` }]} />
-                  </View>
+                    return (
+                      <View key={of.id} style={styles.offerCard}>
+                        <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                          <View style={[styles.offerHeaderLeft, { flexDirection: rowDir }]}>
+                            <Clock color={PALETTE.gold} size={15} />
+                            <Text style={styles.goldText}>{t('عرض مهمة عاجل', 'New Dispatch Offer')}</Text>
+                          </View>
+                          <Text style={styles.timerDigits}>
+                            {mins}:{secs}
+                          </Text>
+                        </View>
 
-                  <Text style={[styles.cardTitle, { textAlign }]}>
-                    #{of.order?.orderNumber} · {of.store ? (isAr ? of.store.nameAr : of.store.nameEn) : ''}
-                  </Text>
+                        <View style={styles.timerTrack}>
+                          <View style={[styles.timerFill, { width: `${pct}%` }]} />
+                        </View>
 
-                  {/* Route Stops Connector */}
-                  <View style={styles.routeTimeline}>
-                    <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
-                      <View style={[styles.stopDot, { backgroundColor: '#34D399' }]} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.stopLabel, { textAlign }]}>{t('الاستلام من المتجر', 'Pickup Store')}</Text>
-                        <Text style={[styles.stopAddr, { textAlign }]}>{of.store?.addressText || '—'}</Text>
+                        <Text style={[styles.cardTitle, { textAlign }]}>
+                          #{of.order?.orderNumber} · {of.store ? (isAr ? of.store.nameAr : of.store.nameEn) : ''}
+                        </Text>
+
+                        {/* Route Stops Connector */}
+                        <View style={styles.routeTimeline}>
+                          <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
+                            <View style={[styles.stopDot, { backgroundColor: '#34D399' }]} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={[styles.stopLabel, { textAlign }]}>{t('الاستلام من المتجر', 'Pickup Store')}</Text>
+                              <Text style={[styles.stopAddr, { textAlign }]}>{of.store?.addressText || '—'}</Text>
+                            </View>
+                          </View>
+                          <View style={styles.routeConnectorLine} />
+                          <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
+                            <View style={[styles.stopDot, { backgroundColor: PALETTE.gold }]} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={[styles.stopLabel, { textAlign }]}>{t('التسليم للعميل', 'Dropoff Address')}</Text>
+                              <Text style={[styles.stopAddr, { textAlign }]}>{of.order?.deliveryAddressText || '—'}</Text>
+                            </View>
+                          </View>
+                        </View>
+
+                        <View style={[styles.offerPayoutStrip, { flexDirection: rowDir }]}>
+                          <Text style={styles.muted}>
+                            {t('المسافة', 'Distance')}: <Text style={{ color: '#FAF9F7', fontWeight: '700' }}>{of.distanceKm.toFixed(2)} km</Text>
+                          </Text>
+                          <Text style={styles.earningBig}>
+                            +{formatMoneyApp(of.order?.driverEarning || 0, lang, of.order?.currencyCode || 'YER')}
+                          </Text>
+                        </View>
+
+                        <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                          <Pressable
+                            onPress={async () => {
+                              try {
+                                await mobileApi(`/api/driver/offers/${of.id}/accept`, { method: 'POST' });
+                                setTasksSubTab('ACTIVE');
+                                await onReload();
+                                onMessage(t('تم قبول المهمة — توجه لاستلام الطلب من المتجر', 'Task accepted — proceed to pickup'));
+                              } catch (err) {
+                                onMessage((err as Error).message);
+                              }
+                            }}
+                            style={[styles.goldBtn, { flex: 2 }]}
+                          >
+                            <Text style={styles.goldBtnText}>{t('قبول المهمة والانطلاق', 'Accept Task')}</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => {
+                              setRejectOfferTarget(of);
+                              setRejectReasonPreset('');
+                              setRejectReasonCustom('');
+                            }}
+                            style={[styles.rejectBtn, { flex: 1 }]}
+                          >
+                            <Text style={styles.rejectBtnText}>{t('رفض', 'Reject')}</Text>
+                          </Pressable>
+                        </View>
                       </View>
-                    </View>
-                    <View style={styles.routeConnectorLine} />
-                    <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
-                      <View style={[styles.stopDot, { backgroundColor: PALETTE.gold }]} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.stopLabel, { textAlign }]}>{t('التسليم للعميل', 'Dropoff Address')}</Text>
-                        <Text style={[styles.stopAddr, { textAlign }]}>{of.order?.deliveryAddressText || '—'}</Text>
-                      </View>
-                    </View>
-                  </View>
-
-                  <View style={[styles.offerPayoutStrip, { flexDirection: rowDir }]}>
-                    <Text style={styles.muted}>
-                      {t('المسافة', 'Distance')}: <Text style={{ color: '#FAF9F7', fontWeight: '700' }}>{of.distanceKm.toFixed(2)} km</Text>
-                    </Text>
-                    <Text style={styles.earningBig}>
-                      +{formatMoneyApp(of.order?.driverEarning || 0, lang, of.order?.currencyCode || 'YER')}
-                    </Text>
-                  </View>
-
-                  <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-                    <Pressable
-                      onPress={async () => {
-                        try {
-                          await mobileApi(`/api/driver/offers/${of.id}/accept`, { method: 'POST' });
-                          await onReload();
-                          onMessage(t('تم قبول المهمة — توجه لاستلام الطلب من المتجر', 'Task accepted — proceed to pickup'));
-                        } catch (err) {
-                          onMessage((err as Error).message);
-                        }
-                      }}
-                      style={[styles.goldBtn, { flex: 2 }]}
-                    >
-                      <Text style={styles.goldBtnText}>{t('قبول المهمة والانطلاق', 'Accept Task')}</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={async () => {
-                        try {
-                          await mobileApi(`/api/driver/offers/${of.id}/reject`, { method: 'POST' });
-                          await onReload();
-                        } catch (err) {
-                          onMessage((err as Error).message);
-                        }
-                      }}
-                      style={[styles.rejectBtn, { flex: 1 }]}
-                    >
-                      <Text style={styles.rejectBtnText}>{t('رفض', 'Reject')}</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              );
-            })}
-
-            {activeOrders.length === 0 && offers.length === 0 && (
-              <View style={styles.emptyCard}>
-                <Compass color={PALETTE.gold} size={28} />
-                <Text style={styles.cardTitle}>{t('لا توجد مهام أو عروض حالياً', 'No Active Tasks or Offers')}</Text>
-                <Text style={[styles.muted, { textAlign: 'center' }]}>
-                  {t('حافظ على تفعيل الاتصال وإرسال موقعك الفعلي لاستقبال الطلبات.', 'Stay online with active GPS to receive nearby dispatches.')}
-                </Text>
-              </View>
+                    );
+                  })
+                )}
+              </>
             )}
 
-            {activeOrders.map((ord) => (
-              <View key={ord.id} style={styles.card}>
-                <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-                  <Text style={styles.cardTitle}>#{ord.orderNumber}</Text>
-                  <View style={styles.statusTagBox}>
-                    <Text style={styles.statusTagText}>{getOrderStatusLabel(ord.status, lang)}</Text>
+            {tasksSubTab === 'ACTIVE' && (
+              <>
+                {activeOrders.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Compass color={PALETTE.gold} size={28} />
+                    <Text style={styles.cardTitle}>{t('لا توجد مهام نشطة حالياً', 'No Active Tasks')}</Text>
+                    <Text style={[styles.muted, { textAlign: 'center' }]}>
+                      {t('انتقل إلى تبويب العروض لقبول المهام الواردة.', 'Switch to Offers tab to accept incoming dispatches.')}
+                    </Text>
                   </View>
-                </View>
+                ) : (
+                  activeOrders.map((ord) => (
+                    <View key={ord.id} style={styles.card}>
+                      <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                        <Text style={styles.cardTitle}>#{ord.orderNumber}</Text>
+                        <View style={styles.statusTagBox}>
+                          <Text style={styles.statusTagText}>{getOrderStatusLabel(ord.status, lang)}</Text>
+                        </View>
+                      </View>
 
-                <View style={styles.routeTimeline}>
-                  <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
-                    <View style={[styles.stopDot, { backgroundColor: '#34D399' }]} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.stopLabel, { textAlign }]}>
-                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('المتجر', 'Store')}
+                      <View style={styles.routeTimeline}>
+                        <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
+                          <View style={[styles.stopDot, { backgroundColor: '#34D399' }]} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.stopLabel, { textAlign }]}>
+                              {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('المتجر', 'Store')}
+                            </Text>
+                            <Text style={[styles.stopAddr, { textAlign }]}>{ord.store?.addressText}</Text>
+                          </View>
+                        </View>
+                        <View style={styles.routeConnectorLine} />
+                        <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
+                          <View style={[styles.stopDot, { backgroundColor: PALETTE.gold }]} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.stopLabel, { textAlign }]}>{t('موقع العميل', 'Customer Dropoff')}</Text>
+                            <Text style={[styles.stopAddr, { textAlign }]}>{ord.deliveryAddressText}</Text>
+                          </View>
+                        </View>
+                      </View>
+
+                      <View style={[styles.collectBox, { flexDirection: rowDir }]}>
+                        <Text style={styles.muted}>{t('التحصيل من العميل', 'Collect from Customer')}</Text>
+                        <Text style={styles.collectAmount}>
+                          {formatMoneyApp(ord.totalAmount, lang, ord.currencyCode || 'YER')} · {ord.paymentMethod}
+                        </Text>
+                      </View>
+
+                      <View style={[styles.actionsWrap, { flexDirection: rowDir }]}>
+                        {ord.store && (
+                          <Pressable onPress={() => openNavigation(ord.store!.lat, ord.store!.lng)} style={[styles.outlineBtn, { flexDirection: rowDir, gap: 5 }]}>
+                            <Navigation color="#FAF9F7" size={14} />
+                            <Text style={styles.outlineBtnText}>{t('ملاحة للمتجر', 'Nav Store')}</Text>
+                          </Pressable>
+                        )}
+                        <Pressable onPress={() => openNavigation(ord.deliveryLat, ord.deliveryLng)} style={[styles.outlineBtn, { flexDirection: rowDir, gap: 5 }]}>
+                          <MapPin color={PALETTE.gold} size={14} />
+                          <Text style={styles.outlineBtnText}>{t('ملاحة للعميل', 'Nav Customer')}</Text>
+                        </Pressable>
+                        <Pressable onPress={() => openOrderChat(ord)} style={[styles.outlineBtn, { flexDirection: rowDir, gap: 5 }]}>
+                          <MessageCircle color="#FAF9F7" size={14} />
+                          <Text style={styles.outlineBtnText}>{t('محادثة', 'Chat')}</Text>
+                        </Pressable>
+                      </View>
+
+                      {ord.status === 'COURIER_ASSIGNED' && (
+                        <View style={{ gap: 8 }}>
+                          <Pressable
+                            onPress={async () => {
+                              try {
+                                await mobileApi(`/api/driver/orders/${ord.id}/milestone`, {
+                                  method: 'POST',
+                                  body: { milestone: 'ARRIVED_AT_STORE' },
+                                });
+                                onMessage(t('تم تسجيل وصولك للمتجر وإشعار العميل', 'Store arrival logged & customer notified'));
+                              } catch (err) {
+                                onMessage((err as Error).message);
+                              }
+                            }}
+                            style={styles.outlineBtn}
+                          >
+                            <Text style={styles.outlineBtnText}>{t('تأكيد الوصول للمتجر', 'Arrived at Store')}</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={async () => {
+                              try {
+                                await mobileApi(`/api/driver/orders/${ord.id}/status`, { method: 'POST', body: { status: 'PICKED_UP' } });
+                                await onReload();
+                              } catch (err) {
+                                onMessage((err as Error).message);
+                              }
+                            }}
+                            style={styles.goldBtn}
+                          >
+                            <Text style={styles.goldBtnText}>{t('تم استلام الطلب من المتجر', 'Confirm Pickup from Store')}</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                      {ord.status === 'PICKED_UP' && (
+                        <Pressable
+                          onPress={async () => {
+                            try {
+                              await mobileApi(`/api/driver/orders/${ord.id}/status`, { method: 'POST', body: { status: 'ON_THE_WAY' } });
+                              await onReload();
+                            } catch (err) {
+                              onMessage((err as Error).message);
+                            }
+                          }}
+                          style={styles.goldBtn}
+                        >
+                          <Text style={styles.goldBtnText}>{t('بدء التوصيل (في الطريق للعميل)', 'Start Trip (On The Way)')}</Text>
+                        </Pressable>
+                      )}
+                      {ord.status === 'ON_THE_WAY' && (
+                        <View style={{ gap: 8 }}>
+                          <Pressable
+                            onPress={async () => {
+                              try {
+                                await mobileApi(`/api/driver/orders/${ord.id}/milestone`, {
+                                  method: 'POST',
+                                  body: { milestone: 'ARRIVED_AT_CUSTOMER' },
+                                });
+                                onMessage(t('تم تسجيل الوصول للعميل وإرسال تنبيه الاستلام', 'Customer arrival milestone sent'));
+                              } catch (err) {
+                                onMessage((err as Error).message);
+                              }
+                            }}
+                            style={styles.outlineBtn}
+                          >
+                            <Text style={styles.outlineBtnText}>{t('تأكيد الوصول لموقع العميل', 'Arrived at Customer')}</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => {
+                              setHandoverOrder(ord);
+                              setDeliveryOtp('');
+                              setProofPhotoUrl('');
+                              setProofNote('');
+                            }}
+                            style={styles.goldBtn}
+                          >
+                            <Text style={styles.goldBtnText}>{t('تأكيد التسليم للعميل (OTP / إثبات)', 'Complete Delivery (OTP & Proof)')}</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                    </View>
+                  ))
+                )}
+              </>
+            )}
+
+            {tasksSubTab === 'COMPLETED' && (
+              <>
+                {historyOrders.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Compass color={PALETTE.gold} size={28} />
+                    <Text style={styles.cardTitle}>{t('لا توجد مهام مكتملة بعد', 'No Completed Tasks Yet')}</Text>
+                  </View>
+                ) : (
+                  historyOrders.map((h) => (
+                    <View key={h.id} style={styles.card}>
+                      <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                        <Text style={styles.cardTitle}>#{h.orderNumber}</Text>
+                        <Text style={styles.earningBig}>+{formatMoneyApp(h.driverEarning, lang, h.currencyCode || 'YER')}</Text>
+                      </View>
+                      <Text style={[styles.muted, { textAlign }]}>
+                        {h.store ? `${isAr ? h.store.nameAr : h.store.nameEn} · ` : ''}{h.deliveryAddressText}
                       </Text>
-                      <Text style={[styles.stopAddr, { textAlign }]}>{ord.store?.addressText}</Text>
                     </View>
-                  </View>
-                  <View style={styles.routeConnectorLine} />
-                  <View style={[styles.routeStopRow, { flexDirection: rowDir }]}>
-                    <View style={[styles.stopDot, { backgroundColor: PALETTE.gold }]} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.stopLabel, { textAlign }]}>{t('موقع العميل', 'Customer Dropoff')}</Text>
-                      <Text style={[styles.stopAddr, { textAlign }]}>{ord.deliveryAddressText}</Text>
-                    </View>
-                  </View>
-                </View>
-
-                <View style={[styles.collectBox, { flexDirection: rowDir }]}>
-                  <Text style={styles.muted}>{t('التحصيل من العميل', 'Collect from Customer')}</Text>
-                  <Text style={styles.collectAmount}>
-                    {formatMoneyApp(ord.totalAmount, lang, ord.currencyCode || 'YER')} · {ord.paymentMethod}
-                  </Text>
-                </View>
-
-                <View style={[styles.actionsWrap, { flexDirection: rowDir }]}>
-                  {ord.store && (
-                    <Pressable onPress={() => openNavigation(ord.store!.lat, ord.store!.lng)} style={[styles.outlineBtn, { flexDirection: rowDir, gap: 5 }]}>
-                      <Navigation color="#FAF9F7" size={14} />
-                      <Text style={styles.outlineBtnText}>{t('ملاحة للمتجر', 'Nav Store')}</Text>
-                    </Pressable>
-                  )}
-                  <Pressable onPress={() => openNavigation(ord.deliveryLat, ord.deliveryLng)} style={[styles.outlineBtn, { flexDirection: rowDir, gap: 5 }]}>
-                    <MapPin color={PALETTE.gold} size={14} />
-                    <Text style={styles.outlineBtnText}>{t('ملاحة للعميل', 'Nav Customer')}</Text>
-                  </Pressable>
-                  <Pressable onPress={() => openOrderChat(ord)} style={[styles.outlineBtn, { flexDirection: rowDir, gap: 5 }]}>
-                    <MessageCircle color="#FAF9F7" size={14} />
-                    <Text style={styles.outlineBtnText}>{t('محادثة', 'Chat')}</Text>
-                  </Pressable>
-                </View>
-
-                {ord.status === 'COURIER_ASSIGNED' && (
-                  <Pressable
-                    onPress={async () => {
-                      try {
-                        await mobileApi(`/api/driver/orders/${ord.id}/status`, { method: 'POST', body: { status: 'PICKED_UP' } });
-                        await onReload();
-                      } catch (err) {
-                        onMessage((err as Error).message);
-                      }
-                    }}
-                    style={styles.goldBtn}
-                  >
-                    <Text style={styles.goldBtnText}>{t('تم استلام الطلب من المتجر', 'Confirm Pickup from Store')}</Text>
-                  </Pressable>
+                  ))
                 )}
-                {ord.status === 'PICKED_UP' && (
-                  <Pressable
-                    onPress={async () => {
-                      try {
-                        await mobileApi(`/api/driver/orders/${ord.id}/status`, { method: 'POST', body: { status: 'ON_THE_WAY' } });
-                        await onReload();
-                      } catch (err) {
-                        onMessage((err as Error).message);
-                      }
-                    }}
-                    style={styles.goldBtn}
-                  >
-                    <Text style={styles.goldBtnText}>{t('بدء التوصيل (في الطريق للعميل)', 'Start Trip (On The Way)')}</Text>
-                  </Pressable>
-                )}
-                {ord.status === 'ON_THE_WAY' && (
-                  <Pressable
-                    onPress={() => {
-                      setHandoverOrder(ord);
-                      setDeliveryOtp('');
-                      setProofPhotoUrl('');
-                      setProofNote('');
-                    }}
-                    style={styles.goldBtn}
-                  >
-                    <Text style={styles.goldBtnText}>{t('تأكيد التسليم للعميل (OTP / إثبات)', 'Complete Delivery (OTP & Proof)')}</Text>
-                  </Pressable>
-                )}
-              </View>
-            ))}
+              </>
+            )}
           </View>
         )}
 
         {tab === 'map' && (
           <View style={styles.section}>
             <Text style={[styles.title, { textAlign }]}>{t('رادار الموقع والملاحة الميدانية', 'GPS Radar & Live Navigation')}</Text>
+
+            <View style={[styles.radarBadgesRow, { flexDirection: rowDir }]}>
+              <View style={styles.radarStatusPill}>
+                <Text style={styles.radarStatusText}>
+                  GPS: {gpsPermission === 'granted' ? t('مصرح به', 'Granted') : gpsPermission === 'denied' ? t('مرفوض', 'Denied') : t('فحص...', 'Check')}
+                </Text>
+              </View>
+              <View style={styles.radarStatusPill}>
+                <Text style={styles.radarStatusText}>
+                  {driver.isOnline ? t('الخادم: متصل', 'Server: Online') : t('الخادم: متوقف', 'Server: Offline')}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.trafficNoticeBox}>
+              <AlertTriangle color={PALETTE.gold} size={16} />
+              <Text style={[styles.muted, { flex: 1, textAlign }]}>
+                {t(
+                  'ملاحظة حركة المرور: لا تتوفر تغذية ازدحام مروري حية في هذا النطاق؛ يتم عرض الإحداثيات الفعلية ومسار النقاط فقط دون تقدير زمني مختلق.',
+                  'Traffic Notice: Live traffic congestion telemetry is not connected in this region; real GPS coordinates and stops are shown without fabricated ETA.',
+                )}
+              </Text>
+            </View>
 
             <View style={styles.telemetryHero}>
               <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
@@ -675,6 +818,14 @@ export function DriverWorkspace({
                 <Text style={[styles.cardTitle, { textAlign }]}>
                   {t('ملاحة المهمة النشطة', 'Active Route Navigation')} #{primaryActiveOrder.orderNumber}
                 </Text>
+                {primaryActiveOrder.store && (
+                  <Text style={[styles.muted, { textAlign }]}>
+                    {t('نقطة الاستلام:', 'Pickup:')} {primaryActiveOrder.store.lat.toFixed(5)}, {primaryActiveOrder.store.lng.toFixed(5)}
+                  </Text>
+                )}
+                <Text style={[styles.muted, { textAlign }]}>
+                  {t('نقطة التسليم:', 'Dropoff:')} {primaryActiveOrder.deliveryLat.toFixed(5)}, {primaryActiveOrder.deliveryLng.toFixed(5)}
+                </Text>
                 <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
                   {primaryActiveOrder.store && (
                     <Pressable
@@ -705,18 +856,48 @@ export function DriverWorkspace({
               <Text style={[styles.walletBig, { textAlign }]}>{formatMoneyApp(walletBalance, lang, 'YER')}</Text>
 
               {earnings && (
-                <View style={[styles.earnStatsGrid, { flexDirection: rowDir }]}>
-                  <View style={styles.earnStatBox}>
-                    <Text style={styles.earnStatLabel}>{t('إجمالي الأرباح', 'Total Earned')}</Text>
-                    <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.totalEarnings, lang, 'YER')}</Text>
+                <View style={{ gap: 8, marginTop: 4 }}>
+                  <View style={[styles.earnStatsGrid, { flexDirection: rowDir }]}>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('أرباح اليوم', 'Today')}</Text>
+                      <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.todayEarnings, lang, 'YER')}</Text>
+                    </View>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('أرباح الأسبوع', 'This Week')}</Text>
+                      <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.weekEarnings, lang, 'YER')}</Text>
+                    </View>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('أرباح الشهر', 'This Month')}</Text>
+                      <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.monthEarnings, lang, 'YER')}</Text>
+                    </View>
                   </View>
-                  <View style={styles.earnStatBox}>
-                    <Text style={styles.earnStatLabel}>{t('نقداً (COD)', 'COD Held')}</Text>
-                    <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.codCollected, lang, 'YER')}</Text>
+
+                  <View style={[styles.earnStatsGrid, { flexDirection: rowDir }]}>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('إجمالي الأرباح', 'Total Earned')}</Text>
+                      <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.totalEarnings, lang, 'YER')}</Text>
+                    </View>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('نقداً (COD)', 'COD Held')}</Text>
+                      <Text style={styles.earnStatVal}>{formatMoneyApp(earnings.codCollected, lang, 'YER')}</Text>
+                    </View>
                   </View>
-                  <View style={styles.earnStatBox}>
-                    <Text style={styles.earnStatLabel}>{t('الرحلات', 'Trips')}</Text>
-                    <Text style={styles.earnStatVal}>{earnings.totalDeliveries}</Text>
+
+                  <View style={[styles.earnStatsGrid, { flexDirection: rowDir }]}>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('الرحلات المكتملة', 'Completed')}</Text>
+                      <Text style={styles.earnStatVal}>{earnings.totalDeliveries}</Text>
+                    </View>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('الملغاة', 'Cancelled')}</Text>
+                      <Text style={styles.earnStatVal}>{earnings.cancelledCount}</Text>
+                    </View>
+                    <View style={styles.earnStatBox}>
+                      <Text style={styles.earnStatLabel}>{t('متوسط التوصيل', 'Avg Time')}</Text>
+                      <Text style={styles.earnStatVal}>
+                        {earnings.avgDeliveryMinutes > 0 ? `${earnings.avgDeliveryMinutes} ${t('د', 'm')}` : '—'}
+                      </Text>
+                    </View>
                   </View>
                 </View>
               )}
@@ -847,7 +1028,7 @@ export function DriverWorkspace({
                   onChangeText={setPushTokenInput}
                   placeholder="FCM Push Token"
                   placeholderTextColor="#9CA3AF"
-                  style={[styles.input, { flex: 1, marginBottom: 0, textAlign: 'left' }]}
+                  style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign: 'left' }]}
                 />
                 <Pressable
                   onPress={async () => {
@@ -881,6 +1062,28 @@ export function DriverWorkspace({
 
             <View style={styles.card}>
               <Text style={[styles.cardTitle, { textAlign }]}>{t('الدعم الفني للمندوبين', 'Driver Support Desk')}</Text>
+              <View style={[styles.actionsWrap, { flexDirection: rowDir }]}>
+                {[
+                  { id: 'OFFER', ar: 'مشكلة في قبول المهمة', en: 'Offer Issue' },
+                  { id: 'STORE', ar: 'مشكلة في المتجر', en: 'Store Issue' },
+                  { id: 'ACCESS', ar: 'تعذر الوصول', en: 'Unreachable' },
+                  { id: 'GPS', ar: 'مشكلة GPS', en: 'GPS Issue' },
+                  { id: 'DELIVERY', ar: 'مشكلة في التسليم', en: 'Handover Issue' },
+                  { id: 'EARNINGS', ar: 'مشكلة في الأرباح', en: 'Earnings Issue' },
+                ].map((cat) => {
+                  const label = isAr ? cat.ar : cat.en;
+                  const active = supportIssueType === label;
+                  return (
+                    <Pressable
+                      key={cat.id}
+                      onPress={() => setSupportIssueType(active ? '' : label)}
+                      style={[styles.outlineBtn, active && { borderColor: PALETTE.gold, backgroundColor: '#1E1B12' }]}
+                    >
+                      <Text style={[styles.outlineBtnText, active && { color: PALETTE.gold }]}>{label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
               <TextInput
                 value={supportForm.subject}
                 onChangeText={(v) => setSupportForm({ ...supportForm, subject: v })}
@@ -898,7 +1101,14 @@ export function DriverWorkspace({
               <Pressable
                 onPress={async () => {
                   try {
-                    await mobileApi('/api/support/tickets', { method: 'POST', body: supportForm });
+                    const combinedSubject = supportIssueType
+                      ? `[${supportIssueType}] ${supportForm.subject.trim() || supportIssueType}`
+                      : supportForm.subject.trim();
+                    await mobileApi('/api/support/tickets', {
+                      method: 'POST',
+                      body: { subject: combinedSubject, message: supportForm.message },
+                    });
+                    setSupportIssueType('');
                     setSupportForm({ subject: '', message: '' });
                     onMessage(t('تم إرسال طلب الدعم بنجاح', 'Support ticket sent'));
                   } catch (err) {
@@ -1021,12 +1231,74 @@ export function DriverWorkspace({
                 onChangeText={setChatInput}
                 placeholder={t('اكتب رسالة...', 'Write message...')}
                 placeholderTextColor="#9CA3AF"
-                style={[styles.input, { flex: 1, marginBottom: 0, textAlign }]}
+                style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign }]}
               />
               <Pressable onPress={sendOrderChat} style={styles.goldBtn}>
                 <Send color={PALETTE.obsidian} size={17} />
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Offer Rejection Reason Modal */}
+      <Modal visible={Boolean(rejectOfferTarget)} animationType="slide" transparent>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.dragHandle} />
+            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+              <Text style={styles.cardTitle}>{t('سبب رفض عرض التوصيل', 'Decline Offer Reason')}</Text>
+              <Pressable onPress={() => setRejectOfferTarget(null)} style={styles.closeTouch}>
+                <X color="#9CA3AF" size={20} />
+              </Pressable>
+            </View>
+            <View style={[styles.actionsWrap, { flexDirection: rowDir }]}>
+              {[
+                { id: 'FAR', ar: 'مسافة بعيدة', en: 'Distance too far' },
+                { id: 'TRAFFIC', ar: 'ازدحام / عطل', en: 'Traffic / Vehicle issue' },
+                { id: 'SHIFT', ar: 'انتهاء الدوام', en: 'End of shift' },
+                { id: 'OTHER', ar: 'سبب آخر', en: 'Other reason' },
+              ].map((r) => {
+                const label = isAr ? r.ar : r.en;
+                const active = rejectReasonPreset === label;
+                return (
+                  <Pressable
+                    key={r.id}
+                    onPress={() => setRejectReasonPreset(label)}
+                    style={[styles.outlineBtn, active && { borderColor: PALETTE.gold, backgroundColor: '#1E1B12' }]}
+                  >
+                    <Text style={[styles.outlineBtnText, active && { color: PALETTE.gold }]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <TextInput
+              value={rejectReasonCustom}
+              onChangeText={setRejectReasonCustom}
+              placeholder={t('تفاصيل إضافية (اختياري)', 'Additional details (optional)')}
+              placeholderTextColor="#9CA3AF"
+              style={[styles.input, { textAlign }]}
+            />
+            <Pressable
+              onPress={async () => {
+                if (!rejectOfferTarget) return;
+                const finalReason = [rejectReasonPreset, rejectReasonCustom.trim()].filter(Boolean).join(' - ') || 'Declined by courier';
+                try {
+                  await mobileApi(`/api/driver/offers/${rejectOfferTarget.id}/reject`, {
+                    method: 'POST',
+                    body: { reason: finalReason },
+                  });
+                  setRejectOfferTarget(null);
+                  await onReload();
+                  onMessage(t('تم تسجيل رفض العرض وإعادة توجيه الطلب', 'Offer declined & order re-dispatched'));
+                } catch (err) {
+                  onMessage((err as Error).message);
+                }
+              }}
+              style={styles.rejectBtn}
+            >
+              <Text style={styles.rejectBtnText}>{t('تأكيد رفض العرض', 'Confirm Decline')}</Text>
+            </Pressable>
           </View>
         </View>
       </Modal>
@@ -1142,6 +1414,41 @@ const styles = StyleSheet.create({
   collectAmount: { color: '#FAF9F7', fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
 
   // Radar & Map
+  radarBadgesRow: { gap: 8, flexWrap: 'wrap' },
+  radarStatusPill: {
+    backgroundColor: PALETTE.obsidianSurface,
+    borderWidth: 1,
+    borderColor: PALETTE.obsidianBorder,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  radarStatusText: { color: '#FAF9F7', fontSize: 11, fontWeight: '700' },
+  trafficNoticeBox: {
+    backgroundColor: '#1B1912',
+    borderWidth: 1,
+    borderColor: '#4A3D17',
+    borderRadius: 14,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  subTabsRow: { gap: 8 },
+  subTabBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 11,
+    backgroundColor: PALETTE.obsidianSurface,
+    borderWidth: 1,
+    borderColor: PALETTE.obsidianBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+  },
+  subTabBtnActive: { backgroundColor: PALETTE.goldBtn, borderColor: PALETTE.goldBtn },
+  subTabText: { color: '#D1D5DB', fontSize: 12, fontWeight: '700' },
+  subTabTextActive: { color: PALETTE.obsidian, fontWeight: '800' },
   telemetryHero: {
     backgroundColor: PALETTE.obsidianSurface,
     borderRadius: 18,

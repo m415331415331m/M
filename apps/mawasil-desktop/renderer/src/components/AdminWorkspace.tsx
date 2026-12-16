@@ -7,6 +7,7 @@ import {
   FileText,
   LayoutDashboard,
   MapPin,
+  Menu,
   MessageSquare,
   Settings,
   TicketPercent,
@@ -56,6 +57,8 @@ export function AdminWorkspace({
   const defaultLng = siteConfig?.deliveryDefaults.defaultLng ?? 44.191;
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
   const [dashboard, setDashboard] = useState<Record<string, any> | null>(null);
   const [liveOps, setLiveOps] = useState<{
     activeOrders: Array<{ id: number; orderNumber: string; status: string; deliveryAddressText: string }>;
@@ -163,43 +166,55 @@ export function AdminWorkspace({
 
   return (
     <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      <aside style={{ width: 245, borderInlineEnd: '1px solid #262932', padding: 16, display: 'grid', gap: 6, alignContent: 'start' }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#D4AF37', padding: '4px 8px', textTransform: 'uppercase' }}>
-          {t('إدارة العمليات المركزية', 'Operations Admin')}
-        </div>
-        {navItems.map((it) => {
-          const IconComp = it.Icon;
-          const active = tab === it.id;
-          return (
-            <button
-              key={it.id}
-              type="button"
-              onClick={() => setTab(it.id)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                textAlign: 'start',
-                padding: '9px 12px',
-                borderRadius: 8,
-                border: 'none',
-                cursor: 'pointer',
-                fontSize: 13,
-                background: active ? '#C59B27' : 'transparent',
-                color: active ? '#0D0E11' : '#D1D5DB',
-                fontWeight: active ? 700 : 500,
-              }}
-            >
-              <IconComp size={15} />
-              <span>{isAr ? it.ar : it.en}</span>
-            </button>
-          );
-        })}
-      </aside>
+      {!sidebarCollapsed && (
+        <aside style={{ width: 245, borderInlineEnd: '1px solid #262932', padding: 16, display: 'grid', gap: 6, alignContent: 'start' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#D4AF37', padding: '4px 8px', textTransform: 'uppercase' }}>
+            {t('إدارة العمليات المركزية', 'Operations Admin')}
+          </div>
+          {navItems.map((it) => {
+            const IconComp = it.Icon;
+            const active = tab === it.id;
+            return (
+              <button
+                key={it.id}
+                type="button"
+                onClick={() => setTab(it.id)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  textAlign: 'start',
+                  padding: '9px 12px',
+                  borderRadius: 8,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  background: active ? '#C59B27' : 'transparent',
+                  color: active ? '#0D0E11' : '#D1D5DB',
+                  fontWeight: active ? 700 : 500,
+                }}
+              >
+                <IconComp size={15} />
+                <span>{isAr ? it.ar : it.en}</span>
+              </button>
+            );
+          })}
+        </aside>
+      )}
 
       <main style={{ flex: 1, padding: 24, overflowY: 'auto', display: 'grid', gap: 16, alignContent: 'start' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ fontSize: 12, color: '#9CA3AF' }}>{defaultCity} · {currency}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              style={{ padding: '6px 10px', background: '#1F2937', color: '#D4AF37', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}
+            >
+              <Menu size={14} />
+              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Menu') : t('طي القائمة', 'Collapse')}</span>
+            </button>
+            <div style={{ fontSize: 12, color: '#9CA3AF' }}>{defaultCity} · {currency}</div>
+          </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" onClick={handleExportCsv} style={{ padding: '7px 12px', background: '#1F2937', color: '#D4AF37', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
               {t('تصدير CSV', 'Export CSV')}
@@ -261,10 +276,33 @@ export function AdminWorkspace({
 
         {dashboard && tab === 'orders' && (
           <div style={{ display: 'grid', gap: 10 }}>
-            {dashboard.orders.length === 0 ? (
-              <div style={cardStyle}>{t('لا توجد طلبات مسجلة.', 'No orders recorded.')}</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {['ALL', 'PENDING', 'PREPARING', 'READY_FOR_PICKUP', 'COURIER_ASSIGNED', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setOrderStatusFilter(st)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    border: '1px solid #374151',
+                    background: orderStatusFilter === st ? '#C59B27' : '#16181D',
+                    color: orderStatusFilter === st ? '#0D0E11' : '#D1D5DB',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+            {dashboard.orders.filter((o: Record<string, any>) => orderStatusFilter === 'ALL' || o.status === orderStatusFilter).length === 0 ? (
+              <div style={cardStyle}>{t('لا توجد طلبات مسجلة في هذا التصنيف.', 'No orders recorded in this filter.')}</div>
             ) : (
-              dashboard.orders.map((ord: Record<string, any>) => (
+              dashboard.orders
+                .filter((o: Record<string, any>) => orderStatusFilter === 'ALL' || o.status === orderStatusFilter)
+                .map((ord: Record<string, any>) => (
                 <div key={ord.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
                   <div>
                     <div style={{ fontWeight: 700 }}>{ord.orderNumber} · {ord.status}</div>
@@ -320,10 +358,12 @@ export function AdminWorkspace({
 
             <h3 style={{ margin: 0 }}>{t('اعتماد المندوبين', 'Driver Approvals')}</h3>
             {dashboard.drivers.map((d: Record<string, any>) => (
-              <div key={d.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div key={d.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span>{d.fullName} — {d.plateNumber} ({d.verificationStatus})</span>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'NEEDS_MORE_INFO' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('استكمال وثائق', 'Request Info')}</button>
+                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'SUSPENDED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#4B5563', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('تعليق', 'Suspend')}</button>
                   <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
                 </div>
               </div>
