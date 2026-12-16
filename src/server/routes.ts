@@ -589,7 +589,8 @@ export function createApiRouter() {
     }
 
     const isEmailInput = identifierLower.includes('@');
-    const normalizedPhoneDigits = rawIdentifier.replace(/[\s-]/g, '');
+    const rawDigits = rawIdentifier.replace(/[^0-9]/g, '');
+    const localPhoneDigits = rawDigits.replace(/^(00967|967|0)/, '');
     const rows = await db
       .select({
         user: users,
@@ -600,7 +601,13 @@ export function createApiRouter() {
       .where(
         isEmailInput
           ? eq(users.email, identifierLower)
-          : sql`(${users.email} = ${identifierLower} OR replace(replace(${users.phone}, ' ', ''), '-', '') = ${normalizedPhoneDigits})`,
+          : localPhoneDigits.length >= 7
+            ? sql`(
+                ${users.email} = ${identifierLower}
+                OR regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
+                OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localPhoneDigits}
+              )`
+            : eq(users.email, identifierLower),
       )
       .limit(1);
 

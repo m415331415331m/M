@@ -14,6 +14,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Bell, Crown, LogOut, ShoppingBag, X } from 'lucide-react-native';
 import appConfig from './app.json';
 import { getMobileToken, getOfflineGpsQueue, mobileApi, setMobileToken } from './src/api/client';
+import { AuthGate } from './src/screens/AuthGate';
 import { CustomerWorkspace } from './src/screens/CustomerWorkspace';
 import { DriverPendingScreen } from './src/screens/DriverPendingScreen';
 import { DriverWorkspace } from './src/screens/DriverWorkspace';
@@ -96,15 +97,15 @@ export default function App() {
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
 
   const loadAll = useCallback(async () => {
+    let authenticatedUser: AuthUser | null = null;
     try {
       const [cfg, zonesRes] = await Promise.all([
-        mobileApi<SiteConfig>('/api/public/site-config'),
-        mobileApi<{ zones: DeliveryZone[] }>('/api/public/zones'),
+        mobileApi<SiteConfig>('/api/public/site-config').catch(() => null),
+        mobileApi<{ zones: DeliveryZone[] }>('/api/public/zones').catch(() => null),
       ]);
-      setSiteConfig(cfg);
-      setZones(zonesRes.zones ?? []);
+      if (cfg) setSiteConfig(cfg);
+      if (zonesRes?.zones) setZones(zonesRes.zones);
 
-      let authenticatedUser: AuthUser | null = null;
       let userAddresses: Address[] = [];
       const existingToken = await getMobileToken();
       if (existingToken) {
@@ -169,7 +170,7 @@ export default function App() {
           setWalletTxs([]);
           setDriverReviews([]);
         }
-      } else {
+      } else if (authenticatedUser) {
         setDriver(null);
         const params = new URLSearchParams();
         if (categoryFilter !== 'all') params.set('type', categoryFilter);
@@ -181,38 +182,40 @@ export default function App() {
         const searchRes = await mobileApi<{ stores: Store[] }>(`/api/public/search?${params.toString()}`);
         setStores(searchRes.stores ?? []);
 
-        if (authenticatedUser) {
-          setAddresses(userAddresses);
-          const [ordRes, favRes, notifRes, walletRes, sessRes, ticketRes] = await Promise.all([
-            mobileApi<{ orders: CustomerOrder[] }>('/api/customer/orders'),
-            mobileApi<{ favorites: Store[] }>('/api/customer/favorites'),
-            mobileApi<{ notifications: NotificationItem[] }>('/api/notifications'),
-            mobileApi<{ wallet: { balance: string }; loyaltyPoints: number; transactions: WalletTx[] }>('/api/customer/wallet'),
-            mobileApi<{ sessions: SessionRecord[] }>('/api/auth/sessions'),
-            mobileApi<{ tickets: typeof tickets }>('/api/support/tickets'),
-          ]);
-          setCustomerOrders(ordRes.orders ?? []);
-          setFavorites(favRes.favorites ?? []);
-          setNotifications(notifRes.notifications ?? []);
-          setWalletBalance(Number(walletRes.wallet?.balance ?? 0));
-          setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
-          setWalletTxs(walletRes.transactions ?? []);
-          setSessionsList(sessRes.sessions ?? []);
-          setTickets(ticketRes.tickets ?? []);
-        } else {
-          setAddresses([]);
-          setCustomerOrders([]);
-          setFavorites([]);
-          setNotifications([]);
-          setWalletBalance(0);
-          setLoyaltyPoints(0);
-          setWalletTxs([]);
-          setSessionsList([]);
-          setTickets([]);
-        }
+        setAddresses(userAddresses);
+        const [ordRes, favRes, notifRes, walletRes, sessRes, ticketRes] = await Promise.all([
+          mobileApi<{ orders: CustomerOrder[] }>('/api/customer/orders'),
+          mobileApi<{ favorites: Store[] }>('/api/customer/favorites'),
+          mobileApi<{ notifications: NotificationItem[] }>('/api/notifications'),
+          mobileApi<{ wallet: { balance: string }; loyaltyPoints: number; transactions: WalletTx[] }>('/api/customer/wallet'),
+          mobileApi<{ sessions: SessionRecord[] }>('/api/auth/sessions'),
+          mobileApi<{ tickets: typeof tickets }>('/api/support/tickets'),
+        ]);
+        setCustomerOrders(ordRes.orders ?? []);
+        setFavorites(favRes.favorites ?? []);
+        setNotifications(notifRes.notifications ?? []);
+        setWalletBalance(Number(walletRes.wallet?.balance ?? 0));
+        setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
+        setWalletTxs(walletRes.transactions ?? []);
+        setSessionsList(sessRes.sessions ?? []);
+        setTickets(ticketRes.tickets ?? []);
+      } else {
+        setDriver(null);
+        setStores([]);
+        setAddresses([]);
+        setCustomerOrders([]);
+        setFavorites([]);
+        setNotifications([]);
+        setWalletBalance(0);
+        setLoyaltyPoints(0);
+        setWalletTxs([]);
+        setSessionsList([]);
+        setTickets([]);
       }
     } catch (err) {
-      setMessage((err as Error).message);
+      if (authenticatedUser) {
+        setMessage((err as Error).message);
+      }
     } finally {
       setLoading(false);
     }
@@ -296,7 +299,7 @@ export default function App() {
                   : t('مندوب توصيل · غير متصل', 'Courier · Offline')
                 : user
                   ? `${user.fullName} · ${selectedCity || siteConfig?.deliveryDefaults.defaultCity || t('صنعاء', 'Sanaa')}`
-                  : t('التسوق والتوصيل الفاخر', 'Luxury Commerce & Delivery')}
+                  : t('بوابة تسجيل الدخول', 'Account Sign In')}
             </Text>
           </View>
         </View>
@@ -328,7 +331,7 @@ export default function App() {
             <Text style={styles.langBtnText}>{isAr ? 'EN' : 'AR'}</Text>
           </Pressable>
 
-          {!isDriverMode && (
+          {user && !isDriverMode && (
             <Pressable
               onPress={() => setCartModalVisible(true)}
               style={[styles.cartBtn, totalCartItems === 0 && styles.cartBtnIdle]}
@@ -381,9 +384,23 @@ export default function App() {
         <View style={styles.centerBox}>
           <ActivityIndicator color={PALETTE.goldBtn} size="large" />
           <Text style={[styles.loadingCaption, isDriverMode && { color: '#9CA3AF' }]}>
-            {t('جاري الاتصال بالخادم وتحديث البيانات...', 'Syncing live server state...')}
+            {t('جاري تجهيز حسابك...', 'Loading your account...')}
           </Text>
         </View>
+      ) : !user ? (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.authScrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          <AuthGate
+            lang={lang}
+            siteConfig={siteConfig}
+            zones={zones}
+            onAuthenticated={loadAll}
+            onMessage={setMessage}
+          />
+        </ScrollView>
       ) : isDriverMode && driver ? (
         isDriverApproved ? (
           <DriverWorkspace
@@ -629,6 +646,7 @@ const styles = StyleSheet.create({
   toastTextError: { color: '#FECACA' },
   centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingCaption: { color: PALETTE.inkMuted, fontSize: 13, fontWeight: '600' },
+  authScrollContent: { padding: 14, paddingBottom: 36, flexGrow: 1, justifyContent: 'center' },
 
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', justifyContent: 'flex-end' },
   modalSheet: {

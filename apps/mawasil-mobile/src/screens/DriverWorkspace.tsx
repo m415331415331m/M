@@ -116,7 +116,6 @@ export function DriverWorkspace({
   const [gpsPermission, setGpsPermission] = useState<'granted' | 'denied' | 'unknown'>('unknown');
   const [tasksSubTab, setTasksSubTab] = useState<'OFFERS' | 'ACTIVE' | 'COMPLETED'>('OFFERS');
   const [docType, setDocType] = useState('NATIONAL_ID');
-  const [pushTokenInput, setPushTokenInput] = useState('');
   const [supportIssueType, setSupportIssueType] = useState('');
   const [supportForm, setSupportForm] = useState({ subject: '', message: '' });
 
@@ -196,7 +195,7 @@ export function DriverWorkspace({
       await flushOfflineGpsQueue();
       await mobileApi('/api/driver/location', { method: 'POST', body: point });
       await onReload();
-      onMessage(t('تم إرسال إحداثيات GPS الفعلية إلى الخادم بنجاح', 'Live GPS coordinates synced to server'));
+      onMessage(t('تم تحديث موقعك الحالي بنجاح', 'Location updated successfully'));
     } catch {
       const count = await pushOfflineGpsPoint(point);
       setOfflineQueueCount(count);
@@ -752,7 +751,7 @@ export function DriverWorkspace({
               </View>
               <View style={styles.radarStatusPill}>
                 <Text style={styles.radarStatusText}>
-                  {driver.isOnline ? t('الخادم: متصل', 'Server: Online') : t('الخادم: متوقف', 'Server: Offline')}
+                  {driver.isOnline ? t('الحالة: متصل', 'Status: Online') : t('الحالة: غير متصل', 'Status: Offline')}
                 </Text>
               </View>
             </View>
@@ -1003,7 +1002,7 @@ export function DriverWorkspace({
             </View>
 
             <View style={styles.card}>
-              <Text style={[styles.cardTitle, { textAlign }]}>{t('الجلسات النشطة وإشعارات الجهاز', 'Sessions & Push Token')}</Text>
+              <Text style={[styles.cardTitle, { textAlign }]}>{t('الجلسات النشطة والأمان', 'Active Sessions & Security')}</Text>
               {sessionsList.slice(0, 4).map((s) => (
                 <View key={s.id} style={[styles.rowBetween, { flexDirection: rowDir }]}>
                   <Text style={styles.muted}>
@@ -1022,28 +1021,6 @@ export function DriverWorkspace({
                   )}
                 </View>
               ))}
-              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-                <TextInput
-                  value={pushTokenInput}
-                  onChangeText={setPushTokenInput}
-                  placeholder="FCM Push Token"
-                  placeholderTextColor="#9CA3AF"
-                  style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign: 'left' }]}
-                />
-                <Pressable
-                  onPress={async () => {
-                    if (!pushTokenInput.trim()) return;
-                    await mobileApi('/api/notifications/push-token', {
-                      method: 'POST',
-                      body: { appId: 'com.mawasil.app', token: pushTokenInput.trim(), platform: 'android' },
-                    });
-                    onMessage(t('تم تسجيل رمز الإشعارات', 'Push token saved'));
-                  }}
-                  style={styles.goldBtn}
-                >
-                  <Text style={styles.goldBtnText}>{t('حفظ', 'Save')}</Text>
-                </Pressable>
-              </View>
             </View>
 
             <View style={styles.card}>

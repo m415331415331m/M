@@ -199,22 +199,9 @@ export default function DesktopApp() {
 
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           {user && (
-            <>
-              <span style={{ fontSize: 12, color: '#9CA3AF' }}>
-                {user.fullName} ({user.roleCode})
-              </span>
-              <span
-                style={{
-                  fontSize: 11,
-                  padding: '4px 10px',
-                  borderRadius: 6,
-                  background: wsConnected ? '#064E3B' : '#374151',
-                  color: '#FAF9F7',
-                }}
-              >
-                {wsConnected ? t('متصل لحظياً', 'Live WS') : t('إعادة اتصال', 'Reconnecting')}
-              </span>
-            </>
+            <span style={{ fontSize: 12, color: '#9CA3AF' }}>
+              {user.fullName} ({user.roleCode})
+            </span>
           )}
           <button
             type="button"
@@ -275,7 +262,7 @@ export default function DesktopApp() {
             setError('');
             setToken(tok);
             setUser(usr);
-            setStatusMsg(t('تم الاتصال بمنظومة مواصل بنجاح', 'Connected to MAWASIL Central Server'));
+            setStatusMsg(t('تم تسجيل الدخول بنجاح', 'Signed in successfully'));
           }}
         />
       ) : isMerchantRole ? (

@@ -292,6 +292,13 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(phoneLogin.status, 200, 'Normalized phone login must succeed');
     assert.equal(phoneLogin.data.user.id, custAReg.data.user.id);
 
+    const localPhoneLogin = await api<{ token: string; user: { id: number } }>('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '770001111', password: 'Password123!', expectedPortal: 'MOBILE' },
+    });
+    assert.equal(localPhoneLogin.status, 200, 'Local Yemen phone login without +967 prefix must succeed');
+    assert.equal(localPhoneLogin.data.user.id, custAReg.data.user.id);
+
     // 4. Hardened Upload Validation + Merchant Onboarding + KYC + Approval
     const badUpload = await api('/api/uploads', {
       method: 'POST',

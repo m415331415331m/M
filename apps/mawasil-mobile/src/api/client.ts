@@ -16,6 +16,9 @@ export function resolveApiBaseUrl(): string {
     if (host === 'localhost' || host === '127.0.0.1') {
       return 'http://localhost:3000';
     }
+    if (host.endsWith('.run.app')) {
+      return window.location.origin;
+    }
   }
 
   const extraUrl = (Constants.expoConfig?.extra as { apiBaseUrl?: string } | undefined)?.apiBaseUrl?.trim();
@@ -117,15 +120,24 @@ export async function mobileApi<T>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${baseUrl}${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new Error('تعذر إتمام الاتصال حالياً، يرجى التحقق من الشبكة والمحاولة مرة أخرى');
+  }
 
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; errorAr?: string };
   if (!res.ok) {
-    throw new Error(data.errorAr || data.error || `HTTP ${res.status}`);
+    throw new Error(
+      data.errorAr ||
+        data.error ||
+        'تعذر إتمام الطلب، يرجى التحقق من البيانات والمحاولة مرة أخرى',
+    );
   }
   return data;
 }

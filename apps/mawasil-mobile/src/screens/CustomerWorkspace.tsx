@@ -200,7 +200,6 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
 
   const [otpPhone, setOtpPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [pushTokenInput, setPushTokenInput] = useState('');
   const [editingAddressId, setEditingAddressId] = useState<number | null>(null);
   const [newAddress, setNewAddress] = useState({
     label: isAr ? 'المنزل' : 'Home',
@@ -1573,7 +1572,7 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                   </View>
 
                   <View style={styles.card}>
-                    <Text style={[styles.cardTitle, { textAlign }]}>{t('الجلسات النشطة وإشعارات الجهاز', 'Active Sessions & Push Token')}</Text>
+                    <Text style={[styles.cardTitle, { textAlign }]}>{t('الجلسات النشطة والأمان', 'Active Sessions & Security')}</Text>
                     {sessionsList.slice(0, 4).map((s) => (
                       <View key={s.id} style={[styles.rowBetween, { flexDirection: rowDir }]}>
                         <Text style={styles.muted}>
@@ -1592,28 +1591,6 @@ export function CustomerWorkspace(props: CustomerWorkspaceProps) {
                         )}
                       </View>
                     ))}
-                    <View style={[styles.rowBetween, { flexDirection: rowDir, marginTop: 4 }]}>
-                      <TextInput
-                        value={pushTokenInput}
-                        onChangeText={setPushTokenInput}
-                        placeholder="FCM / Expo Push Token"
-                        placeholderTextColor="#9CA3AF"
-                        style={[styles.input, { flex: 1, minWidth: 0, marginBottom: 0, textAlign: 'left' }]}
-                      />
-                      <Pressable
-                        onPress={async () => {
-                          if (!pushTokenInput.trim()) return;
-                          await mobileApi('/api/notifications/push-token', {
-                            method: 'POST',
-                            body: { appId: 'com.mawasil.app', token: pushTokenInput.trim(), platform: 'android' },
-                          });
-                          onMessage(t('تم تسجيل رمز إشعارات الجهاز', 'Push token registered'));
-                        }}
-                        style={styles.darkBtn}
-                      >
-                        <Text style={styles.darkBtnText}>{t('حفظ', 'Save')}</Text>
-                      </Pressable>
-                    </View>
                   </View>
 
                   <View style={styles.card}>

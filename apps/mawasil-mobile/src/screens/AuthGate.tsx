@@ -114,7 +114,7 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
         });
         await setMobileToken(res.token);
         await onAuthenticated();
-        onMessage(t('تم تسجيل الدخول والاتصال بالخادم بنجاح', 'Signed in and connected to live server'));
+        onMessage(t('تم تسجيل الدخول بنجاح', 'Signed in successfully'));
       } else if (authMode === 'register') {
         const chosenZone = zones.find((z) => z.id === form.zoneId) ?? zones[0];
         const res = await mobileApi<{ token: string }>('/api/auth/register', {
@@ -141,7 +141,7 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
         await onAuthenticated();
         onMessage(
           regRole === 'DRIVER'
-            ? t('تم إنشاء حساب المندوب وإحالتك لبوابة توثيق الهوية (KYC)', 'Driver account created — proceed to KYC verification')
+            ? t('تم إنشاء حساب المندوب — يرجى استكمال توثيق الهوية', 'Driver account created — proceed to KYC verification')
             : t('تم إنشاء حساب العميل وتسجيل الدخول بنجاح', 'Customer account created & signed in'),
         );
       } else {
@@ -183,8 +183,8 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
           </Text>
           <Text style={[styles.heroSubtitle, { textAlign }]}>
             {t(
-              'يتعرف النظام تلقائياً على دور حسابك (عميل أو مندوب) ويصلك بالخادم المركزي لحظياً.',
-              'Automatically detects Customer or Courier accounts and syncs live with the central platform.',
+              'سجل دخولك بحساب العميل أو المندوب للوصول إلى خدمات مواصل جولد.',
+              'Sign in with your Customer or Courier account to access MAWASIL GOLD.',
             )}
           </Text>
         </View>
@@ -426,7 +426,11 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
           {authMode === 'forgot' && <KeyRound color={PALETTE.obsidian} size={17} />}
           <Text style={styles.primaryBtnText}>
             {submitting
-              ? t('جاري الاتصال بالخادم...', 'Connecting to server...')
+              ? authMode === 'login'
+                ? t('جاري تسجيل الدخول...', 'Signing in...')
+                : authMode === 'register'
+                  ? t('جاري إنشاء الحساب...', 'Creating account...')
+                  : t('جاري الإرسال...', 'Sending...')
               : authMode === 'login'
                 ? t('دخول للحساب', 'Sign In Now')
                 : authMode === 'register'
@@ -516,8 +520,8 @@ export function AuthGate({ lang, siteConfig, zones = [], onAuthenticated, onMess
             <ScrollView style={{ maxHeight: 300 }}>
               <Text style={[styles.termsBodyText, { textAlign }]}>
                 {t(
-                  '1. تستخدم منصة MAWASIL GOLD بيانات الحساب والموقع الجغرافي الحقيقي لتوصيل الطلبات والتحقق من هوية المندوبين (KYC) وضمان أمن المعاملات.\n\n2. تلتزم المنصة بحفظ جميع الطلبات والمحافظ والمدفوعات في الخادم المركزي المشفر دون مشاركة غير مصرح بها.\n\n3. يحق للعميل مراجعة وإدارة عناوين التوصيل والشكاوى، ويلتزم المندوب برفع الوثائق الحقيقية واستلام رمز التحقق (OTP) عند تسليم الطلبات.',
-                  '1. MAWASIL GOLD uses verified account details and real GPS coordinates solely for order fulfillment, courier KYC verification, and ledger security.\n\n2. All orders, wallets, and receipts are persisted on the central encrypted server without unauthorized third-party sharing.\n\n3. Customers control saved addresses and support tickets, while couriers submit valid KYC documents and verify handover OTP codes upon delivery.',
+                  '1. تستخدم منصة MAWASIL GOLD بيانات الحساب والموقع الجغرافي الحقيقي لتوصيل الطلبات والتحقق من هوية المندوبين (KYC) وضمان أمن المعاملات.\n\n2. تلتزم المنصة بحفظ جميع الطلبات والمحافظ والمدفوعات بشكل مشفر وآمن دون مشاركة غير مصرح بها.\n\n3. يحق للعميل مراجعة وإدارة عناوين التوصيل والشكاوى، ويلتزم المندوب برفع الوثائق الحقيقية واستلام رمز التحقق (OTP) عند تسليم الطلبات.',
+                  '1. MAWASIL GOLD uses verified account details and real GPS coordinates solely for order fulfillment, courier KYC verification, and ledger security.\n\n2. All orders, wallets, and receipts are stored securely with encryption and without unauthorized third-party sharing.\n\n3. Customers control saved addresses and support tickets, while couriers submit valid KYC documents and verify handover OTP codes upon delivery.',
                 )}
               </Text>
             </ScrollView>
