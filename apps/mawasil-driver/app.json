@@ -1,0 +1,74 @@
+{
+  "expo": {
+    "name": "MAWASIL Driver",
+    "slug": "mawasil-driver",
+    "version": "2.2.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "scheme": "mawasildriver",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0D0E11"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mawasil.driver",
+      "buildNumber": "4",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "مطلوب لتحديد موقع المندوب وتوجيه الطلبات القريبة في تطبيق مواصل للمندوبين.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "مطلوب لتتبع مسار التوصيل في الخلفية وإبلاغ العميل بوصول الطلب لحظياً.",
+        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع واستعادة كلمة المرور باستخدام بصمة الوجه أو الإصبع.",
+        "NSCameraUsageDescription": "لتصوير إثبات التسليم ووثائق التوثيق المطلوبة.",
+        "NSPhotoLibraryUsageDescription": "لاختيار صور الهوية ورخصة القيادة وإثباتات التسليم.",
+        "UIBackgroundModes": ["location", "fetch"],
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.mawasil.driver",
+      "versionCode": 4,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0D0E11"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "CAMERA",
+        "INTERNET"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/icon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "اسمح لتطبيق مواصل للمندوبين باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "اسمح لتطبيق مواصل للمندوبين بالوصول الدائم للموقع لتتبع رحلة التوصيل.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true
+        }
+      ]
+    ],
+    "extra": {
+      "apiUrl": "https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app"
+    }
+  }
+}

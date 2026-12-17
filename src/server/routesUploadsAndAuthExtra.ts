@@ -232,6 +232,26 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
     }
 
     const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
+    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
+      res.status(403).json({
+        errorCode: roleCode === 'DRIVER' ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY' : 'ADMIN_ACCOUNT_DESKTOP_ONLY',
+        error: 'This biometric credential is not a Customer account.',
+        errorAr: roleCode === 'DRIVER'
+          ? 'بصمة هذا الحساب تابعة لتطبيق المندوب (MAWASIL Driver) فقط.'
+          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط.',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
+      res.status(403).json({
+        errorCode: roleCode === 'CUSTOMER' ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY' : 'ADMIN_ACCOUNT_DESKTOP_ONLY',
+        error: 'This biometric credential is not a Driver account.',
+        errorAr: roleCode === 'CUSTOMER'
+          ? 'بصمة هذا الحساب تابعة لتطبيق العميل (MAWASIL Customer) فقط.'
+          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط.',
+      });
+      return;
+    }
     if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
       res.status(403).json({
         error: 'Management accounts use MAWASIL Desktop only',

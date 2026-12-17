@@ -1,0 +1,65 @@
+{
+  "expo": {
+    "name": "MAWASIL Customer",
+    "slug": "mawasil-customer",
+    "version": "2.2.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "scheme": "mawasilcustomer",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0D0E11"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mawasil.customer",
+      "buildNumber": "4",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة منك في مواصل للعملاء.",
+        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع واستعادة كلمة المرور باستخدام بصمة الوجه أو الإصبع.",
+        "NSPhotoLibraryUsageDescription": "لإرفاق الصور عند فتح تذكرة دعم أو متابعة طلب.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.mawasil.customer",
+      "versionCode": 4,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0D0E11"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "INTERNET"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/icon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "اسمح لتطبيق مواصل للعملاء باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "اسمح لتطبيق مواصل للعملاء بالوصول إلى موقعك لتحديد عنوان التوصيل بدقة."
+        }
+      ]
+    ],
+    "extra": {
+      "apiUrl": "https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app"
+    }
+  }
+}

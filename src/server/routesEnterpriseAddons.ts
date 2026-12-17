@@ -136,16 +136,40 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     });
   });
 
+  router.get('/downloads/customer/android/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.customerAndroid.downloadUrl));
+  });
+
+  router.get('/downloads/customer/ios/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.customerIos.downloadUrl));
+  });
+
+  router.get('/downloads/driver/android/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.driverAndroid.downloadUrl));
+  });
+
+  router.get('/downloads/driver/ios/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    res.redirect(302, String(merged.driverIos.downloadUrl));
+  });
+
   router.get('/downloads/android/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.mobileAndroid.downloadUrl));
+    res.redirect(302, String(merged.customerAndroid.downloadUrl));
   });
 
   router.get('/downloads/ios/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.mobileIos.downloadUrl));
+    res.redirect(302, String(merged.customerIos.downloadUrl));
   });
 
   router.get('/downloads/windows/latest', async (_req, res) => {

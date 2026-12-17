@@ -842,19 +842,21 @@ export function CustomerWebsiteApp() {
     return (
       <article className="bg-white rounded-xl border border-stone-200 overflow-hidden flex flex-col hover:border-[#C59B27] transition-colors">
         <div className="aspect-[4/3] relative bg-stone-100 overflow-hidden flex items-center justify-center">
-          {store.imageUrl ? (
-            <img
-              src={store.imageUrl}
-              alt={isAr ? store.nameAr : store.nameEn}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <div className="flex flex-col items-center justify-center text-stone-400 gap-2">
-              <Store className="w-10 h-10 text-[#C59B27]" />
-              <span className="text-xs font-semibold text-stone-500">{isAr ? store.nameAr : store.nameEn}</span>
-            </div>
-          )}
+          <img
+            src={
+              store.imageUrl ||
+              (store.type === 'restaurant'
+                ? '/assets/catalog/yemeni-cuisine.jpg'
+                : store.type === 'grocery'
+                  ? '/assets/catalog/grocery-market.jpg'
+                  : store.type === 'pharmacy'
+                    ? '/assets/catalog/pharmacy-care.jpg'
+                    : '/assets/catalog/coffee-retail.jpg')
+            }
+            alt={isAr ? store.nameAr : store.nameEn}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
           <button
             type="button"
             onClick={() => toggleFavorite(store.id)}
@@ -1401,16 +1403,21 @@ export function CustomerWebsiteApp() {
 
             <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
               <div className="lg:col-span-5 aspect-[4/3] lg:aspect-auto bg-stone-100 flex items-center justify-center">
-                {storeDetail.store.imageUrl ? (
-                  <img
-                    src={storeDetail.store.imageUrl}
-                    alt={isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Store className="w-16 h-16 text-[#C59B27]" />
-                )}
+                <img
+                  src={
+                    storeDetail.store.imageUrl ||
+                    (storeDetail.store.type === 'restaurant'
+                      ? '/assets/catalog/yemeni-cuisine.jpg'
+                      : storeDetail.store.type === 'grocery'
+                        ? '/assets/catalog/grocery-market.jpg'
+                        : storeDetail.store.type === 'pharmacy'
+                          ? '/assets/catalog/pharmacy-care.jpg'
+                          : '/assets/catalog/coffee-retail.jpg')
+                  }
+                  alt={isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
               </div>
               <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
@@ -2794,8 +2801,8 @@ export function CustomerWebsiteApp() {
                 <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
                 <p className="text-sm text-stone-600 mt-1">
                   {t(
-                    'يتم تحديث الروابط أدناه تلقائياً إلى أحدث إصدار يتم تجميعه على GitHub لتطبيق الأندرويد، وتطبيق الآيفون (Apple iOS)، وبرنامج سطح المكتب.',
-                    'Download links below update automatically to the newest compiled GitHub release for Android, Apple iOS, and Windows Desktop.',
+                    'تطبيقات منفصلة ومخصصة للعميل والمندوب على Android و Apple iOS بالإضافة لبرنامج ويندوز الإداري — تتحدث الروابط أدناه تلقائياً إلى أحدث إصدار على GitHub.',
+                    'Dedicated standalone Customer and Driver apps for Android & Apple iOS plus Windows Desktop Console — links below sync automatically to the newest GitHub release.',
                   )}
                 </p>
               </div>
@@ -2832,43 +2839,79 @@ export function CustomerWebsiteApp() {
                 </a>
               </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {[
                 {
-                  key: 'mobileAndroid',
-                  fallbackKey: 'customerAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Mobile.apk',
-                  ctaAr: 'تنزيل تطبيق الأندرويد مباشرة (APK)',
-                  ctaEn: 'Download Android APK',
-                  fileName: 'MAWASIL-Mobile.apk',
-                  badgeAr: 'Android APK',
-                  badgeEn: 'Android APK',
+                  key: 'customerAndroid',
+                  fallbackKey: 'mobileAndroid',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Customer.apk',
+                  ctaAr: 'تنزيل تطبيق العميل للأندرويد (APK)',
+                  ctaEn: 'Download Customer Android (APK)',
+                  fileName: 'MAWASIL-Customer.apk',
+                  badgeAr: 'تطبيق العميل · Android',
+                  badgeEn: 'Customer App · Android',
                   isDesktop: false,
-                  title: t('تطبيق مواصل الموحد (أندرويد — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Android)'),
+                  title: t('تطبيق مواصل للعملاء (Android APK)', 'MAWASIL Customer App (Android APK)'),
                   desc: t(
-                    'تطبيق واحد يفتح واجهة التسوق والطلبات للعملاء أو واجهة التوصيل وGPS للمندوبين تلقائياً مع دعم بصمة الإصبع وحفظ الجلسة.',
-                    'Unified Android app routing automatically between Customer Storefront and Driver GPS workspace with biometric sign-in.',
+                    'تطبيق مخصص للعملاء لتصفح المطاعم والسوبر ماركت والصيدليات، التتبع المباشر، المحفظة، والمفضلة مع دعم البصمة وحفظ الجلسة.',
+                    'Dedicated Customer Android app for browsing stores, live order tracking, wallet, favorites, and biometric sign-in.',
                   ),
-                  hint: t('تثبيت مباشر بصيغة APK على جميع أجهزة أندرويد.', 'Direct APK install on Android devices.'),
-                  pkg: 'com.mawasil.app',
+                  hint: t('تثبيت مباشر بصيغة APK على هواتف أندرويد.', 'Direct APK install on Android phones.'),
+                  pkg: 'com.mawasil.customer',
                 },
                 {
-                  key: 'mobileIos',
+                  key: 'customerIos',
                   fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Mobile-iOS.ipa',
-                  ctaAr: 'تنزيل تطبيق الآيفون والآيباد (IPA)',
-                  ctaEn: 'Download Apple iOS (IPA)',
-                  fileName: 'MAWASIL-Mobile-iOS.ipa',
-                  badgeAr: 'Apple iOS IPA',
-                  badgeEn: 'Apple iOS IPA',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Customer-iOS.ipa',
+                  ctaAr: 'تنزيل تطبيق العميل للآيفون (iOS IPA)',
+                  ctaEn: 'Download Customer Apple iOS (IPA)',
+                  fileName: 'MAWASIL-Customer-iOS.ipa',
+                  badgeAr: 'تطبيق العميل · Apple iOS',
+                  badgeEn: 'Customer App · Apple iOS',
                   isDesktop: false,
-                  title: t('تطبيق مواصل الموحد (أبل آيفون — للعميل والمندوب)', 'MAWASIL GOLD Unified App (Apple iOS)'),
+                  title: t('تطبيق مواصل للعملاء (Apple iPhone / iPad)', 'MAWASIL Customer App (Apple iOS)'),
                   desc: t(
-                    'نسخة أبل iOS المتكاملة للعميل والمندوب مع بصمة الوجه Face ID / Touch ID، حفظ الجلسة تلقائياً، وتنبيهات وتنقل iOS السلس.',
-                    'Full Apple iOS app for Customers and Drivers with Face ID / Touch ID lock, persistent login, and native iOS navigation.',
+                    'نسخة أبل iOS المستقلة للعملاء مع بصمة الوجه Face ID / Touch ID، حفظ تسجيل الدخول، وطلب سريع بالريال اليمني.',
+                    'Standalone Apple iOS Customer app with Face ID / Touch ID lock, persistent login, and instant shopping.',
                   ),
                   hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
-                  pkg: 'com.mawasil.app (iOS)',
+                  pkg: 'com.mawasil.customer (iOS)',
+                },
+                {
+                  key: 'driverAndroid',
+                  fallbackKey: 'mobileAndroid',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Driver.apk',
+                  ctaAr: 'تنزيل تطبيق المندوب للأندرويد (APK)',
+                  ctaEn: 'Download Driver Android (APK)',
+                  fileName: 'MAWASIL-Driver.apk',
+                  badgeAr: 'تطبيق المندوب · Android',
+                  badgeEn: 'Driver App · Android',
+                  isDesktop: false,
+                  title: t('تطبيق مواصل للمندوبين (Android APK)', 'MAWASIL Driver App (Android APK)'),
+                  desc: t(
+                    'تطبيق ميداني مستقل للمندوبين مع رادار الطلبات، تتبع GPS بالخلفية، رفع وثائق التوثيق، تسليم OTP وتحصيل الأرباح.',
+                    'Standalone Driver Android app with dispatch radar, background GPS tracking, KYC onboarding, OTP handover & wallet.',
+                  ),
+                  hint: t('تثبيت مباشر بصيغة APK لهواتف الكباتن ومندوبي التوصيل.', 'Direct APK install for verified fleet drivers.'),
+                  pkg: 'com.mawasil.driver',
+                },
+                {
+                  key: 'driverIos',
+                  fallbackKey: 'mobileIos',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Driver-iOS.ipa',
+                  ctaAr: 'تنزيل تطبيق المندوب للآيفون (iOS IPA)',
+                  ctaEn: 'Download Driver Apple iOS (IPA)',
+                  fileName: 'MAWASIL-Driver-iOS.ipa',
+                  badgeAr: 'تطبيق المندوب · Apple iOS',
+                  badgeEn: 'Driver App · Apple iOS',
+                  isDesktop: false,
+                  title: t('تطبيق مواصل للمندوبين (Apple iPhone / iPad)', 'MAWASIL Driver App (Apple iOS)'),
+                  desc: t(
+                    'نسخة أبل iOS المخصصة للمندوبين مع Face ID، إشعارات الطلبات الفورية، خريطة المسار وإدارة المحفظة.',
+                    'Dedicated Apple iOS Driver app with Face ID lock, live dispatch alerts, GPS route map & instant earnings.',
+                  ),
+                  hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
+                  pkg: 'com.mawasil.driver (iOS)',
                 },
                 {
                   key: 'desktopWindows',
@@ -2877,8 +2920,8 @@ export function CustomerWebsiteApp() {
                   ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
                   ctaEn: 'Download Windows Installer (EXE)',
                   fileName: 'MAWASIL-Desktop-Setup.exe',
-                  badgeAr: 'Windows EXE',
-                  badgeEn: 'Windows EXE',
+                  badgeAr: 'ويندوز · للتجار والإدارة',
+                  badgeEn: 'Windows EXE · Ops Console',
                   isDesktop: true,
                   title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows)'),
                   desc: t(
@@ -2935,7 +2978,7 @@ export function CustomerWebsiteApp() {
                       <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
                       <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700">
                         <span>
-                          {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.1.0'}</span>
+                          {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.2.0'}</span>
                         </span>
                         {sizeMb && (
                           <span className="font-mono text-stone-500">· {sizeMb}</span>

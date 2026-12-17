@@ -1,25 +1,24 @@
-# تعليمات التثبيت والتشغيل — MAWASIL GOLD v2.1.0
+# دليل تثبيت وتشغيل منظومة MAWASIL GOLD
 
-## 1. الخادم المركزي وموقع العملاء العام (`MAWASIL-Web-Production.tar.gz`)
-يتطلب بيئة `Node.js >= 20` أو `Bun >= 1.3` وقاعدة بيانات `PostgreSQL` مهيأة.
+تم فصل تطبيق الجوال إلى **تطبيقين مستقلين** بالكامل لكل من **Android** و **Apple iOS** إلى جانب برنامج سطح المكتب لنظام **Windows**:
 
-```bash
-tar -xzf MAWASIL-Web-Production.tar.gz
-cd MAWASIL-Web-Production
-bun install --frozen-lockfile
-npx drizzle-kit push --config=src/db/drizzle.config.ts
-npm run start
-```
-المتغيرات المطلوبة: `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `APP_URL`, `AUTH_SECRET`.
+## 1. تطبيق العميل (`MAWASIL Customer`)
+- المعرّف الرسمي: `com.mawasil.customer`
+- ملف Android: `MAWASIL-Customer.apk` (تنزيل مباشر من صفحة `/downloads`)
+- ملف Apple iOS: `MAWASIL-Customer-iOS.ipa` (عبر AltStore أو Sideloadly أو Apple MDM)
+- يدعم: تسجيل دخول / إنشاء حساب عميل، تصفح المطاعم والسوبر ماركت والصيدليات، السلة والدفع، تتبع الطلبات، المفضلة، المحفظة، والبصمة (Fingerprint / Face ID) وحفظ الجلسة لمدة 30 يوماً.
 
-## 2. تطبيق الجوال الموحد لنظام Android (`MAWASIL-Mobile.apk`) و Apple iOS (`MAWASIL-Mobile-iOS.ipa`)
-- المعرّف الرسمي: `com.mawasil.app` (يجمع **العميل + المندوب** في تطبيق واحد).
-- متصل مسبقاً وتلقائياً بالخادم المركزي المعتمد دون الحاجة لإدخال عنوان الخادم.
-- يدعم حفظ تسجيل الدخول لمدة 30 يوماً، والقفل الحيوي بالبصمة (Android Fingerprint) أو Face ID / Touch ID (iPhone / iPad)، واستعادة كلمة المرور الفورية بالبصمة.
-- للأندرويد: ثبّت ملف `MAWASIL-Mobile.apk` وامنح صلاحيات الموقع والكاميرا.
-- لنظام Apple iOS (الآيفون والآيباد): ثبّت ملف `MAWASIL-Mobile-iOS.ipa` عبر AltStore أو Sideloadly أو Apple Configurator / MDM، كما يمكنك إضافة المتجر عبر Safari إلى الشاشة الرئيسية مباشرة.
+## 2. تطبيق المندوب (`MAWASIL Driver`)
+- المعرّف الرسمي: `com.mawasil.driver`
+- ملف Android: `MAWASIL-Driver.apk` (تنزيل مباشر من صفحة `/downloads`)
+- ملف Apple iOS: `MAWASIL-Driver-iOS.ipa` (عبر AltStore أو Sideloadly أو Apple MDM)
+- يدعم: تسجيل دخول / تسجيل مندوب جديد مع رفع وثائق الهوية ورخصة القيادة والاستمارة، رادار العروض، تتبع GPS في الخلفية، تسليم الطلب بـ OTP وصورة إثبات، الأرباح، والبصمة.
 
-## 3. برنامج إدارة الشركة لنظام Windows (`MAWASIL-Desktop-Setup.exe`)
-- المعرّف الرسمي: `com.mawasil.desktop`، متوافق مع Windows 10 وWindows 11 (`x64`).
-- مخصص حصرياً لـ: **التجار وطاقم المطبخ (KDS)**، **مديري العمليات**، و**مدير النظام العام (`SUPER_ADMIN`)**.
-- شغّل المثبّت `MAWASIL-Desktop-Setup.exe`؛ يتصل البرنامج تلقائياً بالخادم المركزي، ويدعم التفعيل الأولي لحساب المدير العام، تسجيل التجار الجدد، البث اللحظي عبر WebSocket، التصدير إلى CSV، والطباعة المباشرة.
+## 3. برنامج سطح المكتب لإدارة الشركة (`MAWASIL-Desktop-Setup.exe`)
+- المعرّف الرسمي: `com.mawasil.desktop`
+- يخدم أدوار التاجر (`MERCHANT`) وشاشة المطبخ (KDS) وإدارة العمليات (`ADMIN`) وإدارة النظام السيادية (`SUPER_ADMIN`).
+
+## 4. تنبيه أمان الحسابات (فصل البوابات)
+- حساب العميل يعمل في تطبيق العميل (`MAWASIL Customer`) وموقع الويب فقط.
+- حساب المندوب يعمل في تطبيق المندوب (`MAWASIL Driver`) فقط.
+- حسابات التاجر وإدارة العمليات وإدارة النظام تعمل في برنامج `MAWASIL Desktop` فقط.

@@ -94,29 +94,47 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       deliveryDefaults: { currencyCode: string; defaultCity: string; countryCode: string };
       appVersions?: {
         releasesPageUrl?: string;
-        mobileAndroid?: { packageId?: string; downloadUrl?: string };
-        mobileIos?: { bundleIdentifier?: string; downloadUrl?: string };
+        customerAndroid?: { packageId?: string; downloadUrl?: string };
+        customerIos?: { bundleIdentifier?: string; downloadUrl?: string };
+        driverAndroid?: { packageId?: string; downloadUrl?: string };
+        driverIos?: { bundleIdentifier?: string; downloadUrl?: string };
         desktopWindows?: { packageId?: string; downloadUrl?: string };
       };
     }>('/api/public/site-config');
     assert.equal(siteCfg.status, 200);
     assert.equal(siteCfg.data.deliveryDefaults.currencyCode, 'YER');
     assert.equal(siteCfg.data.deliveryDefaults.countryCode, 'YE');
-    assert.equal(siteCfg.data.appVersions?.mobileAndroid?.packageId, 'com.mawasil.app');
-    assert.equal(siteCfg.data.appVersions?.mobileIos?.bundleIdentifier, 'com.mawasil.app');
+    assert.equal(siteCfg.data.appVersions?.customerAndroid?.packageId, 'com.mawasil.customer');
+    assert.equal(siteCfg.data.appVersions?.customerIos?.bundleIdentifier, 'com.mawasil.customer');
+    assert.equal(siteCfg.data.appVersions?.driverAndroid?.packageId, 'com.mawasil.driver');
+    assert.equal(siteCfg.data.appVersions?.driverIos?.bundleIdentifier, 'com.mawasil.driver');
     assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.mawasil.desktop');
-    assert.ok(
-      siteCfg.data.appVersions?.mobileAndroid?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
-      'Mobile Android downloadUrl must point to official GitHub Releases',
-    );
-    assert.ok(
-      siteCfg.data.appVersions?.mobileIos?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
-      'Mobile iOS downloadUrl must point to official GitHub Releases',
-    );
-    assert.ok(
-      siteCfg.data.appVersions?.desktopWindows?.downloadUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
-      'Desktop Windows downloadUrl must point to official GitHub Releases',
-    );
+    for (const url of [
+      siteCfg.data.appVersions?.customerAndroid?.downloadUrl,
+      siteCfg.data.appVersions?.customerIos?.downloadUrl,
+      siteCfg.data.appVersions?.driverAndroid?.downloadUrl,
+      siteCfg.data.appVersions?.driverIos?.downloadUrl,
+      siteCfg.data.appVersions?.desktopWindows?.downloadUrl,
+    ]) {
+      assert.ok(
+        url?.startsWith('https://github.com/m415331415331m/M/releases/'),
+        `Release downloadUrl must point to official GitHub Releases: ${url}`,
+      );
+    }
+
+    // Seeded Yemeni stores showcase & active coupons
+    const pubStoresRes = await api<{ stores: Array<{ id: number; type: string; imageUrl: string }> }>('/api/public/stores');
+    assert.equal(pubStoresRes.status, 200);
+    assert.ok(pubStoresRes.data.stores.length >= 6, 'Platform must seed rich Yemeni stores by default');
+    for (const kind of ['restaurant', 'grocery', 'pharmacy', 'retail']) {
+      assert.ok(pubStoresRes.data.stores.some((s) => s.type === kind), `Seeded stores must include category ${kind}`);
+    }
+    assert.ok(pubStoresRes.data.stores.every((s) => Boolean(s.imageUrl)), 'Every seeded store must have an imageUrl');
+
+    const pubOffersRes = await api<{ coupons: Array<{ code: string }> }>('/api/public/offers');
+    assert.equal(pubOffersRes.status, 200);
+    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'MAWASIL15'));
+    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'YEMEN500'));
 
     // Unknown API routes MUST return JSON 404, never SPA HTML
     const notFoundRes = await api<{ error?: string }>('/api/nonexistent-endpoint-test');
@@ -165,14 +183,16 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.data.token;
 
-    // Consolidated portal isolation checks on Super Admin (with clear Arabic + errorCode)
-    const adminMobAttempt = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
-      method: 'POST',
-      body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'MOBILE' },
-    });
-    assert.equal(adminMobAttempt.status, 403, 'Management role must be rejected by Mobile App login gate');
-    assert.equal(adminMobAttempt.data.errorCode, 'ADMIN_ACCOUNT_DESKTOP_ONLY');
-    assert.ok(adminMobAttempt.data.errorAr?.includes('للمسؤول'));
+    // Consolidated portal isolation checks on Super Admin (Customer, Driver, Mobile & Web gates)
+    for (const portal of ['CUSTOMER_APP', 'DRIVER_APP', 'MOBILE'] as const) {
+      const adminMobAttempt = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
+        method: 'POST',
+        body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: portal },
+      });
+      assert.equal(adminMobAttempt.status, 403, `Management role must be rejected by ${portal} login gate`);
+      assert.equal(adminMobAttempt.data.errorCode, 'ADMIN_ACCOUNT_DESKTOP_ONLY');
+      assert.ok(adminMobAttempt.data.errorAr?.includes('للمسؤول'));
+    }
 
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'WEB' } })).status,
@@ -341,10 +361,17 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     const bioLoginRes = await api<{ token: string; user: { id: number } }>('/api/auth/biometric/login', {
       method: 'POST',
-      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'MOBILE' },
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'CUSTOMER_APP' },
     });
-    assert.equal(bioLoginRes.status, 200, 'Biometric quick sign-in must succeed');
+    assert.equal(bioLoginRes.status, 200, 'Biometric quick sign-in in Customer App must succeed');
     assert.equal(bioLoginRes.data.user.id, custAReg.data.user.id);
+
+    const bioWrongAppRes = await api<{ errorCode?: string }>('/api/auth/biometric/login', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'DRIVER_APP' },
+    });
+    assert.equal(bioWrongAppRes.status, 403, 'Customer biometric credential must be rejected in Driver App');
+    assert.equal(bioWrongAppRes.data.errorCode, 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY');
 
     const bioResetRes = await api<{ ok: boolean; token: string }>('/api/auth/biometric/reset-password', {
       method: 'POST',
@@ -400,25 +427,45 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     });
     assert.equal(bioAfterDisable.status, 401, 'Disabled biometric credential must fail login immediately');
 
-    // Public dynamic GitHub releases endpoint & automatic download redirect check (Android + Apple iOS + Windows)
+    // Public dynamic GitHub releases endpoint & automatic download redirect check (Customer + Driver Android/iOS + Windows)
     const relMetaRes = await api<{
       appVersions?: {
-        mobileAndroid?: { downloadUrl?: string };
-        mobileIos?: { downloadUrl?: string };
+        customerAndroid?: { downloadUrl?: string };
+        customerIos?: { downloadUrl?: string };
+        driverAndroid?: { downloadUrl?: string };
+        driverIos?: { downloadUrl?: string };
         desktopWindows?: { downloadUrl?: string };
       };
     }>('/api/public/releases/latest');
     assert.equal(relMetaRes.status, 200);
-    assert.ok(relMetaRes.data.appVersions?.mobileAndroid?.downloadUrl?.startsWith('https://github.com/'));
-    assert.ok(relMetaRes.data.appVersions?.mobileIos?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.customerAndroid?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.customerIos?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.driverAndroid?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.driverIos?.downloadUrl?.startsWith('https://github.com/'));
+
+    const custAndRedirect = await fetch(`${BASE_URL}/api/downloads/customer/android/latest`, { redirect: 'manual' });
+    assert.equal(custAndRedirect.status, 302);
+    assert.match(custAndRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+
+    const custIosRedirect = await fetch(`${BASE_URL}/api/downloads/customer/ios/latest`, { redirect: 'manual' });
+    assert.equal(custIosRedirect.status, 302);
+    assert.ok(custIosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+
+    const drvAndRedirect = await fetch(`${BASE_URL}/api/downloads/driver/android/latest`, { redirect: 'manual' });
+    assert.equal(drvAndRedirect.status, 302);
+    assert.ok(drvAndRedirect.headers.get('location')?.includes('MAWASIL-Driver.apk'));
+
+    const drvIosRedirect = await fetch(`${BASE_URL}/api/downloads/driver/ios/latest`, { redirect: 'manual' });
+    assert.equal(drvIosRedirect.status, 302);
+    assert.ok(drvIosRedirect.headers.get('location')?.includes('MAWASIL-Driver-iOS.ipa'));
 
     const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
-    assert.equal(androidRedirect.status, 302, 'Direct Android latest download endpoint must 302 redirect');
-    assert.ok(androidRedirect.headers.get('location')?.includes('MAWASIL-Mobile.apk'));
+    assert.equal(androidRedirect.status, 302, 'Legacy Android latest download endpoint must 302 redirect');
+    assert.match(androidRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
 
     const iosRedirect = await fetch(`${BASE_URL}/api/downloads/ios/latest`, { redirect: 'manual' });
-    assert.equal(iosRedirect.status, 302, 'Direct Apple iOS latest download endpoint must 302 redirect');
-    assert.ok(iosRedirect.headers.get('location')?.includes('MAWASIL-Mobile-iOS.ipa'));
+    assert.equal(iosRedirect.status, 302, 'Legacy Apple iOS latest download endpoint must 302 redirect');
+    assert.ok(iosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
 
     const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
     assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
@@ -459,11 +506,17 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     createdStoreIds.push(merchReg.data.store.id);
     const merchToken = merchReg.data.token;
 
-    // Customer & Merchant portal isolation checks
+    // Customer & Merchant & Driver strict separated app isolation checks
     assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'MOBILE' } })).status,
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'CUSTOMER_APP' } })).status,
       200,
     );
+    const custInDrvApp = await api<{ errorCode?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'DRIVER_APP' },
+    });
+    assert.equal(custInDrvApp.status, 403, 'Customer MUST be rejected by separated Driver App');
+    assert.equal(custInDrvApp.data.errorCode, 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY');
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'WEB' } })).status,
       200,
@@ -474,9 +527,14 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       'Customer must be rejected by Desktop Console',
     );
     assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'MOBILE' } })).status,
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'CUSTOMER_APP' } })).status,
       403,
-      'Merchant must be rejected by Mobile App',
+      'Merchant must be rejected by Customer App',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DRIVER_APP' } })).status,
+      403,
+      'Merchant must be rejected by Driver App',
     );
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'WEB' } })).status,
@@ -574,9 +632,15 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       'Pending KYC driver must NOT poll dispatch offers before approval',
     );
     assert.equal(
-      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'MOBILE' } })).status,
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DRIVER_APP' } })).status,
       200,
     );
+    const drvInCustApp = await api<{ errorCode?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'CUSTOMER_APP' },
+    });
+    assert.equal(drvInCustApp.status, 403, 'Driver MUST be rejected by separated Customer App');
+    assert.equal(drvInCustApp.data.errorCode, 'DRIVER_ACCOUNT_DRIVER_APP_ONLY');
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DESKTOP' } })).status,
       403,

@@ -625,6 +625,52 @@ export function createApiRouter() {
     }
 
     const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
+    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
+      const isDriverRole = roleCode === 'DRIVER';
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      res.status(403).json({
+        errorCode: isDriverRole
+          ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY'
+          : isAdminRole
+            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
+            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+        error: isDriverRole
+          ? 'This Driver account only signs into MAWASIL Driver App. Use a Customer account or register as a Customer here.'
+          : isAdminRole
+            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or create a Customer account.'
+            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or create a Customer account.',
+        errorAr: isDriverRole
+          ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (MAWASIL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
+          : isAdminRole
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
+            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
+      });
+      return;
+    }
+
+    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
+      const isCustomerRole = roleCode === 'CUSTOMER';
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      res.status(403).json({
+        errorCode: isCustomerRole
+          ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY'
+          : isAdminRole
+            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
+            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+        error: isCustomerRole
+          ? 'This Customer account only signs into MAWASIL Customer App or Web. Please sign in or register as a Driver here.'
+          : isAdminRole
+            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or apply as a Driver.'
+            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or apply as a Driver.',
+        errorAr: isCustomerRole
+          ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (MAWASIL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
+          : isAdminRole
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
+            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
+      });
+      return;
+    }
+
     if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
       const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
       res.status(403).json({
@@ -1385,6 +1431,7 @@ export function createApiRouter() {
       deliveryAddressText?: string;
       deliveryLat?: number;
       deliveryLng?: number;
+      address?: { city?: string; district?: string; street?: string; building?: string; lat?: number; lng?: number };
       paymentMethod?: string;
       couponCode?: string;
       notes?: string;
@@ -1425,6 +1472,19 @@ export function createApiRouter() {
     let deliveryLat = Number(body.deliveryLat);
     let deliveryLng = Number(body.deliveryLng);
     let resolvedAddressId: number | null = null;
+
+    if (!deliveryAddressText && body.address && typeof body.address === 'object') {
+      deliveryAddressText = [body.address.city, body.address.district, body.address.street, body.address.building]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+        .join(' - ');
+      if (!Number.isFinite(deliveryLat) && Number.isFinite(Number(body.address.lat))) {
+        deliveryLat = Number(body.address.lat);
+      }
+      if (!Number.isFinite(deliveryLng) && Number.isFinite(Number(body.address.lng))) {
+        deliveryLng = Number(body.address.lng);
+      }
+    }
 
     if (body.addressId) {
       const [addr] = await db

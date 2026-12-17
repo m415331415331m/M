@@ -54,10 +54,13 @@ export interface SiteConfigDto {
     releasesPageUrl?: string;
     latestTag?: string;
     publishedAt?: string;
+    customerAndroid?: { version?: string; releaseTag?: string; buildCode?: number; minRequired?: string; packageId?: string; apkUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
+    customerIos?: { version?: string; releaseTag?: string; buildNumber?: number; bundleIdentifier?: string; ipaUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
+    driverAndroid?: { version?: string; releaseTag?: string; buildCode?: number; minRequired?: string; packageId?: string; apkUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
+    driverIos?: { version?: string; releaseTag?: string; buildNumber?: number; bundleIdentifier?: string; ipaUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
     mobileAndroid?: { version?: string; releaseTag?: string; buildCode?: number; minRequired?: string; packageId?: string; apkUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
+    mobileIos?: { version?: string; releaseTag?: string; buildNumber?: number; bundleIdentifier?: string; ipaUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
     desktopWindows?: { version?: string; releaseTag?: string; build?: number; packageId?: string; installerUrl?: string; downloadUrl?: string; fileSizeBytes?: number; releaseNotes?: string };
-    customerAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
-    driverAndroid?: { version?: string; build?: number; apkUrl?: string; downloadUrl?: string };
     windowsDesktop?: { version?: string; build?: number; installerUrl?: string; downloadUrl?: string };
     [key: string]: unknown;
   };

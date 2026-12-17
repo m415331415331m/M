@@ -1,0 +1,18 @@
+{
+  "cli": {
+    "version": ">= 14.0.0"
+  },
+  "build": {
+    "production": {
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "distribution": "internal"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app"
+      }
+    }
+  }
+}
