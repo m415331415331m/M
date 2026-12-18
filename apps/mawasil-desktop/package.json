@@ -1,6 +1,8 @@
 {
   "name": "wesal-desktop",
   "version": "2.4.0",
+  "description": "WESAL Desktop Enterprise Console for Merchants, Operations Admin & System Admin",
+  "author": "Maamari Tech Software Solutions",
   "main": "dist-electron/main.js",
   "scripts": {
     "build:electron": "tsc -p tsconfig.electron.json",

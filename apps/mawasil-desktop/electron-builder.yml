@@ -22,7 +22,7 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: WESAL Desktop
   installerLanguages:
-    - "1033"
-    - "1025"
+    - ar_SA
+    - en_US
   displayLanguageSelector: true
   language: "1025"

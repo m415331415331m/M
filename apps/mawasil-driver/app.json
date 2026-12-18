@@ -29,6 +29,7 @@
     "android": {
       "package": "com.wesal.driver",
       "versionCode": 5,
+      "edgeToEdgeEnabled": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#14171F"
@@ -51,7 +52,16 @@
       "favicon": "./assets/icon.png"
     },
     "plugins": [
+      "expo-font",
       "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "اسمح لتطبيق وِصَال للمندوبين باختيار صور وثائق التوثيق وإثباتات التسليم.",
+          "cameraPermission": "اسمح لتطبيق وِصَال للمندوبين بتصوير إثبات الاستلام والتسليم.",
+          "microphonePermission": false
+        }
+      ],
       [
         "expo-local-authentication",
         {
