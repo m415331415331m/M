@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -38,6 +38,8 @@ import {
   Sun,
   Tag,
   Trash2,
+  Volume2,
+  VolumeX,
   Wallet,
   WifiOff,
   X,
@@ -46,6 +48,7 @@ import { GoogleAuthProvider, signInWithPopup } from '@firebase/auth';
 import heroDeliveryImg from '../assets/images/hero_mawasil_delivery_1797203239677.jpg';
 import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, readNetworkProfile, setInMemoryToken, subscribeNetworkStatus, subscribeRealtimeEvents } from '../lib/apiClient';
+import { isSoundMuted, playNotificationChime, setSoundMuted } from '../lib/soundAlert';
 import type { NetworkProfile } from '../core/networkResilience';
 import type {
   AddressDto,
@@ -183,6 +186,10 @@ export function CustomerWebsiteApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState<boolean>(false);
   const [networkProfile, setNetworkProfile] = useState<NetworkProfile>(() => readNetworkProfile());
+  const [offlineDismissed, setOfflineDismissed] = useState<boolean>(false);
+  const [soundMuted, setSoundMutedState] = useState<boolean>(() => isSoundMuted());
+  const seenNotifIdsRef = useRef<Set<number>>(new Set());
+  const hasSeededNotifsRef = useRef<boolean>(false);
   const [drawerGroups, setDrawerGroups] = useState<Record<string, boolean>>({
     explore: true,
     orders: true,
@@ -373,7 +380,12 @@ export function CustomerWebsiteApp() {
   }, [themeMode]);
 
   useEffect(() => {
-    return subscribeNetworkStatus(setNetworkProfile);
+    return subscribeNetworkStatus((next) => {
+      setNetworkProfile(next);
+      if (next.quality !== 'offline') {
+        setOfflineDismissed(false);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -389,10 +401,11 @@ export function CustomerWebsiteApp() {
 
   useEffect(() => {
     if (!bannerError && !bannerSuccess) return;
+    const ms = bannerError ? 4200 : 3000;
     const timer = setTimeout(() => {
       setBannerError('');
       setBannerSuccess('');
-    }, 4500);
+    }, ms);
     return () => clearTimeout(timer);
   }, [bannerError, bannerSuccess]);
 
@@ -488,7 +501,10 @@ export function CustomerWebsiteApp() {
       ]);
       setOrders(ordRes.orders ?? []);
       setFavorites(favRes.favorites ?? []);
-      setNotifications(notifRes.notifications ?? []);
+      const initialNotifs = notifRes.notifications ?? [];
+      seenNotifIdsRef.current = new Set(initialNotifs.map((n) => n.id));
+      hasSeededNotifsRef.current = true;
+      setNotifications(initialNotifs);
       setWallet(walletRes.wallet ?? null);
       setWalletTxs(walletRes.transactions ?? []);
       setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
@@ -639,7 +655,17 @@ export function CustomerWebsiteApp() {
           ])
             .then(([ordRes, notifRes]) => {
               setOrders(ordRes.orders ?? []);
-              setNotifications(notifRes.notifications ?? []);
+              const nextNotifs = notifRes.notifications ?? [];
+              if (hasSeededNotifsRef.current) {
+                const newestUnread = nextNotifs.find((n) => !n.isRead && !seenNotifIdsRef.current.has(n.id));
+                if (newestUnread) {
+                  playNotificationChime('order');
+                  setBannerSuccess(isAr ? newestUnread.titleAr : newestUnread.titleEn);
+                }
+              }
+              seenNotifIdsRef.current = new Set(nextNotifs.map((n) => n.id));
+              hasSeededNotifsRef.current = true;
+              setNotifications(nextNotifs);
             })
             .catch(() => {});
           if (view === 'order-detail' && selectedOrderId) {
@@ -654,7 +680,7 @@ export function CustomerWebsiteApp() {
       }
     });
     return unsub;
-  }, [user, view, selectedOrderId, selectedSlug, loadOrderDetail, loadMarketplace, loadStoreDetail]);
+  }, [user, isAr, view, selectedOrderId, selectedSlug, loadOrderDetail, loadMarketplace, loadStoreDetail]);
 
   useEffect(() => {
     if (cart.length === 0) {
@@ -1074,20 +1100,7 @@ export function CustomerWebsiteApp() {
         </div>
       )}
 
-      {/* Adaptive Network Banner (shown ONLY when offline or slow connection is detected) */}
-      {(networkProfile.quality === 'offline' || networkProfile.quality === 'slow') && (
-        <div
-          role="status"
-          className={`px-4 py-2 text-center text-xs font-semibold flex items-center justify-center gap-2 border-b ${
-            networkProfile.quality === 'offline'
-              ? 'bg-stone-900 text-amber-200 border-amber-700/60'
-              : 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-100 border-amber-200 dark:border-amber-800'
-          }`}
-        >
-          <WifiOff className="w-3.5 h-3.5 shrink-0" />
-          <span>{isAr ? networkProfile.labelAr : networkProfile.labelEn}</span>
-        </div>
-      )}
+      {/* Smart network adaptation runs silently in the background without alarming slow-internet banners. */}
 
       {/* 3-Zone Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D0E11]/95 backdrop-blur border-b border-stone-200 dark:border-stone-800">
@@ -1377,14 +1390,30 @@ export function CustomerWebsiteApp() {
                 <Bell className="w-4 h-4 text-[#D4AF37]" />
                 <span className="font-bold text-sm">{t('مركز الإشعارات والتنبيهات', 'Notifications & Alerts')}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setNotifDrawerOpen(false)}
-                aria-label={t('إغلاق الإشعارات', 'Close notifications')}
-                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !soundMuted;
+                    setSoundMutedState(next);
+                    setSoundMuted(next);
+                    if (!next) playNotificationChime('success');
+                  }}
+                  aria-label={soundMuted ? t('تشغيل صوت الإشعارات', 'Unmute notification sound') : t('كتم صوت الإشعارات', 'Mute notification sound')}
+                  title={soundMuted ? t('تشغيل الصوت', 'Unmute') : t('كتم الصوت', 'Mute')}
+                  className="p-1.5 rounded-lg hover:bg-white/10 text-[#D4AF37] cursor-pointer"
+                >
+                  {soundMuted ? <VolumeX className="w-4 h-4 text-stone-400" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotifDrawerOpen(false)}
+                  aria-label={t('إغلاق الإشعارات', 'Close notifications')}
+                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
               {!user ? (
@@ -1464,25 +1493,53 @@ export function CustomerWebsiteApp() {
         </button>
       </div>
 
-      {/* Auto-dismissing Feedback Alerts */}
+      {/* Subtle Floating Auto-Dismiss Toasts (Zero layout shift) */}
       {(bannerError || bannerSuccess) && (
-        <div className="max-w-7xl w-full mx-auto px-4 sm:px-8 pt-4 space-y-2">
+        <div
+          aria-live="polite"
+          className="fixed top-[72px] inset-x-3 sm:inset-x-auto sm:end-5 sm:max-w-sm z-40 space-y-2 pointer-events-none"
+        >
           {bannerError && (
-            <div className="flex items-center justify-between p-3 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-sm">
-              <span>{bannerError}</span>
-              <button type="button" onClick={() => setBannerError('')} aria-label="Dismiss error" className="cursor-pointer">
+            <div className="pointer-events-auto flex items-center justify-between gap-3 px-4 py-3 rounded-xl shadow-xl bg-[#1A0E0E]/95 backdrop-blur border border-red-500/40 text-red-100 text-xs sm:text-sm font-medium">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span className="truncate">{bannerError}</span>
+              </div>
+              <button type="button" onClick={() => setBannerError('')} aria-label="Dismiss error" className="cursor-pointer shrink-0 opacity-80 hover:opacity-100">
                 <X className="w-4 h-4" />
               </button>
             </div>
           )}
           {bannerSuccess && (
-            <div className="flex items-center justify-between p-3 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-stone-900 dark:text-amber-100 text-sm">
-              <span>{bannerSuccess}</span>
-              <button type="button" onClick={() => setBannerSuccess('')} aria-label="Dismiss notice" className="cursor-pointer">
+            <div className="pointer-events-auto flex items-center justify-between gap-3 px-4 py-3 rounded-xl shadow-xl bg-[#0D0E11]/95 backdrop-blur border border-[#D4AF37]/50 text-[#FAF9F7] text-xs sm:text-sm font-medium">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                <span className="truncate">{bannerSuccess}</span>
+              </div>
+              <button type="button" onClick={() => setBannerSuccess('')} aria-label="Dismiss notice" className="cursor-pointer shrink-0 opacity-80 hover:opacity-100">
                 <X className="w-4 h-4" />
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Dismissible floating indicator only when completely offline */}
+      {networkProfile.quality === 'offline' && !offlineDismissed && (
+        <div
+          role="status"
+          className="fixed bottom-16 lg:bottom-5 start-4 z-40 max-w-xs flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-stone-900/95 backdrop-blur text-amber-200 border border-amber-700/60 shadow-xl text-xs font-medium"
+        >
+          <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+          <span className="truncate">{t('أنت غير متصل — التصفح من المحفوظ', 'Offline — viewing saved data')}</span>
+          <button
+            type="button"
+            onClick={() => setOfflineDismissed(true)}
+            aria-label={t('إخفاء', 'Dismiss')}
+            className="cursor-pointer opacity-80 hover:opacity-100 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
