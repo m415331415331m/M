@@ -1,23 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Bell,
   ChefHat,
   ClipboardList,
   DollarSign,
   FileCheck2,
+  Lock,
   MessageSquare,
   Package,
   Plus,
   Printer,
   Settings,
+  Tag,
   TicketPercent,
   Users,
 } from 'lucide-react';
-import { ApiCallFn, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
+import { ApiCallFn, DesktopTheme, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
 
 type MerchantTab = 'orders' | 'kds' | 'catalog' | 'coupons' | 'staff' | 'finance' | 'settings';
 
 interface MerchantWorkspaceProps {
   lang: Lang;
+  theme: DesktopTheme;
   siteConfig: SiteConfigDto | null;
   apiCall: ApiCallFn;
   serverUrl: string;
@@ -29,6 +33,7 @@ interface MerchantWorkspaceProps {
 
 export function MerchantWorkspace({
   lang,
+  theme,
   siteConfig,
   apiCall,
   serverUrl,
@@ -54,10 +59,15 @@ export function MerchantWorkspace({
   const [coupons, setCoupons] = useState<Array<Record<string, any>>>([]);
   const [staff, setStaff] = useState<Array<Record<string, any>>>([]);
   const [activity, setActivity] = useState<Array<Record<string, any>>>([]);
-  const [docs, setDocs] = useState<Array<{ id: number; docType: string; status: string; createdAt: string }>>([]);
+  const [docs, setDocs] = useState<Array<{ id: number; docType: string; status: string; reviewNote?: string; createdAt: string }>>([]);
   const [finance, setFinance] = useState<{ grossRevenue: number; commissionPaid: number; netRevenue: number; ordersCount: number } | null>(null);
+  const [notifications, setNotifications] = useState<Array<{ id: number; titleAr: string; titleEn: string; bodyAr: string; bodyEn: string; isRead: boolean }>>([]);
+  const [showNotifications, setShowNotifications] = useState(false);
 
   const [prepMinMap, setPrepMinMap] = useState<Record<number, string>>({});
+  const [discountDrafts, setDiscountDrafts] = useState<Record<number, string>>({});
+  const [discountBusyId, setDiscountBusyId] = useState<number | null>(null);
+
   const [chatOrder, setChatOrder] = useState<Record<string, any> | null>(null);
   const [chatMessages, setChatMessages] = useState<Array<{ id: number; senderName: string; senderRole: string; message: string }>>([]);
   const [chatInput, setChatInput] = useState('');
@@ -98,7 +108,7 @@ export function MerchantWorkspace({
 
   const loadMerchantData = useCallback(async () => {
     try {
-      const [myStoreRes, ordRes, kdsRes, couponRes, actRes, docRes, finRes] = await Promise.all([
+      const [myStoreRes, ordRes, kdsRes, couponRes, actRes, docRes, finRes, notifRes] = await Promise.all([
         apiCall<{
           store: Record<string, any>;
           stores?: typeof branches;
@@ -113,6 +123,7 @@ export function MerchantWorkspace({
         apiCall<{ logs: typeof activity }>(`/api/merchant/activity${storeQuery}`).catch(() => ({ logs: [] })),
         apiCall<{ documents: typeof docs }>('/api/merchant/documents').catch(() => ({ documents: [] })),
         apiCall<NonNullable<typeof finance>>(`/api/merchant/finance${storeQuery}`).catch(() => null),
+        apiCall<{ notifications: typeof notifications }>('/api/notifications').catch(() => ({ notifications: [] })),
       ]);
       setBranches(myStoreRes.stores ?? (myStoreRes.store ? [myStoreRes.store as any] : []));
       setStoreInfo(myStoreRes.store);
@@ -125,6 +136,7 @@ export function MerchantWorkspace({
       setStaff(myStoreRes.staff ?? []);
       setActivity(actRes.logs ?? []);
       setDocs(docRes.documents ?? []);
+      setNotifications(notifRes.notifications ?? []);
       if (finRes) setFinance(finRes);
 
       if (myStoreRes.store) {
@@ -164,6 +176,31 @@ export function MerchantWorkspace({
     }
   };
 
+  const handleOneTimeDiscount = async (product: Record<string, any>) => {
+    const pct = Number(discountDrafts[product.id] ?? '');
+    if (!Number.isFinite(pct) || pct <= 0 || pct > 80) {
+      onError(t('أدخل نسبة خصم صحيحة بين 1% و 80%', 'Enter a valid discount percentage between 1% and 80%'));
+      return;
+    }
+    setDiscountBusyId(product.id);
+    try {
+      await apiCall(`/api/merchant/products/${product.id}/one-time-discount`, 'POST', {
+        discountPercent: pct,
+      });
+      onStatus(
+        t(
+          `تم تطبيق الخصم الاستثنائي (${pct}%) على "${product.nameAr}" وقفله بنجاح`,
+          `Applied one-time ${pct}% discount to "${product.nameEn}" and locked`,
+        ),
+      );
+      await loadMerchantData();
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setDiscountBusyId(null);
+    }
+  };
+
   const handleExportFinanceCsv = async () => {
     try {
       const res = await fetch(`${serverUrl}/api/merchant/finance?storeId=${storeInfo?.id ?? ''}&format=csv`, {
@@ -171,7 +208,7 @@ export function MerchantWorkspace({
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
-      const saved = await exportDesktopCsv(`merchant-finance-${storeInfo?.id ?? 'store'}.csv`, text);
+      const saved = await exportDesktopCsv(`wesal-merchant-finance-${storeInfo?.id ?? 'store'}.csv`, text);
       if (saved.saved) onStatus(t('تم تصدير التقرير المالي بنجاح', 'Merchant finance CSV exported'));
     } catch (err) {
       onError((err as Error).message);
@@ -205,24 +242,26 @@ export function MerchantWorkspace({
   };
 
   const cardStyle: React.CSSProperties = {
-    background: '#16181D',
-    border: '1px solid #2A2D37',
+    background: theme.surface,
+    border: `1px solid ${theme.border}`,
     borderRadius: 10,
     padding: 16,
   };
   const inputStyle: React.CSSProperties = {
     padding: '8px 10px',
     borderRadius: 6,
-    background: '#0D0E11',
-    color: '#FAF9F7',
-    border: '1px solid #374151',
+    background: theme.bg,
+    color: theme.text,
+    border: `1px solid ${theme.border}`,
     fontSize: 12,
   };
+
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const navItems: Array<{ id: MerchantTab; ar: string; en: string; Icon: typeof ClipboardList }> = [
     { id: 'orders', ar: 'إدارة الطلبات', en: 'Orders Queue', Icon: ClipboardList },
     { id: 'kds', ar: 'شاشة المطبخ (KDS)', en: 'Kitchen Display', Icon: ChefHat },
-    { id: 'catalog', ar: 'المنتجات والأصناف', en: 'Menu & Catalog', Icon: Package },
+    { id: 'catalog', ar: 'المنتجات والخصومات', en: 'Menu & Discounts', Icon: Package },
     { id: 'coupons', ar: 'كوبونات المتجر', en: 'Store Coupons', Icon: TicketPercent },
     { id: 'staff', ar: 'الموظفون والنشاط', en: 'Staff & Activity', Icon: Users },
     { id: 'finance', ar: 'المالية والتصدير', en: 'Finance & CSV', Icon: DollarSign },
@@ -231,9 +270,9 @@ export function MerchantWorkspace({
 
   return (
     <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      <aside style={{ width: 245, borderInlineEnd: '1px solid #262932', padding: 16, display: 'grid', gap: 10, alignContent: 'start' }}>
+      <aside style={{ width: 250, borderInlineEnd: `1px solid ${theme.border}`, padding: 16, display: 'grid', gap: 10, alignContent: 'start', background: theme.surface }}>
         <div>
-          <div style={{ fontSize: 11, color: '#9CA3AF', marginBottom: 4 }}>{t('الفرع النشط', 'Active Branch')}</div>
+          <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t('الفرع النشط', 'Active Branch')}</div>
           <select
             value={selectedStoreId ?? ''}
             onChange={(e) => setSelectedStoreId(Number(e.target.value))}
@@ -248,12 +287,40 @@ export function MerchantWorkspace({
           <button
             type="button"
             onClick={() => setShowBranchForm((v) => !v)}
-            style={{ marginTop: 6, width: '100%', padding: '6px 8px', background: '#1F2937', color: '#D4AF37', border: '1px solid #374151', borderRadius: 6, fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+            style={{ marginTop: 6, width: '100%', padding: '6px 8px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
           >
             <Plus size={12} />
             <span>{t('إضافة فرع جديد', 'Add New Branch')}</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShowNotifications((v) => !v)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '8px 12px',
+            borderRadius: 8,
+            border: `1px solid ${theme.border}`,
+            background: showNotifications ? theme.accentSoft : theme.surfaceAlt,
+            color: theme.text,
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Bell size={14} color={theme.accent} />
+            {t('الإشعارات', 'Notifications')}
+          </span>
+          {unreadCount > 0 && (
+            <span style={{ padding: '2px 7px', borderRadius: 99, background: theme.accentHover, color: theme.accentText, fontSize: 11, fontWeight: 800 }}>
+              {unreadCount}
+            </span>
+          )}
+        </button>
 
         <div style={{ display: 'grid', gap: 6 }}>
           {navItems.map((it) => {
@@ -274,8 +341,8 @@ export function MerchantWorkspace({
                   border: 'none',
                   cursor: 'pointer',
                   fontSize: 13,
-                  background: active ? '#C59B27' : 'transparent',
-                  color: active ? '#0D0E11' : '#D1D5DB',
+                  background: active ? theme.accentHover : 'transparent',
+                  color: active ? theme.accentText : theme.text,
                   fontWeight: active ? 700 : 500,
                 }}
               >
@@ -288,8 +355,38 @@ export function MerchantWorkspace({
       </aside>
 
       <main style={{ flex: 1, padding: 24, overflowY: 'auto', display: 'grid', gap: 16, alignContent: 'start' }}>
+        {showNotifications && (
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <strong>{t('إشعارات وِصَال للتاجر', 'WESAL Merchant Notifications')}</strong>
+              <button type="button" onClick={() => setShowNotifications(false)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer' }}>✕</button>
+            </div>
+            {notifications.length === 0 ? (
+              <div style={{ fontSize: 12, color: theme.textMuted }}>{t('لا توجد إشعارات جديدة.', 'No notifications yet.')}</div>
+            ) : (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {notifications.slice(0, 8).map((n) => (
+                  <div
+                    key={n.id}
+                    onClick={async () => {
+                      if (!n.isRead) {
+                        await apiCall(`/api/notifications/${n.id}/read`, 'POST', {}).catch(() => {});
+                        await loadMerchantData();
+                      }
+                    }}
+                    style={{ padding: 10, borderRadius: 8, background: n.isRead ? theme.bg : theme.accentSoft, border: `1px solid ${theme.border}`, fontSize: 12, cursor: 'pointer' }}
+                  >
+                    <div style={{ fontWeight: 700 }}>{isAr ? n.titleAr : n.titleEn}</div>
+                    <div style={{ color: theme.textMuted, marginTop: 2 }}>{isAr ? n.bodyAr : n.bodyEn}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {merchantInfo && merchantInfo.verificationStatus !== 'APPROVED' && (
-          <div style={{ padding: 12, borderRadius: 10, background: '#1B1A14', border: '1px solid #C59B27', color: '#D4AF37', fontSize: 12 }}>
+          <div style={{ padding: 12, borderRadius: 10, background: theme.accentSoft, border: `1px solid ${theme.accent}`, color: theme.accent, fontSize: 12 }}>
             {t(
               `حالة اعتماد التاجر: ${merchantInfo.verificationStatus} — يمكنك تجهيز الأصناف ورفع مستندات KYC في تبويب الإعدادات ليظهر متجرك للعملاء.`,
               `Merchant KYC Status: ${merchantInfo.verificationStatus} — set up your menu and upload KYC docs in Settings for storefront approval.`,
@@ -313,7 +410,7 @@ export function MerchantWorkspace({
             <input placeholder={t('اسم الفرع (إنجليزي)', 'Branch Name EN')} value={branchForm.nameEn} onChange={(e) => setBranchForm({ ...branchForm, nameEn: e.target.value })} style={inputStyle} />
             <input required placeholder={t('المدينة', 'City')} value={branchForm.city} onChange={(e) => setBranchForm({ ...branchForm, city: e.target.value })} style={inputStyle} />
             <input required placeholder={t('العنوان', 'Address')} value={branchForm.addressText} onChange={(e) => setBranchForm({ ...branchForm, addressText: e.target.value })} style={{ ...inputStyle, gridColumn: 'span 2' }} />
-            <button type="submit" style={{ padding: '8px 12px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            <button type="submit" style={{ padding: '8px 12px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
               {t('حفظ الفرع', 'Save Branch')}
             </button>
           </form>
@@ -329,11 +426,11 @@ export function MerchantWorkspace({
                 <div key={ord.id} style={cardStyle}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                     <div>
-                      <strong style={{ fontSize: 15, color: '#D4AF37' }}>{ord.orderNumber}</strong> · {ord.status} · {ord.paymentMethod}
+                      <strong style={{ fontSize: 15, color: theme.accent }}>{ord.orderNumber}</strong> · {ord.status} · {ord.paymentMethod}
                     </div>
                     <div style={{ fontWeight: 700 }}>{formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
                   </div>
-                  <div style={{ fontSize: 12, color: '#9CA3AF', marginBottom: 10 }}>
+                  <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
                     {ord.deliveryAddressText}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -354,7 +451,7 @@ export function MerchantWorkspace({
                       </>
                     )}
                     {ord.status === 'ACCEPTED' && (
-                      <button type="button" onClick={() => handleOrderAction(ord.id, 'preparing')} style={{ padding: '7px 14px', background: '#C59B27', color: '#0D0E11', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
+                      <button type="button" onClick={() => handleOrderAction(ord.id, 'preparing')} style={{ padding: '7px 14px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
                         {t('بدء التحضير في المطبخ', 'Start Preparing')}
                       </button>
                     )}
@@ -370,15 +467,15 @@ export function MerchantWorkspace({
                         const res = await apiCall<{ messages: typeof chatMessages }>(`/api/orders/${ord.id}/messages`);
                         setChatMessages(res.messages ?? []);
                       }}
-                      style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: '#1F2937', color: '#FAF9F7', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                      style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
                     >
                       <MessageSquare size={13} />
                       <span>{t('محادثة', 'Chat')}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => (window.mawasilDesktop?.print ? window.mawasilDesktop.print() : window.print())}
-                      style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: '#1F2937', color: '#FAF9F7', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                      onClick={() => ((window.wesalDesktop || window.mawasilDesktop)?.print ? (window.wesalDesktop || window.mawasilDesktop)!.print() : window.print())}
+                      style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
                     >
                       <Printer size={13} />
                       <span>{t('طباعة الفاتورة', 'Print')}</span>
@@ -400,16 +497,16 @@ export function MerchantWorkspace({
                 kdsOrders.map((ko) => {
                   const elapsedMin = Math.max(0, Math.floor((Date.now() - new Date(ko.createdAt).getTime()) / 60000));
                   return (
-                    <div key={ko.id} style={{ ...cardStyle, borderColor: elapsedMin > 20 ? '#EF4444' : '#C59B27' }}>
+                    <div key={ko.id} style={{ ...cardStyle, borderColor: elapsedMin > 20 ? '#EF4444' : theme.accent }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                        <strong style={{ color: '#D4AF37' }}>{ko.orderNumber}</strong>
-                        <span style={{ fontSize: 12, color: elapsedMin > 20 ? '#FCA5A5' : '#9CA3AF' }}>{elapsedMin} min</span>
+                        <strong style={{ color: theme.accent }}>{ko.orderNumber}</strong>
+                        <span style={{ fontSize: 12, color: elapsedMin > 20 ? '#EF4444' : theme.textMuted }}>{elapsedMin} min</span>
                       </div>
                       <div style={{ fontSize: 12, marginBottom: 10 }}>{ko.status}</div>
-                      {ko.notes && <div style={{ fontSize: 12, color: '#FCD34D', marginBottom: 10 }}>{ko.notes}</div>}
+                      {ko.notes && <div style={{ fontSize: 12, color: theme.accent, marginBottom: 10 }}>{ko.notes}</div>}
                       <div style={{ display: 'flex', gap: 8 }}>
                         {ko.status === 'ACCEPTED' && (
-                          <button type="button" onClick={() => handleOrderAction(ko.id, 'preparing')} style={{ flex: 1, padding: '8px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+                          <button type="button" onClick={() => handleOrderAction(ko.id, 'preparing')} style={{ flex: 1, padding: '8px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                             {t('تحضير', 'Prepare')}
                           </button>
                         )}
@@ -440,7 +537,7 @@ export function MerchantWorkspace({
               <strong>{t('إضافة تصنيف:', 'Add Category:')}</strong>
               <input required value={newCatForm.nameAr} onChange={(e) => setNewCatForm({ ...newCatForm, nameAr: e.target.value })} placeholder={t('الاسم (عربي)', 'Name AR')} style={inputStyle} />
               <input value={newCatForm.nameEn} onChange={(e) => setNewCatForm({ ...newCatForm, nameEn: e.target.value })} placeholder={t('الاسم (إنجليزي)', 'Name EN')} style={inputStyle} />
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('حفظ التصنيف', 'Add Category')}
               </button>
             </form>
@@ -482,55 +579,130 @@ export function MerchantWorkspace({
               </select>
               <input required value={productForm.nameAr} onChange={(e) => setProductForm({ ...productForm, nameAr: e.target.value })} placeholder={t('اسم المنتج (عربي)', 'Name AR')} style={inputStyle} />
               <input value={productForm.nameEn} onChange={(e) => setProductForm({ ...productForm, nameEn: e.target.value })} placeholder={t('اسم المنتج (إنجليزي)', 'Name EN')} style={inputStyle} />
-              <input required type="number" step="0.01" value={productForm.price} onChange={(e) => setProductForm({ ...productForm, price: e.target.value })} placeholder={t(`السعر (${currency})`, `Price (${currency})`)} style={inputStyle} />
-              <input type="number" step="0.01" value={productForm.compareAtPrice} onChange={(e) => setProductForm({ ...productForm, compareAtPrice: e.target.value })} placeholder={t('السعر قبل الخصم', 'Compare Price')} style={inputStyle} />
+              <input required type="number" step="0.01" value={productForm.price} onChange={(e) => setProductForm({ ...productForm, price: e.target.value })} placeholder={t(`السعر النهائي (${currency})`, `Final Price (${currency})`)} style={inputStyle} />
+              <input type="number" step="0.01" value={productForm.compareAtPrice} onChange={(e) => setProductForm({ ...productForm, compareAtPrice: e.target.value })} placeholder={t('السعر قبل الخصم (اختياري)', 'Original Price Before Discount')} style={inputStyle} />
               <input type="number" value={productForm.stockQty} onChange={(e) => setProductForm({ ...productForm, stockQty: e.target.value })} placeholder={t('المخزون', 'Stock Qty')} style={inputStyle} />
               <input value={productForm.descriptionAr} onChange={(e) => setProductForm({ ...productForm, descriptionAr: e.target.value })} placeholder={t('الوصف', 'Description')} style={{ ...inputStyle, gridColumn: 'span 2' }} />
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {productForm.id ? t('حفظ التعديلات', 'Update Product') : t('إضافة للقائمة', 'Add Product')}
               </button>
             </form>
 
-            <div style={{ display: 'grid', gap: 8 }}>
-              {products.map((p) => (
-                <div key={p.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                  <div>
-                    <strong>{isAr ? p.nameAr : p.nameEn}</strong> · {formatMoneyDesktop(p.price, lang, currency)} ·{' '}
-                    {t('المخزون:', 'Stock:')} {p.stockQty} · {p.isAvailable ? t('متاح', 'Available') : t('معطل', 'Unavailable')}
+            <div style={{ display: 'grid', gap: 10 }}>
+              {products.map((p) => {
+                const origPrice = Number(p.compareAtPrice || 0);
+                const curPrice = Number(p.price || 0);
+                const hasPromo = origPrice > curPrice && curPrice > 0;
+                const promoPct = hasPromo ? Math.round(((origPrice - curPrice) / origPrice) * 100) : 0;
+                const locked = Boolean(p.oneTimeDiscountLocked);
+                return (
+                  <div key={p.id} style={{ ...cardStyle, display: 'grid', gap: 10, fontSize: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <div>
+                        <strong style={{ fontSize: 14 }}>{isAr ? p.nameAr : p.nameEn}</strong> ·{' '}
+                        {t('المخزون:', 'Stock:')} {p.stockQty} · {p.isAvailable ? t('متاح', 'Available') : t('معطل', 'Unavailable')}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProductForm({
+                              id: p.id,
+                              categoryId: String(p.categoryId || ''),
+                              nameAr: p.nameAr || '',
+                              nameEn: p.nameEn || '',
+                              descriptionAr: p.descriptionAr || '',
+                              price: String(p.price || ''),
+                              compareAtPrice: p.compareAtPrice ? String(p.compareAtPrice) : '',
+                              stockQty: String(p.stockQty ?? 50),
+                              isAvailable: Boolean(p.isAvailable),
+                            })
+                          }
+                          style={{ padding: '5px 10px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer' }}
+                        >
+                          {t('تعديل', 'Edit')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiCall(`/api/merchant/products/${p.id}`, 'DELETE');
+                            await loadMerchantData();
+                          }}
+                          style={{ padding: '5px 10px', background: '#7F1D1D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                        >
+                          {t('حذف', 'Delete')}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, padding: 10, borderRadius: 8, background: theme.bg }}>
+                      <div>
+                        <div style={{ fontSize: 11, color: theme.textMuted }}>{t('السعر الأصلي', 'Original Price')}</div>
+                        <div style={{ fontWeight: 700, textDecoration: hasPromo ? 'line-through' : 'none', color: hasPromo ? theme.textMuted : theme.text }}>
+                          {formatMoneyDesktop(hasPromo ? origPrice : curPrice, lang, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, color: theme.textMuted }}>{t('نسبة الخصم', 'Discount %')}</div>
+                        <div style={{ fontWeight: 700, color: promoPct > 0 ? '#10B981' : theme.textMuted }}>
+                          {promoPct > 0 ? `-${promoPct}%` : t('بدون خصم', 'None')}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, color: theme.textMuted }}>{t('السعر بعد الخصم', 'Final Price')}</div>
+                        <div style={{ fontWeight: 800, color: theme.accent }}>{formatMoneyDesktop(curPrice, lang, currency)}</div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      {locked ? (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderRadius: 6, background: theme.accentSoft, border: `1px solid ${theme.accent}`, color: theme.accent, fontWeight: 700 }}>
+                          <Lock size={13} />
+                          <span>
+                            {t(
+                              `تم استنفاد الخصم الاستثنائي لمرة واحدة (${p.oneTimeDiscountPercent ?? promoPct}%)`,
+                              `One-time exceptional discount used (${p.oneTimeDiscountPercent ?? promoPct}%)`,
+                            )}
+                          </span>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: theme.textMuted }}>
+                            <Tag size={13} color={theme.accent} />
+                            {t('تطبيق خصم استثنائي (مرة واحدة فقط):', 'One-time exceptional discount (%):')}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={80}
+                            placeholder="1-80%"
+                            value={discountDrafts[p.id] ?? ''}
+                            onChange={(e) => setDiscountDrafts({ ...discountDrafts, [p.id]: e.target.value })}
+                            style={{ ...inputStyle, width: 85 }}
+                          />
+                          <button
+                            type="button"
+                            disabled={discountBusyId === p.id}
+                            onClick={() => handleOneTimeDiscount(p)}
+                            style={{
+                              padding: '6px 12px',
+                              background: theme.accentHover,
+                              color: theme.accentText,
+                              fontWeight: 700,
+                              border: 'none',
+                              borderRadius: 6,
+                              cursor: 'pointer',
+                              fontSize: 12,
+                            }}
+                          >
+                            {discountBusyId === p.id ? t('جاري التطبيق...', 'Applying...') : t('تطبيق الخصم الاستثنائي', 'Apply 1-Time Discount')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setProductForm({
-                          id: p.id,
-                          categoryId: String(p.categoryId || ''),
-                          nameAr: p.nameAr || '',
-                          nameEn: p.nameEn || '',
-                          descriptionAr: p.descriptionAr || '',
-                          price: String(p.price || ''),
-                          compareAtPrice: p.compareAtPrice ? String(p.compareAtPrice) : '',
-                          stockQty: String(p.stockQty ?? 50),
-                          isAvailable: Boolean(p.isAvailable),
-                        })
-                      }
-                      style={{ padding: '5px 10px', background: '#1F2937', color: '#FAF9F7', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer' }}
-                    >
-                      {t('تعديل', 'Edit')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiCall(`/api/merchant/products/${p.id}`, 'DELETE');
-                        await loadMerchantData();
-                      }}
-                      style={{ padding: '5px 10px', background: '#7F1D1D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
-                    >
-                      {t('حذف', 'Delete')}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -554,7 +726,7 @@ export function MerchantWorkspace({
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
-              <input required value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="CODE2026" style={inputStyle} />
+              <input required value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="WESAL2026" style={inputStyle} />
               <select value={couponForm.discountType} onChange={(e) => setCouponForm({ ...couponForm, discountType: e.target.value })} style={inputStyle}>
                 <option value="PERCENT">PERCENT (%)</option>
                 <option value="FIXED">FIXED ({currency})</option>
@@ -562,7 +734,7 @@ export function MerchantWorkspace({
               <input required type="number" value={couponForm.discountValue} onChange={(e) => setCouponForm({ ...couponForm, discountValue: e.target.value })} placeholder="Value" style={{ ...inputStyle, width: 90 }} />
               <input type="number" value={couponForm.minOrderAmount} onChange={(e) => setCouponForm({ ...couponForm, minOrderAmount: e.target.value })} placeholder="Min Order" style={{ ...inputStyle, width: 110 }} />
               <input type="number" value={couponForm.maxDiscount} onChange={(e) => setCouponForm({ ...couponForm, maxDiscount: e.target.value })} placeholder="Max Discount" style={{ ...inputStyle, width: 110 }} />
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('إضافة كوبون', 'Create Coupon')}
               </button>
             </form>
@@ -595,7 +767,7 @@ export function MerchantWorkspace({
                 <option value="CASHIER">CASHIER</option>
                 <option value="KITCHEN">KITCHEN</option>
               </select>
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('إضافة موظف', 'Add Staff')}
               </button>
             </form>
@@ -617,7 +789,7 @@ export function MerchantWorkspace({
             <div style={cardStyle}>
               <h4 style={{ marginTop: 0 }}>{t('سجل نشاط الفرع', 'Branch Activity Log')}</h4>
               {activity.slice(0, 8).map((a) => (
-                <div key={a.id} style={{ fontSize: 11, color: '#9CA3AF', padding: '4px 0' }}>
+                <div key={a.id} style={{ fontSize: 11, color: theme.textMuted, padding: '4px 0' }}>
                   {a.action} · #{a.entityId} · {new Date(a.createdAt).toLocaleString()}
                 </div>
               ))}
@@ -629,16 +801,16 @@ export function MerchantWorkspace({
           <div style={{ display: 'grid', gap: 14 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h2 style={{ margin: 0, fontSize: 18 }}>{t('المالية والتسويات للفرع', 'Branch Financials & Settlements')}</h2>
-              <button type="button" onClick={handleExportFinanceCsv} style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="button" onClick={handleExportFinanceCsv} style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('تصدير كشف CSV', 'Export CSV Statement')}
               </button>
             </div>
             {finance && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: '#9CA3AF' }}>{t('الطلبات المسلمة', 'Delivered Orders')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance.ordersCount}</div></div>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: '#9CA3AF' }}>{t('إجمالي المبيعات', 'Gross Sales')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.grossRevenue, lang, currency)}</div></div>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: '#9CA3AF' }}>{t('عمولة المنصة', 'Platform Commission')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.commissionPaid, lang, currency)}</div></div>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: '#9CA3AF' }}>{t('صافي المستحقات', 'Net Revenue')}</div><div style={{ fontSize: 22, fontWeight: 700, color: '#D4AF37' }}>{formatMoneyDesktop(finance.netRevenue, lang, currency)}</div></div>
+                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('الطلبات المسلمة', 'Delivered Orders')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance.ordersCount}</div></div>
+                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('إجمالي المبيعات', 'Gross Sales')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.grossRevenue, lang, currency)}</div></div>
+                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('عمولة المنصة', 'Platform Commission')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.commissionPaid, lang, currency)}</div></div>
+                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('صافي المستحقات', 'Net Revenue')}</div><div style={{ fontSize: 22, fontWeight: 700, color: theme.accent }}>{formatMoneyDesktop(finance.netRevenue, lang, currency)}</div></div>
               </div>
             )}
           </div>
@@ -681,28 +853,30 @@ export function MerchantWorkspace({
                 <input type="checkbox" checked={storeForm.isTemporarilyClosed} onChange={(e) => setStoreForm({ ...storeForm, isTemporarilyClosed: e.target.checked })} />
                 <span>{t('إغلاق مؤقت (Busy/Paused)', 'Temporarily Closed')}</span>
               </label>
-              <button type="submit" style={{ gridColumn: 'span 2', padding: '10px 16px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+              <button type="submit" style={{ gridColumn: 'span 2', padding: '10px 16px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
                 {t('حفظ الإعدادات', 'Save Store Settings')}
               </button>
             </form>
 
             <div style={cardStyle}>
               <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FileCheck2 size={16} color="#D4AF37" />
+                <FileCheck2 size={16} color={theme.accent} />
                 {t('رفع مستندات التاجر (السجل التجاري / الترخيص)', 'Merchant KYC Verification Documents')}
               </h3>
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
-                <label style={{ padding: '8px 12px', background: '#1F2937', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}>
+                <label style={{ padding: '8px 12px', background: theme.surfaceAlt, borderRadius: 6, fontSize: 12, cursor: 'pointer', border: `1px solid ${theme.border}` }}>
                   {t('رفع السجل التجاري', 'Upload Commercial Reg')}
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => handleKycUpload(e, 'COMMERCIAL_REG')} />
                 </label>
-                <label style={{ padding: '8px 12px', background: '#1F2937', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}>
+                <label style={{ padding: '8px 12px', background: theme.surfaceAlt, borderRadius: 6, fontSize: 12, cursor: 'pointer', border: `1px solid ${theme.border}` }}>
                   {t('رفع هوية المالك / الترخيص', 'Upload Owner ID / License')}
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => handleKycUpload(e, 'OWNER_ID')} />
                 </label>
               </div>
               {docs.map((d) => (
-                <div key={d.id} style={{ fontSize: 12, color: '#9CA3AF' }}>• {d.docType} — [{d.status}]</div>
+                <div key={d.id} style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+                  • {d.docType} — <strong>[{d.status}]</strong> {d.reviewNote ? `(${d.reviewNote})` : ''}
+                </div>
               ))}
             </div>
           </div>
@@ -710,15 +884,21 @@ export function MerchantWorkspace({
       </main>
 
       {chatOrder && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-          <div style={{ width: '100%', maxWidth: 460, background: '#16181D', border: '1px solid #374151', borderRadius: 14, padding: 20, display: 'grid', gap: 10 }}>
+        <div
+          onClick={() => setChatOrder(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 50 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 460, background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: 14, padding: 20, display: 'grid', gap: 10 }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>{t('محادثة الطلب', 'Order Chat')} #{chatOrder.orderNumber}</strong>
-              <button type="button" onClick={() => setChatOrder(null)} style={{ background: 'transparent', border: 'none', color: '#9CA3AF', cursor: 'pointer', fontSize: 16 }}>✕</button>
+              <button type="button" onClick={() => setChatOrder(null)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: 16 }}>✕</button>
             </div>
             <div style={{ maxHeight: 240, overflowY: 'auto', display: 'grid', gap: 6 }}>
               {chatMessages.map((m) => (
-                <div key={m.id} style={{ padding: 8, background: '#0D0E11', borderRadius: 8, fontSize: 12 }}>
+                <div key={m.id} style={{ padding: 8, background: theme.bg, borderRadius: 8, fontSize: 12 }}>
                   <strong>{m.senderName} ({m.senderRole}):</strong> {m.message}
                 </div>
               ))}
@@ -733,7 +913,7 @@ export function MerchantWorkspace({
                   setChatMessages((p) => [...p, res.message]);
                   setChatInput('');
                 }}
-                style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
               >
                 {t('إرسال', 'Send')}
               </button>

@@ -10,6 +10,7 @@ import {
   coupons,
   customers,
   deliveryZones,
+  documents,
   driverAssignments,
   driverLocations,
   drivers,
@@ -254,7 +255,13 @@ export function createApiRouter() {
   router.get('/health', async (_req, res) => {
     try {
       await db.execute(sql`SELECT 1`);
-      res.json({ status: 'ok', service: 'mawasil-central-api', database: 'connected' });
+      res.json({
+        status: 'ok',
+        service: 'wesal-central-api',
+        brand: 'وِصَال | WESAL',
+        database: 'connected',
+        timestamp: new Date().toISOString(),
+      });
     } catch (err) {
       res.status(500).json({ status: 'error', error: (err as Error).message });
     }
@@ -635,15 +642,15 @@ export function createApiRouter() {
             ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
             : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
         error: isDriverRole
-          ? 'This Driver account only signs into MAWASIL Driver App. Use a Customer account or register as a Customer here.'
+          ? 'This Driver account only signs into WESAL Driver App. Use a Customer account or register as a Customer here.'
           : isAdminRole
-            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or create a Customer account.'
-            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or create a Customer account.',
+            ? 'This Administration account is for WESAL Desktop only. Please sign in or create a Customer account.'
+            : 'This Merchant account is for WESAL Desktop only. Please sign in or create a Customer account.',
         errorAr: isDriverRole
-          ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (MAWASIL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
+          ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (وِصَال للمندوب) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
           : isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
-            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
+            : 'هذا الحساب مخصص للتاجر في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
       });
       return;
     }
@@ -658,15 +665,15 @@ export function createApiRouter() {
             ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
             : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
         error: isCustomerRole
-          ? 'This Customer account only signs into MAWASIL Customer App or Web. Please sign in or register as a Driver here.'
+          ? 'This Customer account only signs into WESAL Customer App or Web. Please sign in or register as a Driver here.'
           : isAdminRole
-            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or apply as a Driver.'
-            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or apply as a Driver.',
+            ? 'This Administration account is for WESAL Desktop only. Please sign in or apply as a Driver.'
+            : 'This Merchant account is for WESAL Desktop only. Please sign in or apply as a Driver.',
         errorAr: isCustomerRole
-          ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (MAWASIL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
+          ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (وِصَال للعملاء) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
           : isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
-            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
+            : 'هذا الحساب مخصص للتاجر في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
       });
       return;
     }
@@ -676,11 +683,11 @@ export function createApiRouter() {
       res.status(403).json({
         errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
         error: isAdminRole
-          ? 'This is an Administration account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.'
-          : 'This is a Merchant account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.',
+          ? 'This is an Administration account for WESAL Desktop only. Use a Customer or Driver account in the mobile app.'
+          : 'This is a Merchant account for WESAL Desktop only. Use a Customer or Driver account in the mobile app.',
         errorAr: isAdminRole
-          ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
-          : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
+          ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج WESAL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
+          : 'هذا الحساب مخصص للتاجر في برنامج WESAL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
       });
       return;
     }
@@ -706,14 +713,14 @@ export function createApiRouter() {
 
     if (body.expectedPortal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
       res.status(403).json({
-        error: 'This account does not belong to MAWASIL MERCHANT',
+        error: 'This account does not belong to WESAL Merchant',
         errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر',
       });
       return;
     }
     if (body.expectedPortal === 'DRIVER' && !['DRIVER', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
       res.status(403).json({
-        error: 'This account does not belong to MAWASIL DRIVER',
+        error: 'This account does not belong to WESAL Driver',
         errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب',
       });
       return;
@@ -734,8 +741,8 @@ export function createApiRouter() {
     }
     if (body.expectedPortal === 'WEB' && roleCode !== 'CUSTOMER') {
       res.status(403).json({
-        error: 'Public web portal is restricted to Customer accounts. Partners and staff use MAWASIL Desktop or Mobile.',
-        errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب MAWASIL Desktop، وللمندوب تطبيق الجوال.',
+        error: 'Public web portal is restricted to Customer accounts. Partners and staff use WESAL Desktop or Mobile.',
+        errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب WESAL Desktop، وللمندوب تطبيق الجوال.',
       });
       return;
     }
@@ -805,7 +812,7 @@ export function createApiRouter() {
           .values({
             uid: decoded.uid,
             email,
-            fullName: decoded.name || email.split('@')[0] || 'مستخدم مواصل',
+            fullName: decoded.name || email.split('@')[0] || 'مستخدم وِصَال',
             phone: decoded.phone_number || '',
             roleId: roleRow.id,
             preferredLang: 'ar',
@@ -961,15 +968,30 @@ export function createApiRouter() {
     const search = String(req.query.search || '').trim().toLowerCase();
     const zoneIdFilter = req.query.zoneId ? Number(req.query.zoneId) : null;
 
-    const rows = await db
-      .select({
-        store: stores,
-        merchantStatus: merchants.verificationStatus,
-        merchantOpen: merchants.isOpen,
-      })
-      .from(stores)
-      .innerJoin(merchants, eq(stores.merchantId, merchants.id))
-      .orderBy(desc(stores.isOpen), stores.id);
+    const [rows, activeCounts] = await Promise.all([
+      db
+        .select({
+          store: stores,
+          merchantStatus: merchants.verificationStatus,
+          merchantOpen: merchants.isOpen,
+        })
+        .from(stores)
+        .innerJoin(merchants, eq(stores.merchantId, merchants.id))
+        .orderBy(desc(stores.isOpen), stores.id),
+      db
+        .select({
+          storeId: orders.storeId,
+          cnt: sql<number>`count(*)::int`,
+        })
+        .from(orders)
+        .where(inArray(orders.status, ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP']))
+        .groupBy(orders.storeId),
+    ]);
+
+    const activeCountMap = new Map<number, number>();
+    for (const row of activeCounts) {
+      if (row.storeId) activeCountMap.set(row.storeId, row.cnt);
+    }
 
     const filtered = rows
       .filter((r) => r.merchantStatus === 'APPROVED')
@@ -984,10 +1006,18 @@ export function createApiRouter() {
           r.store.descriptionEn.toLowerCase().includes(search)
         );
       })
-      .map((r) => ({
-        ...r.store,
-        isOpen: r.store.isOpen && r.merchantOpen,
-      }));
+      .map((r) => {
+        const activeOrdersCount = activeCountMap.get(r.store.id) ?? 0;
+        const busynessStatus = activeOrdersCount >= 8 ? 'PEAK' : activeOrdersCount >= 4 ? 'BUSY' : 'NORMAL';
+        const estimatedTotalMins = Math.max(15, Number(r.store.prepTimeMins || 20) + 15 + activeOrdersCount * 3);
+        return {
+          ...r.store,
+          isOpen: r.store.isOpen && r.merchantOpen && !r.store.isTemporarilyClosed,
+          activeOrdersCount,
+          busynessStatus,
+          estimatedTotalMins,
+        };
+      });
 
     res.json({ stores: filtered });
   });
@@ -1758,7 +1788,7 @@ export function createApiRouter() {
   router.post('/customer/orders/:id/reorder', requireAuth, async (req: AuthRequest, res) => {
     const orderId = parsePositiveId(req.params.id);
     if (!orderId) {
-      res.status(400).json({ error: 'Invalid order ID' });
+      res.status(400).json({ error: 'Invalid order ID', errorAr: 'رقم الطلب غير صالح' });
       return;
     }
     const customer = await ensureCustomerRow(req.authUser!);
@@ -1769,30 +1799,110 @@ export function createApiRouter() {
       .limit(1);
 
     if (!order || !order.storeId) {
-      res.status(404).json({ error: 'Order not found' });
+      res.status(404).json({ error: 'Order not found', errorAr: 'الطلب غير موجود' });
       return;
     }
 
     const [store] = await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1);
+    const [merch] = store ? await db.select().from(merchants).where(eq(merchants.id, store.merchantId)).limit(1) : [null];
     const prevItems = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
     const currentProducts = await db
       .select()
       .from(products)
       .where(eq(products.storeId, order.storeId));
 
+    const priceChanges: Array<{
+      productId: number;
+      nameAr: string;
+      nameEn: string;
+      previousUnitPrice: number;
+      currentUnitPrice: number;
+      quantity: number;
+    }> = [];
+    const unavailableItems: Array<{
+      productId: number;
+      nameAr: string;
+      nameEn: string;
+      reason: 'OUT_OF_STOCK' | 'UNAVAILABLE' | 'PARTIAL_STOCK';
+      availableQty: number;
+      requestedQty: number;
+    }> = [];
+
     const cartItems = prevItems
       .map((pi) => {
-        const prod = currentProducts.find((p) => p.id === pi.productId && p.isAvailable && p.stockQty > 0);
-        if (!prod) return null;
+        const prod = currentProducts.find((p) => p.id === pi.productId);
+        if (!prod || !prod.isAvailable) {
+          unavailableItems.push({
+            productId: pi.productId,
+            nameAr: pi.productNameAr,
+            nameEn: pi.productNameEn,
+            reason: 'UNAVAILABLE',
+            availableQty: 0,
+            requestedQty: pi.quantity,
+          });
+          return null;
+        }
+        if (prod.stockQty <= 0) {
+          unavailableItems.push({
+            productId: pi.productId,
+            nameAr: pi.productNameAr,
+            nameEn: pi.productNameEn,
+            reason: 'OUT_OF_STOCK',
+            availableQty: 0,
+            requestedQty: pi.quantity,
+          });
+          return null;
+        }
+
+        const selectedOptionIds = (pi.customizationsJson ?? []).map((o) => o.id);
+        const liveOptDelta = (prod.optionsJson ?? [])
+          .filter((o) => selectedOptionIds.includes(o.id))
+          .reduce((s, o) => s + Number(o.priceDelta || 0), 0);
+        const currentUnitPrice = Number((Number(prod.price) + liveOptDelta).toFixed(2));
+        const previousUnitPrice = Number(Number(pi.unitPrice).toFixed(2));
+
+        if (Math.abs(currentUnitPrice - previousUnitPrice) > 0.01) {
+          priceChanges.push({
+            productId: prod.id,
+            nameAr: prod.nameAr,
+            nameEn: prod.nameEn,
+            previousUnitPrice,
+            currentUnitPrice,
+            quantity: Math.min(pi.quantity, prod.stockQty),
+          });
+        }
+
+        if (prod.stockQty < pi.quantity) {
+          unavailableItems.push({
+            productId: prod.id,
+            nameAr: prod.nameAr,
+            nameEn: prod.nameEn,
+            reason: 'PARTIAL_STOCK',
+            availableQty: prod.stockQty,
+            requestedQty: pi.quantity,
+          });
+        }
+
         return {
           product: prod,
           quantity: Math.min(pi.quantity, prod.stockQty),
-          selectedOptionIds: (pi.customizationsJson ?? []).map((o) => o.id),
+          selectedOptionIds,
         };
       })
       .filter(Boolean);
 
-    res.json({ store, cartItems });
+    const storeOpen = Boolean(
+      store && store.isOpen && !store.isTemporarilyClosed && merch?.verificationStatus === 'APPROVED' && merch.isOpen,
+    );
+
+    res.json({
+      store,
+      storeOpen,
+      cartItems,
+      priceChanges,
+      unavailableItems,
+      hasWarnings: priceChanges.length > 0 || unavailableItems.length > 0 || !storeOpen,
+    });
   });
 
   router.post('/customer/orders/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
@@ -2449,6 +2559,98 @@ export function createApiRouter() {
       if (typeof body.isAvailable === 'boolean') updates.isAvailable = body.isAvailable;
 
       const [updated] = await db.update(products).set(updates).where(eq(products.id, productId)).returning();
+      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
+      res.json({ product: updated });
+    },
+  );
+
+  router.post(
+    '/merchant/products/:id/one-time-discount',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const productId = parsePositiveId(req.params.id);
+      if (!productId) {
+        res.status(400).json({ error: 'Invalid product ID', errorAr: 'معرف المنتج غير صالح' });
+        return;
+      }
+      const rawPct = Number((req.body as { discountPercent?: number })?.discountPercent);
+      if (!Number.isFinite(rawPct) || rawPct < 1 || rawPct > 80) {
+        res.status(400).json({
+          error: 'One-time discount percent must be between 1 and 80',
+          errorAr: 'يجب أن تتراوح نسبة الخصم الاستثنائي بين 1% و 80%',
+        });
+        return;
+      }
+      const discountPercent = Math.round(rawPct);
+
+      const [existing] = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Product not found', errorAr: 'المنتج غير موجود' });
+        return;
+      }
+
+      const scope = await resolveMerchantScope(req.authUser!, existing.storeId);
+      if (scope.forbidden) {
+        res.status(403).json({
+          error: 'Forbidden: Product belongs to another merchant',
+          errorAr: 'محظور: هذا المنتج يتبع متجراً آخر',
+        });
+        return;
+      }
+
+      if (existing.oneTimeDiscountLocked) {
+        res.status(409).json({
+          errorCode: 'ONE_TIME_DISCOUNT_ALREADY_LOCKED',
+          error: 'One-time exceptional discount has already been approved and executed for this product',
+          errorAr: 'تم اعتماد وتنفيذ الخصم الاستثنائي لمرة واحدة لهذا المنتج مسبقاً ولا يمكن إعادة تنفيذه',
+        });
+        return;
+      }
+
+      const originalPrice = Number(existing.compareAtPrice) > Number(existing.price)
+        ? Number(existing.compareAtPrice)
+        : Number(existing.price);
+      const discountedPrice = Math.max(1, Number((originalPrice * (1 - discountPercent / 100)).toFixed(2)));
+      const now = new Date();
+
+      const updatedRows = await db
+        .update(products)
+        .set({
+          compareAtPrice: originalPrice.toFixed(2),
+          price: discountedPrice.toFixed(2),
+          oneTimeDiscountPercent: discountPercent,
+          oneTimeDiscountLocked: true,
+          oneTimeDiscountApprovedBy: req.authUser!.id,
+          oneTimeDiscountApprovedAt: now,
+        })
+        .where(and(eq(products.id, productId), eq(products.oneTimeDiscountLocked, false)))
+        .returning();
+
+      const updated = updatedRows[0];
+      if (!updated) {
+        res.status(409).json({
+          errorCode: 'ONE_TIME_DISCOUNT_ALREADY_LOCKED',
+          error: 'One-time exceptional discount was already locked concurrently',
+          errorAr: 'تم قفل الخصم الاستثنائي لهذا المنتج مسبقاً',
+        });
+        return;
+      }
+
+      if (scope.store) {
+        await db.insert(staffActivityLogs).values({
+          storeId: scope.store.id,
+          userId: req.authUser!.id,
+          action: 'ONE_TIME_DISCOUNT_APPROVED',
+          detailsJson: {
+            productId: updated.id,
+            discountPercent,
+            originalPrice,
+            discountedPrice,
+          },
+        });
+      }
+
       wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
       res.json({ product: updated });
     },
@@ -3285,10 +3487,10 @@ export function createApiRouter() {
           paymentStatus: targetStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus,
           updatedAt: new Date(),
         };
-        if (targetStatus === 'DELIVERED') {
-          if (order.deliveryOtpCode) patch.deliveryOtpVerified = true;
-          if (body.proofOfDeliveryUrl?.trim()) patch.proofOfDeliveryUrl = body.proofOfDeliveryUrl.trim();
-          if (body.proofNote?.trim()) patch.proofNote = body.proofNote.trim();
+        if (body.proofOfDeliveryUrl?.trim()) patch.proofOfDeliveryUrl = body.proofOfDeliveryUrl.trim();
+        if (body.proofNote?.trim()) patch.proofNote = body.proofNote.trim();
+        if (targetStatus === 'DELIVERED' && order.deliveryOtpCode) {
+          patch.deliveryOtpVerified = true;
         }
 
         // Atomic status guard prevents concurrent double-completion / double-earning
@@ -3499,7 +3701,7 @@ export function createApiRouter() {
     requireAuth,
     requireRole('ADMIN', 'SUPER_ADMIN'),
     async (_req, res) => {
-      const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs] = await Promise.all([
+      const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs, recentDocs] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(stores),
         db.select().from(merchants),
@@ -3514,6 +3716,7 @@ export function createApiRouter() {
           .innerJoin(users, eq(drivers.userId, users.id)),
         db.select().from(deliveryZones).orderBy(deliveryZones.id),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(25),
+        db.select().from(documents).orderBy(desc(documents.createdAt)).limit(50),
       ]);
 
       const delivered = allOrders.filter((o) => o.status === 'DELIVERED');
@@ -3544,6 +3747,7 @@ export function createApiRouter() {
           phone: d.phone,
         })),
         zones: allZones,
+        documents: recentDocs,
         auditLogs: recentLogs,
       });
     },
@@ -3649,8 +3853,26 @@ export function createApiRouter() {
         .where(eq(merchants.id, merchantId))
         .returning();
 
+      if (updated?.ownerUserId) {
+        await db.insert(notifications).values({
+          userId: updated.ownerUserId,
+          titleAr: `تحديث اعتماد المتجر: ${status === 'APPROVED' ? 'مقبول' : 'مرفوض'}`,
+          titleEn: `Merchant Verification Status: ${status}`,
+          bodyAr:
+            status === 'APPROVED'
+              ? 'تم اعتماد متجرك في وِصَال بنجاح وأصبح متاحاً لاستقبال الطلبات فوراً.'
+              : 'تم رفض طلب اعتماد المتجر، يرجى مراجعة المستندات وإعادة الإرسال.',
+          bodyEn:
+            status === 'APPROVED'
+              ? 'Your store has been approved on WESAL and is now live for orders.'
+              : 'Your store verification was rejected. Please review KYC documents.',
+          type: 'KYC',
+        });
+      }
+
       await logAudit(req.authUser!.id, `MERCHANT_${status}`, 'MERCHANT', merchantId, { status }, req.ip ?? '');
-      wsHub.broadcast('catalog:updated', { merchantId });
+      wsHub.broadcast('catalog:updated', { merchantId }, { publicEvent: true });
+      wsHub.broadcast('kyc:updated', { entityType: 'MERCHANT', entityId: merchantId, status }, { userIds: updated?.ownerUserId ? [updated.ownerUserId] : [] });
       res.json({ merchant: updated });
     },
   );

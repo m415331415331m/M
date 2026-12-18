@@ -1,34 +1,34 @@
 {
   "expo": {
-    "name": "MAWASIL Customer",
-    "slug": "mawasil-customer",
-    "version": "2.2.0",
+    "name": "وِصَال للعملاء | WESAL Customer",
+    "slug": "wesal-customer",
+    "version": "2.4.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "scheme": "mawasilcustomer",
+    "userInterfaceStyle": "automatic",
+    "scheme": "wesalcustomer",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0D0E11"
+      "backgroundColor": "#14171F"
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.mawasil.customer",
-      "buildNumber": "4",
+      "bundleIdentifier": "com.wesal.customer",
+      "buildNumber": "5",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة منك في مواصل للعملاء.",
-        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع واستعادة كلمة المرور باستخدام بصمة الوجه أو الإصبع.",
+        "NSLocationWhenInUseUsageDescription": "لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة منك في تطبيق وِصَال للعملاء.",
+        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع وتأكيد تعديلات الحساب الحساسة باستخدام بصمة الوجه أو الإصبع.",
         "NSPhotoLibraryUsageDescription": "لإرفاق الصور عند فتح تذكرة دعم أو متابعة طلب.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.mawasil.customer",
-      "versionCode": 4,
+      "package": "com.wesal.customer",
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0D0E11"
+        "backgroundColor": "#14171F"
       },
       "permissions": [
         "ACCESS_COARSE_LOCATION",
@@ -48,13 +48,13 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "اسمح لتطبيق مواصل للعملاء باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
+          "faceIDPermission": "اسمح لتطبيق وِصَال للعملاء باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "اسمح لتطبيق مواصل للعملاء بالوصول إلى موقعك لتحديد عنوان التوصيل بدقة."
+          "locationWhenInUsePermission": "اسمح لتطبيق وِصَال للعملاء بالوصول إلى موقعك لتحديد عنوان التوصيل بدقة."
         }
       ]
     ],

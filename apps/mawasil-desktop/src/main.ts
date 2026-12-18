@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -6,14 +6,18 @@ interface DesktopConfig {
   serverUrl: string;
 }
 
+const PROD_SERVER_URL = 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+
 function getConfigPath(): string {
+  return path.join(app.getPath('userData'), 'wesal-desktop-config.json');
+}
+
+function getLegacyConfigPath(): string {
   return path.join(app.getPath('userData'), 'mawasil-desktop-config.json');
 }
 
 function getDefaultServerUrl(): string {
-  return app.isPackaged
-    ? 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app'
-    : 'http://localhost:3000';
+  return app.isPackaged ? PROD_SERVER_URL : 'http://localhost:3000';
 }
 
 function readConfig(): DesktopConfig {
@@ -22,7 +26,13 @@ function readConfig(): DesktopConfig {
     const parsed = JSON.parse(raw) as Partial<DesktopConfig>;
     return { serverUrl: parsed.serverUrl?.trim() || getDefaultServerUrl() };
   } catch {
-    return { serverUrl: getDefaultServerUrl() };
+    try {
+      const legacy = fs.readFileSync(getLegacyConfigPath(), 'utf8');
+      const parsed = JSON.parse(legacy) as Partial<DesktopConfig>;
+      return { serverUrl: parsed.serverUrl?.trim() || getDefaultServerUrl() };
+    } catch {
+      return { serverUrl: getDefaultServerUrl() };
+    }
   }
 }
 
@@ -37,7 +47,7 @@ function createWindow(): void {
     height: 880,
     minWidth: 1080,
     minHeight: 720,
-    title: 'MAWASIL GOLD — منظومة العمليات والإدارة',
+    title: 'وِصَال | WESAL Desktop — منظومة الإدارة والعمليات',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     backgroundColor: '#0D0E11',
     webPreferences: {
@@ -53,36 +63,59 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
-  ipcMain.handle('mawasil:get-config', () => readConfig());
-  ipcMain.handle('mawasil:set-server-url', (_event, serverUrl: string) => {
+  const handleGetConfig = () => readConfig();
+  const handleSetServerUrl = (_event: Electron.IpcMainInvokeEvent, serverUrl: string) => {
     const clean = String(serverUrl || '').trim().replace(/\/+$/, '') || getDefaultServerUrl();
     writeConfig({ serverUrl: clean });
     return { serverUrl: clean };
-  });
-
-  ipcMain.handle('mawasil:save-export', async (_event, payload: { filename: string; content: string }) => {
+  };
+  const handleSaveExport = async (
+    _event: Electron.IpcMainInvokeEvent,
+    payload: { filename: string; content: string },
+  ) => {
     const result = await dialog.showSaveDialog({
-      defaultPath: payload.filename || 'mawasil-export.csv',
+      defaultPath: payload.filename || 'wesal-export.csv',
     });
     if (result.canceled || !result.filePath) {
       return { saved: false };
     }
     fs.writeFileSync(result.filePath, payload.content, 'utf8');
     return { saved: true, filePath: result.filePath };
-  });
-
-  ipcMain.handle('mawasil:notify', (_event, payload: { title: string; body: string }) => {
+  };
+  const handleNotify = (_event: Electron.IpcMainInvokeEvent, payload: { title: string; body: string }) => {
     if (Notification.isSupported()) {
       new Notification({ title: payload.title, body: payload.body }).show();
     }
     return { ok: true };
-  });
-
-  ipcMain.handle('mawasil:print', (event) => {
+  };
+  const handlePrint = (event: Electron.IpcMainInvokeEvent) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     win?.webContents.print({ silent: false, printBackground: true });
     return { ok: true };
-  });
+  };
+  const handleOpenExternal = async (_event: Electron.IpcMainInvokeEvent, url: string) => {
+    if (/^(https?:\/\/|tel:|mailto:)/i.test(url)) {
+      await shell.openExternal(url);
+    }
+    return { ok: true };
+  };
+
+  ipcMain.handle('wesal:get-config', handleGetConfig);
+  ipcMain.handle('mawasil:get-config', handleGetConfig);
+
+  ipcMain.handle('wesal:set-server-url', handleSetServerUrl);
+  ipcMain.handle('mawasil:set-server-url', handleSetServerUrl);
+
+  ipcMain.handle('wesal:save-export', handleSaveExport);
+  ipcMain.handle('mawasil:save-export', handleSaveExport);
+
+  ipcMain.handle('wesal:notify', handleNotify);
+  ipcMain.handle('mawasil:notify', handleNotify);
+
+  ipcMain.handle('wesal:print', handlePrint);
+  ipcMain.handle('mawasil:print', handlePrint);
+
+  ipcMain.handle('wesal:open-external', handleOpenExternal);
 
   createWindow();
 

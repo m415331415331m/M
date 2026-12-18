@@ -681,13 +681,23 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   router.post('/admin/documents/:id/review', ...adminGuard, async (req: AuthRequest, res) => {
     const docId = Number(req.params.id);
     if (!Number.isInteger(docId) || docId <= 0) {
-      res.status(400).json({ error: 'Invalid document ID' });
+      res.status(400).json({ error: 'Invalid document ID', errorAr: 'معرف المستند غير صالح' });
       return;
     }
-    const status = (req.body as { status?: string })?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+    const body = req.body as { status?: string; note?: string; autoApproveEntity?: boolean };
+    const rawStatus = String(body?.status || 'APPROVED').toUpperCase();
+    const status = rawStatus === 'REJECTED' ? 'REJECTED' : rawStatus === 'NEEDS_INFO' ? 'NEEDS_INFO' : 'APPROVED';
+    const reviewNote = String(body?.note || '').trim().slice(0, 400);
+    const now = new Date();
+
     const [updated] = await db
       .update(documents)
-      .set({ status, reviewedByUserId: req.authUser!.id })
+      .set({
+        status,
+        reviewNote,
+        reviewedAt: now,
+        reviewedByUserId: req.authUser!.id,
+      })
       .where(eq(documents.id, docId))
       .returning();
 
@@ -696,15 +706,98 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return;
     }
 
+    let entityUpdated = false;
+    if (updated.entityType === 'MERCHANT' && updated.entityId) {
+      if (status === 'APPROVED' && body.autoApproveEntity !== false) {
+        const siblingDocs = await db
+          .select()
+          .from(documents)
+          .where(and(eq(documents.entityType, 'MERCHANT'), eq(documents.entityId, updated.entityId)));
+        const hasPendingOrRejected = siblingDocs.some((d) => d.id !== updated.id && d.status !== 'APPROVED');
+        if (!hasPendingOrRejected) {
+          await db
+            .update(merchants)
+            .set({ verificationStatus: 'APPROVED' })
+            .where(eq(merchants.id, updated.entityId));
+          entityUpdated = true;
+          wsHub.broadcast('catalog:updated', { merchantId: updated.entityId }, { publicEvent: true });
+        }
+      } else if (status === 'REJECTED' || status === 'NEEDS_INFO') {
+        await db
+          .update(merchants)
+          .set({ verificationStatus: status === 'REJECTED' ? 'REJECTED' : 'PENDING' })
+          .where(eq(merchants.id, updated.entityId));
+        entityUpdated = true;
+      }
+    } else if (updated.entityType === 'DRIVER' && updated.entityId) {
+      if (status === 'APPROVED' && body.autoApproveEntity !== false) {
+        const siblingDocs = await db
+          .select()
+          .from(documents)
+          .where(and(eq(documents.entityType, 'DRIVER'), eq(documents.entityId, updated.entityId)));
+        const hasPendingOrRejected = siblingDocs.some((d) => d.id !== updated.id && d.status !== 'APPROVED');
+        if (!hasPendingOrRejected) {
+          await db
+            .update(drivers)
+            .set({ verificationStatus: 'APPROVED' })
+            .where(eq(drivers.id, updated.entityId));
+          entityUpdated = true;
+        }
+      } else if (status === 'REJECTED' || status === 'NEEDS_INFO') {
+        await db
+          .update(drivers)
+          .set({ verificationStatus: status === 'REJECTED' ? 'REJECTED' : 'NEEDS_MORE_INFO', isOnline: false })
+          .where(eq(drivers.id, updated.entityId));
+        entityUpdated = true;
+      }
+    }
+
+    if (updated.ownerUserId) {
+      await db.insert(notifications).values({
+        userId: updated.ownerUserId,
+        titleAr:
+          status === 'APPROVED'
+            ? `تم اعتماد المستند: ${updated.docType}`
+            : status === 'NEEDS_INFO'
+              ? `مطلوب استكمال المستند: ${updated.docType}`
+              : `تم رفض المستند: ${updated.docType}`,
+        titleEn:
+          status === 'APPROVED'
+            ? `Document Approved: ${updated.docType}`
+            : status === 'NEEDS_INFO'
+              ? `Document Update Needed: ${updated.docType}`
+              : `Document Rejected: ${updated.docType}`,
+        bodyAr:
+          reviewNote ||
+          (status === 'APPROVED'
+            ? 'تمت مراجعة واعتماد مستندك بنجاح في منظومة وِصَال.'
+            : status === 'NEEDS_INFO'
+              ? 'يرجى إعادة رفع نسخة أوضح من المستند المطلوب.'
+              : 'لم يتم قبول المستند، يرجى إعادة رفعه.'),
+        bodyEn:
+          reviewNote ||
+          (status === 'APPROVED'
+            ? 'Your KYC document has been approved on WESAL.'
+            : 'Please re-upload the requested KYC document.'),
+        type: 'KYC',
+      });
+    }
+
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: `DOCUMENT_${status}`,
       entityType: 'DOCUMENT',
       entityId: String(docId),
-      metadataJson: { status },
+      metadataJson: { status, reviewNote, entityType: updated.entityType, entityId: updated.entityId, entityUpdated },
       ipAddress: req.ip ?? '',
     });
-    res.json({ document: updated });
+
+    wsHub.broadcast(
+      'kyc:updated',
+      { documentId: docId, entityType: updated.entityType, entityId: updated.entityId, status, entityUpdated },
+      { userIds: updated.ownerUserId ? [updated.ownerUserId] : [] },
+    );
+    res.json({ document: updated, entityUpdated });
   });
 
   router.post('/admin/tickets/:id/reply', ...adminGuard, async (req: AuthRequest, res) => {

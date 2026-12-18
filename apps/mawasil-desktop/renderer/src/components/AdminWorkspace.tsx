@@ -13,7 +13,7 @@ import {
   TicketPercent,
   Users,
 } from 'lucide-react';
-import { ApiCallFn, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
+import { ApiCallFn, DesktopTheme, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
 
 type AdminTab =
   | 'overview'
@@ -30,6 +30,7 @@ type AdminTab =
 
 interface AdminWorkspaceProps {
   lang: Lang;
+  theme: DesktopTheme;
   siteConfig: SiteConfigDto | null;
   apiCall: ApiCallFn;
   serverUrl: string;
@@ -41,6 +42,7 @@ interface AdminWorkspaceProps {
 
 export function AdminWorkspace({
   lang,
+  theme,
   siteConfig,
   apiCall,
   serverUrl,
@@ -65,6 +67,7 @@ export function AdminWorkspace({
     onlineDrivers: Array<{ id: number; fullName: string; plateNumber: string; currentLat: number | null; currentLng: number | null }>;
   } | null>(null);
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
+  const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
   const [customers, setCustomers] = useState<Array<Record<string, any>>>([]);
   const [usersList, setUsersList] = useState<Array<Record<string, any>>>([]);
   const [coupons, setCoupons] = useState<Array<Record<string, any>>>([]);
@@ -121,6 +124,25 @@ export function AdminWorkspace({
     loadAdmin();
   }, [loadAdmin, wsTick]);
 
+  const handleReviewDocument = async (docId: number, status: 'APPROVED' | 'NEEDS_INFO' | 'REJECTED') => {
+    try {
+      const note = docNoteMap[docId]?.trim() || '';
+      await apiCall(`/api/admin/documents/${docId}/review`, 'POST', { status, note });
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, status, reviewNote: note } : d)),
+      );
+      setDocNoteMap((prev) => {
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
+      onStatus(t(`تم تحديث حالة الوثيقة #${docId} إلى ${status}`, `Document #${docId} marked ${status}`));
+      await loadAdmin();
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
   const handleExportCsv = async () => {
     try {
       const res = await fetch(`${serverUrl}/api/admin/reports/export`, {
@@ -128,7 +150,7 @@ export function AdminWorkspace({
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
-      const saved = await exportDesktopCsv('mawasil-operations-report.csv', text);
+      const saved = await exportDesktopCsv('wesal-operations-report.csv', text);
       if (saved.saved) onStatus(t('تم تصدير تقرير العمليات بنجاح', 'Operations CSV exported'));
     } catch (err) {
       onError((err as Error).message);
@@ -136,19 +158,22 @@ export function AdminWorkspace({
   };
 
   const cardStyle: React.CSSProperties = {
-    background: '#16181D',
-    border: '1px solid #2A2D37',
+    background: theme.surface,
+    border: `1px solid ${theme.border}`,
     borderRadius: 10,
     padding: 16,
   };
   const inputStyle: React.CSSProperties = {
     padding: '8px 10px',
     borderRadius: 6,
-    background: '#0D0E11',
-    color: '#FAF9F7',
-    border: '1px solid #374151',
+    background: theme.bg,
+    color: theme.text,
+    border: `1px solid ${theme.border}`,
     fontSize: 12,
   };
+
+  const pendingDocs = documents.filter((d) => d.status === 'PENDING' || !d.status);
+  const reviewedDocs = documents.filter((d) => d.status && d.status !== 'PENDING');
 
   const navItems: Array<{ id: AdminTab; ar: string; en: string; Icon: typeof LayoutDashboard }> = [
     { id: 'overview', ar: 'نظرة عامة', en: 'Overview', Icon: LayoutDashboard },
@@ -167,9 +192,9 @@ export function AdminWorkspace({
   return (
     <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
       {!sidebarCollapsed && (
-        <aside style={{ width: 245, borderInlineEnd: '1px solid #262932', padding: 16, display: 'grid', gap: 6, alignContent: 'start' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#D4AF37', padding: '4px 8px', textTransform: 'uppercase' }}>
-            {t('إدارة العمليات المركزية', 'Operations Admin')}
+        <aside style={{ width: 250, borderInlineEnd: `1px solid ${theme.border}`, padding: 16, display: 'grid', gap: 6, alignContent: 'start', background: theme.surface }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: theme.accent, padding: '4px 8px', textTransform: 'uppercase' }}>
+            {t('إدارة العمليات — وِصَال', 'WESAL Operations Admin')}
           </div>
           {navItems.map((it) => {
             const IconComp = it.Icon;
@@ -182,6 +207,7 @@ export function AdminWorkspace({
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: 8,
                   textAlign: 'start',
                   padding: '9px 12px',
@@ -189,13 +215,20 @@ export function AdminWorkspace({
                   border: 'none',
                   cursor: 'pointer',
                   fontSize: 13,
-                  background: active ? '#C59B27' : 'transparent',
-                  color: active ? '#0D0E11' : '#D1D5DB',
+                  background: active ? theme.accentHover : 'transparent',
+                  color: active ? theme.accentText : theme.text,
                   fontWeight: active ? 700 : 500,
                 }}
               >
-                <IconComp size={15} />
-                <span>{isAr ? it.ar : it.en}</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <IconComp size={15} />
+                  <span>{isAr ? it.ar : it.en}</span>
+                </span>
+                {it.id === 'approvals' && pendingDocs.length > 0 && (
+                  <span style={{ padding: '1px 6px', borderRadius: 99, background: active ? theme.bg : theme.accentHover, color: active ? theme.text : theme.accentText, fontSize: 11, fontWeight: 800 }}>
+                    {pendingDocs.length}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -208,21 +241,21 @@ export function AdminWorkspace({
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              style={{ padding: '6px 10px', background: '#1F2937', color: '#D4AF37', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}
+              style={{ padding: '6px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}
             >
               <Menu size={14} />
               <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Menu') : t('طي القائمة', 'Collapse')}</span>
             </button>
-            <div style={{ fontSize: 12, color: '#9CA3AF' }}>{defaultCity} · {currency}</div>
+            <div style={{ fontSize: 12, color: theme.textMuted }}>{defaultCity} · {currency}</div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" onClick={handleExportCsv} style={{ padding: '7px 12px', background: '#1F2937', color: '#D4AF37', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+            <button type="button" onClick={handleExportCsv} style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
               {t('تصدير CSV', 'Export CSV')}
             </button>
-            <button type="button" onClick={() => (window.mawasilDesktop?.print ? window.mawasilDesktop.print() : window.print())} style={{ padding: '7px 12px', background: '#1F2937', color: '#FAF9F7', border: '1px solid #374151', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+            <button type="button" onClick={() => ((window.wesalDesktop || window.mawasilDesktop)?.print ? (window.wesalDesktop || window.mawasilDesktop)!.print() : window.print())} style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
               {t('طباعة', 'Print')}
             </button>
-            <button type="button" onClick={() => loadAdmin()} style={{ padding: '7px 12px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+            <button type="button" onClick={() => loadAdmin()} style={{ padding: '7px 12px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
               {t('تحديث', 'Refresh')}
             </button>
           </div>
@@ -230,10 +263,10 @@ export function AdminWorkspace({
 
         {dashboard && tab === 'overview' && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14 }}>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('إجمالي الطلبات', 'Total Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.totalOrders}</div></div>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('طلبات نشطة الآن', 'Active Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.activeOrders}</div></div>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('الإيرادات المحققة', 'Delivered Revenue')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#D4AF37' }}>{formatMoneyDesktop(dashboard.kpis.totalRevenue, lang, currency)}</div></div>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('المندوبون المتصلون', 'Online Drivers')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('إجمالي الطلبات', 'Total Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.totalOrders}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('طلبات نشطة الآن', 'Active Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.activeOrders}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('الإيرادات المحققة', 'Delivered Revenue')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: theme.accent }}>{formatMoneyDesktop(dashboard.kpis.totalRevenue, lang, currency)}</div></div>
+            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('المندوبون المتصلون', 'Online Drivers')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div></div>
           </div>
         )}
 
@@ -244,13 +277,13 @@ export function AdminWorkspace({
               {liveOps?.activeOrders.length ? (
                 <div style={{ display: 'grid', gap: 8 }}>
                   {liveOps.activeOrders.map((o) => (
-                    <div key={o.id} style={{ padding: 10, borderRadius: 8, background: '#0D0E11', border: '1px solid #262932', fontSize: 12 }}>
+                    <div key={o.id} style={{ padding: 10, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}`, fontSize: 12 }}>
                       <strong>{o.orderNumber}</strong> · {o.status} · {o.deliveryAddressText}
                     </div>
                   ))}
                 </div>
               ) : (
-                <p style={{ fontSize: 12, color: '#9CA3AF' }}>{t('لا توجد طلبات نشطة حالياً.', 'No active orders right now.')}</p>
+                <p style={{ fontSize: 12, color: theme.textMuted }}>{t('لا توجد طلبات نشطة حالياً.', 'No active orders right now.')}</p>
               )}
             </div>
 
@@ -259,7 +292,7 @@ export function AdminWorkspace({
               {liveOps?.onlineDrivers.length ? (
                 <div style={{ display: 'grid', gap: 8 }}>
                   {liveOps.onlineDrivers.map((d) => (
-                    <div key={d.id} style={{ padding: 10, borderRadius: 8, background: '#0D0E11', border: '1px solid #262932', fontSize: 12 }}>
+                    <div key={d.id} style={{ padding: 10, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}`, fontSize: 12 }}>
                       <strong>{d.fullName}</strong> ({d.plateNumber}) —{' '}
                       {d.currentLat !== null && d.currentLng !== null
                         ? `Lat: ${d.currentLat.toFixed(5)}, Lng: ${d.currentLng.toFixed(5)}`
@@ -268,7 +301,7 @@ export function AdminWorkspace({
                   ))}
                 </div>
               ) : (
-                <p style={{ fontSize: 12, color: '#9CA3AF' }}>{t('لا يوجد مندوبون متصلون الآن.', 'No drivers online right now.')}</p>
+                <p style={{ fontSize: 12, color: theme.textMuted }}>{t('لا يوجد مندوبون متصلون الآن.', 'No drivers online right now.')}</p>
               )}
             </div>
           </div>
@@ -285,9 +318,9 @@ export function AdminWorkspace({
                   style={{
                     padding: '6px 10px',
                     borderRadius: 6,
-                    border: '1px solid #374151',
-                    background: orderStatusFilter === st ? '#C59B27' : '#16181D',
-                    color: orderStatusFilter === st ? '#0D0E11' : '#D1D5DB',
+                    border: `1px solid ${theme.border}`,
+                    background: orderStatusFilter === st ? theme.accentHover : theme.surface,
+                    color: orderStatusFilter === st ? theme.accentText : theme.text,
                     fontSize: 11,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -306,7 +339,7 @@ export function AdminWorkspace({
                 <div key={ord.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
                   <div>
                     <div style={{ fontWeight: 700 }}>{ord.orderNumber} · {ord.status}</div>
-                    <div style={{ fontSize: 12, color: '#9CA3AF' }}>{ord.deliveryAddressText} · {formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
+                    <div style={{ fontSize: 12, color: theme.textMuted }}>{ord.deliveryAddressText} · {formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
@@ -316,7 +349,7 @@ export function AdminWorkspace({
                         onStatus(t(`تم تشغيل إعادة التوجيه للطلب ${ord.orderNumber}`, `Re-dispatched ${ord.orderNumber}`));
                         await loadAdmin();
                       }}
-                      style={{ padding: '7px 12px', background: '#C59B27', color: '#0D0E11', border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
+                      style={{ padding: '7px 12px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
                     >
                       {t('توجيه', 'Dispatch')}
                     </button>
@@ -326,7 +359,7 @@ export function AdminWorkspace({
                         onClick={async () => {
                           await apiCall(`/api/admin/orders/${ord.id}/override-status`, 'POST', {
                             status: 'CANCELLED',
-                            reason: 'Cancelled via Desktop Operations Console',
+                            reason: 'Cancelled via WESAL Desktop Operations Console',
                           });
                           onStatus(t(`تم إلغاء الطلب ${ord.orderNumber}`, `Cancelled ${ord.orderNumber}`));
                           await loadAdmin();
@@ -369,18 +402,50 @@ export function AdminWorkspace({
               </div>
             ))}
 
-            <h3 style={{ margin: 0 }}>{t('طابور مراجعة وثائق التوثيق (KYC)', 'KYC Verification Documents Queue')}</h3>
-            {documents.map((doc) => (
-              <div key={doc.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ fontSize: 12 }}>
-                  <strong>{doc.entityType} #{doc.entityId}</strong> · {doc.docType} · {doc.ownerName} ({doc.status})
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/documents/${doc.id}/review`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '5px 10px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('قبول', 'Approve')}</button>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/documents/${doc.id}/review`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '5px 10px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('رفض', 'Reject')}</button>
-                </div>
+            <h3 style={{ margin: 0 }}>{t(`طابور مراجعة وثائق التوثيق المعلقة (${pendingDocs.length})`, `Pending KYC Documents Queue (${pendingDocs.length})`)}</h3>
+            {pendingDocs.length === 0 ? (
+              <div style={{ ...cardStyle, color: theme.textMuted, fontSize: 12 }}>
+                {t('لا توجد وثائق معلقة بانتظار المراجعة حالياً.', 'No pending KYC documents in queue.')}
               </div>
-            ))}
+            ) : (
+              pendingDocs.map((doc) => (
+                <div key={doc.id} style={{ ...cardStyle, display: 'grid', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, flexWrap: 'wrap', gap: 8 }}>
+                    <div>
+                      <strong>{doc.entityType} #{doc.entityId}</strong> · {doc.docType} · {doc.ownerName}
+                    </div>
+                    {doc.fileUrl && (
+                      <a href={doc.fileUrl} target="_blank" rel="noreferrer" style={{ color: theme.accent, fontWeight: 600 }}>
+                        {t('معاينة الملف', 'View File')}
+                      </a>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      value={docNoteMap[doc.id] ?? ''}
+                      onChange={(e) => setDocNoteMap({ ...docNoteMap, [doc.id]: e.target.value })}
+                      placeholder={t('ملاحظة المراجع (اختياري / سبب الرفض أو الاستكمال)', 'Reviewer note (optional)')}
+                      style={{ ...inputStyle, flex: 1, minWidth: 200 }}
+                    />
+                    <button type="button" onClick={() => handleReviewDocument(doc.id, 'APPROVED')} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('اعتماد', 'Approve')}</button>
+                    <button type="button" onClick={() => handleReviewDocument(doc.id, 'NEEDS_INFO')} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('استكمال', 'Needs Info')}</button>
+                    <button type="button" onClick={() => handleReviewDocument(doc.id, 'REJECTED')} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('رفض', 'Reject')}</button>
+                  </div>
+                </div>
+              ))
+            )}
+
+            {reviewedDocs.length > 0 && (
+              <>
+                <h4 style={{ margin: '8px 0 0', color: theme.textMuted }}>{t(`الوثائق المراجعة (${reviewedDocs.length})`, `Reviewed KYC Documents (${reviewedDocs.length})`)}</h4>
+                {reviewedDocs.slice(0, 12).map((doc) => (
+                  <div key={doc.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', fontSize: 12, color: theme.textMuted }}>
+                    <span>{doc.entityType} #{doc.entityId} · {doc.docType} · {doc.ownerName} {doc.reviewNote ? `— ${doc.reviewNote}` : ''}</span>
+                    <strong style={{ color: doc.status === 'APPROVED' ? '#10B981' : doc.status === 'NEEDS_INFO' ? '#F59E0B' : '#EF4444' }}>{doc.status}</strong>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         )}
 
@@ -404,7 +469,7 @@ export function AdminWorkspace({
                 <input required type="number" placeholder="User ID" value={walletAdjust.userId} onChange={(e) => setWalletAdjust({ ...walletAdjust, userId: e.target.value })} style={{ ...inputStyle, width: 120 }} />
                 <input required type="number" placeholder={t(`المبلغ (${currency})`, `Amount (${currency})`)} value={walletAdjust.amount} onChange={(e) => setWalletAdjust({ ...walletAdjust, amount: e.target.value })} style={{ ...inputStyle, width: 150 }} />
                 <input required placeholder={t('السبب / الملاحظة', 'Note')} value={walletAdjust.note} onChange={(e) => setWalletAdjust({ ...walletAdjust, note: e.target.value })} style={{ ...inputStyle, flex: 1 }} />
-                <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>{t('تطبيق', 'Apply')}</button>
+                <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>{t('تطبيق', 'Apply')}</button>
               </form>
             </div>
 
@@ -453,7 +518,7 @@ export function AdminWorkspace({
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
-              <input required value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="GLOBAL2026" style={inputStyle} />
+              <input required value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="WESAL2026" style={inputStyle} />
               <select value={couponForm.discountType} onChange={(e) => setCouponForm({ ...couponForm, discountType: e.target.value })} style={inputStyle}>
                 <option value="PERCENT">PERCENT (%)</option>
                 <option value="FIXED">FIXED ({currency})</option>
@@ -461,7 +526,7 @@ export function AdminWorkspace({
               <input required type="number" value={couponForm.discountValue} onChange={(e) => setCouponForm({ ...couponForm, discountValue: e.target.value })} placeholder="Value" style={{ ...inputStyle, width: 90 }} />
               <input type="number" value={couponForm.minOrderAmount} onChange={(e) => setCouponForm({ ...couponForm, minOrderAmount: e.target.value })} placeholder="Min Order" style={{ ...inputStyle, width: 110 }} />
               <input type="number" value={couponForm.maxDiscount} onChange={(e) => setCouponForm({ ...couponForm, maxDiscount: e.target.value })} placeholder="Max Discount" style={{ ...inputStyle, width: 110 }} />
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('إضافة كوبون عام', 'Create Platform Coupon')}
               </button>
             </form>
@@ -481,9 +546,9 @@ export function AdminWorkspace({
                   <span>#{tk.id} {tk.subject}</span>
                   <span>{tk.status}</span>
                 </div>
-                <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 4 }}>{tk.contactName} ({tk.contactEmail})</div>
+                <div style={{ fontSize: 11, color: theme.textMuted, marginTop: 4 }}>{tk.contactName} ({tk.contactEmail})</div>
                 <p style={{ fontSize: 12, marginTop: 8 }}>{tk.message}</p>
-                {tk.adminReply && <div style={{ fontSize: 12, color: '#D4AF37', marginBottom: 8 }}>{t('الرد:', 'Reply:')} {tk.adminReply}</div>}
+                {tk.adminReply && <div style={{ fontSize: 12, color: theme.accent, marginBottom: 8 }}>{t('الرد:', 'Reply:')} {tk.adminReply}</div>}
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                   <input value={ticketReplyMap[tk.id] ?? ''} onChange={(e) => setTicketReplyMap({ ...ticketReplyMap, [tk.id]: e.target.value })} placeholder={t('اكتب رد الإدارة...', 'Write reply...')} style={{ ...inputStyle, flex: 1 }} />
                   <button
@@ -495,7 +560,7 @@ export function AdminWorkspace({
                       setTicketReplyMap({ ...ticketReplyMap, [tk.id]: '' });
                       await loadAdmin();
                     }}
-                    style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                    style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
                   >
                     {t('إرسال الرد', 'Send Reply')}
                   </button>
@@ -508,9 +573,9 @@ export function AdminWorkspace({
         {tab === 'finance' && (
           <div style={{ display: 'grid', gap: 16 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
-              <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('المدفوعات', 'Payments')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.payments.length ?? 0}</div></div>
-              <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('التسويات المالية', 'Settlements')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.settlements.length ?? 0}</div></div>
-              <div style={cardStyle}><div style={{ fontSize: 12, color: '#9CA3AF' }}>{t('المرتجعات', 'Refunds')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.refunds.length ?? 0}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('المدفوعات', 'Payments')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.payments.length ?? 0}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('التسويات المالية', 'Settlements')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.settlements.length ?? 0}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('المرتجعات', 'Refunds')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance?.refunds.length ?? 0}</div></div>
             </div>
 
             <form
@@ -536,7 +601,7 @@ export function AdminWorkspace({
               <input required type="number" placeholder="Entity ID" value={settlementForm.entityId} onChange={(e) => setSettlementForm({ ...settlementForm, entityId: e.target.value })} style={{ ...inputStyle, width: 100 }} />
               <input required type="number" placeholder="Gross" value={settlementForm.grossAmount} onChange={(e) => setSettlementForm({ ...settlementForm, grossAmount: e.target.value })} style={{ ...inputStyle, width: 110 }} />
               <input required type="number" placeholder="Net Payout" value={settlementForm.netPayout} onChange={(e) => setSettlementForm({ ...settlementForm, netPayout: e.target.value })} style={{ ...inputStyle, width: 110 }} />
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('تسجيل تسوية', 'Create Settlement')}
               </button>
             </form>
@@ -588,7 +653,7 @@ export function AdminWorkspace({
               <input required placeholder={t('الاسم (إنجليزي)', 'Zone EN')} value={zoneForm.nameEn} onChange={(e) => setZoneForm({ ...zoneForm, nameEn: e.target.value })} style={inputStyle} />
               <input required placeholder={t('المدينة', 'City')} value={zoneForm.city} onChange={(e) => setZoneForm({ ...zoneForm, city: e.target.value })} style={{ ...inputStyle, width: 120 }} />
               <input required type="number" placeholder={t('الرسوم الأساسية', 'Base Fee')} value={zoneForm.baseFee} onChange={(e) => setZoneForm({ ...zoneForm, baseFee: e.target.value })} style={{ ...inputStyle, width: 110 }} />
-              <button type="submit" style={{ padding: '8px 14px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('إضافة نطاق', 'Add Zone')}</button>
+              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('إضافة نطاق', 'Add Zone')}</button>
             </form>
 
             {dashboard.zones.map((z: Record<string, any>) => (
@@ -631,7 +696,7 @@ export function AdminWorkspace({
             <input value={settingsForm.officialEmail} onChange={(e) => setSettingsForm({ ...settingsForm, officialEmail: e.target.value })} placeholder={t('البريد الرسمي', 'Official Email')} style={inputStyle} />
             <input value={settingsForm.officialPhone} onChange={(e) => setSettingsForm({ ...settingsForm, officialPhone: e.target.value })} placeholder={t('الهاتف الرسمي', 'Official Phone')} style={inputStyle} />
             <input value={settingsForm.hqAddressAr} onChange={(e) => setSettingsForm({ ...settingsForm, hqAddressAr: e.target.value })} placeholder={t('عنوان المقر الرئيسي', 'HQ Address')} style={inputStyle} />
-            <button type="submit" style={{ gridColumn: 'span 2', padding: '10px 16px', background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
+            <button type="submit" style={{ gridColumn: 'span 2', padding: '10px 16px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer' }}>
               {t('حفظ الإعدادات', 'Save Platform Settings')}
             </button>
           </form>

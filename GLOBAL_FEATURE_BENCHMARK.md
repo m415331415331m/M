@@ -1,0 +1,15 @@
+# WESAL | وِصَال — Global Delivery Platform Feature Benchmark
+
+Comparison of **وِصَال | WESAL (`v2.4.0`)** against industry delivery standards across Customer, Driver, Merchant/KDS, and Operations Governance workflows.
+
+| Domain Capability | Industry Benchmark | WESAL v2.4.0 Implementation | Verification Source |
+| :--- | :--- | :--- | :--- |
+| **Dedicated Role-Separated Apps** | Separate Customer & Driver mobile apps + Desktop Merchant/Admin console | Separate `com.wesal.customer`, `com.wesal.driver`, and `com.wesal.desktop` apps sharing one Cloud SQL + WebSocket backend | `src/server/githubReleases.test.ts`, `tests/e2e_ecosystem.test.ts`, Expo & Vite builds |
+| **Persistent & Biometric Sessions** | Stay signed in + device biometric unlock | 30-day server-persisted JWT secret + `rememberMe` local storage + FaceID/Fingerprint unlock (`biometrics.ts`) | Mobile apps + `src/server/authTokens.ts` |
+| **One-Time Exceptional Discount** | Guarded promotional price drop with abuse prevention | `POST /api/merchant/products/:id/one-time-discount` (1–80%), atomically sets `oneTimeDiscountLocked: true`; duplicate attempt blocked with HTTP `409 ONE_TIME_DISCOUNT_ALREADY_LOCKED` | `src/server/routes.ts`, `tests/e2e_ecosystem.test.ts` |
+| **Pre-Checkout Reorder Diff** | Transparent price/stock/store-hours check before re-adding past order | `POST /api/customer/orders/:id/reorder` returns `storeOpen`, `priceChanges`, `unavailableItems`, `hasWarnings`; rendered in Customer Web & Mobile reorder diff modal | `src/server/routes.ts`, `CustomerWebsiteApp.tsx`, `tests/e2e_ecosystem.test.ts` |
+| **Store Live Load & ETA** | Kitchen busyness indicator + total delivery time estimate | `busynessStatus` (`NORMAL` / `BUSY` / `VERY_BUSY`) & `estimatedTotalMins` computed from active kitchen load and prep time | `CustomerWebsiteApp.tsx`, `src/types/ecosystem.ts`, Playwright snapshot |
+| **Admin KYC Review Queue** | Structured merchant/driver verification with notes | `GET /api/admin/documents`, `POST /api/admin/documents/:id/review` (`PENDING` / `NEEDS_INFO` / `APPROVED` / `REJECTED` + `reviewNote`) | `routesEnterpriseAddons.ts`, Desktop `AdminWorkspace.tsx`, `tests/e2e_ecosystem.test.ts` |
+| **Real Dispatch, GPS & Delivery Proof** | Closest-driver assignment, Haversine distance, OTP + photo POD | Deterministic dispatch scoring, stale GPS detection, arrival milestones, OTP verification, POD photo upload, atomic wallet earnings | `src/core/dispatchEngine.test.ts`, `geo.test.ts`, `orderEngine.test.ts`, `tests/e2e_ecosystem.test.ts` |
+| **Bilingual RTL/LTR & Light/Dark UI** | Native Arabic RTL & English LTR + Light/Dark themes | Persisted `wesal_lang` & `wesal_theme` (`.dark`), LTR phone formatting (`+967 771 540 727`), drawer backdrop dismiss, 4.5s auto-dismiss alerts | Playwright Desktop (`1440x900`) & Mobile (`390x844`) captures |
+| **Offline Queue & Auto-Synced Releases** | Resilient offline queuing + self-updating download portal | Client offline mutation queue + `/api/public/site-config` dynamically hydrated from live GitHub Releases API (`v2.1.0-9` verified live) | `githubReleases.ts`, Playwright `/downloads` capture |

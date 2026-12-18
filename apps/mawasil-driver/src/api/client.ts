@@ -4,12 +4,43 @@ import { Platform } from 'react-native';
 
 export const PRODUCTION_API_URL = 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
 
-const TOKEN_KEY = 'mawasil_driver_session_token';
-const USER_CACHE_KEY = 'mawasil_driver_user_cache';
-const GPS_QUEUE_KEY = 'mawasil_driver_offline_gps_v1';
+const TOKEN_KEY = 'wesal_driver_session_token';
+const LEGACY_TOKEN_KEY = 'mawasil_driver_session_token';
+const USER_CACHE_KEY = 'wesal_driver_user_cache';
+const LEGACY_USER_CACHE_KEY = 'mawasil_driver_user_cache';
+const GPS_QUEUE_KEY = 'wesal_driver_offline_gps_v1';
+const ACTION_QUEUE_KEY = 'wesal_driver_offline_actions_v1';
+const GET_CACHE_PREFIX = 'wesal_drv_get_cache_v1:';
+
+export type ApiErrorCode = 'OFFLINE' | 'TIMEOUT' | 'UNAUTHORIZED' | 'SERVER' | 'CLIENT';
+
+export class ApiError extends Error {
+  code: ApiErrorCode;
+  status?: number;
+  constructor(message: string, code: ApiErrorCode, status?: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface QueuedDriverAction {
+  id: string;
+  path: string;
+  method: string;
+  body: unknown;
+  idempotencyKey: string;
+  queuedAt: string;
+}
 
 let memoryToken: string | null = null;
 let SecureStoreModule: typeof import('expo-secure-store') | null = null;
+const inFlightGets = new Map<string, Promise<unknown>>();
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setOnUnauthorizedHandler(fn: (() => void) | null) {
+  onUnauthorizedHandler = fn;
+}
 
 async function getSecureStore() {
   if (Platform.OS === 'web') return null;
@@ -48,7 +79,7 @@ export async function getStoredToken(): Promise<string | null> {
   try {
     const store = await getSecureStore();
     if (store) {
-      const secured = await store.getItemAsync(TOKEN_KEY);
+      const secured = (await store.getItemAsync(TOKEN_KEY)) || (await store.getItemAsync(LEGACY_TOKEN_KEY));
       if (secured) {
         memoryToken = secured;
         return secured;
@@ -58,7 +89,7 @@ export async function getStoredToken(): Promise<string | null> {
     // ignore
   }
   try {
-    const saved = await AsyncStorage.getItem(TOKEN_KEY);
+    const saved = (await AsyncStorage.getItem(TOKEN_KEY)) || (await AsyncStorage.getItem(LEGACY_TOKEN_KEY));
     memoryToken = saved;
     return saved;
   } catch {
@@ -71,15 +102,23 @@ export async function setStoredToken(token: string | null): Promise<void> {
   try {
     const store = await getSecureStore();
     if (store) {
-      if (token) await store.setItemAsync(TOKEN_KEY, token);
-      else await store.deleteItemAsync(TOKEN_KEY);
+      if (token) {
+        await store.setItemAsync(TOKEN_KEY, token);
+      } else {
+        await store.deleteItemAsync(TOKEN_KEY);
+        await store.deleteItemAsync(LEGACY_TOKEN_KEY);
+      }
     }
   } catch {
     // ignore
   }
   try {
-    if (token) await AsyncStorage.setItem(TOKEN_KEY, token);
-    else await AsyncStorage.removeItem(TOKEN_KEY);
+    if (token) {
+      await AsyncStorage.setItem(TOKEN_KEY, token);
+    } else {
+      await AsyncStorage.removeItem(TOKEN_KEY);
+      await AsyncStorage.removeItem(LEGACY_TOKEN_KEY);
+    }
   } catch {
     // ignore
   }
@@ -87,8 +126,12 @@ export async function setStoredToken(token: string | null): Promise<void> {
 
 export async function setCachedUser(userJson: string | null): Promise<void> {
   try {
-    if (userJson) await AsyncStorage.setItem(USER_CACHE_KEY, userJson);
-    else await AsyncStorage.removeItem(USER_CACHE_KEY);
+    if (userJson) {
+      await AsyncStorage.setItem(USER_CACHE_KEY, userJson);
+    } else {
+      await AsyncStorage.removeItem(USER_CACHE_KEY);
+      await AsyncStorage.removeItem(LEGACY_USER_CACHE_KEY);
+    }
   } catch {
     // ignore
   }
@@ -96,10 +139,22 @@ export async function setCachedUser(userJson: string | null): Promise<void> {
 
 export async function getCachedUser<T>(): Promise<T | null> {
   try {
-    const raw = await AsyncStorage.getItem(USER_CACHE_KEY);
+    const raw = (await AsyncStorage.getItem(USER_CACHE_KEY)) || (await AsyncStorage.getItem(LEGACY_USER_CACHE_KEY));
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
+  }
+}
+
+export async function pingServerHealth(): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(`${getApiBaseUrl()}/api/health`, { method: 'GET', signal: controller.signal });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -128,7 +183,7 @@ export async function flushGpsQueue(): Promise<number> {
     const raw = await AsyncStorage.getItem(GPS_QUEUE_KEY);
     const list: GpsBreadcrumb[] = raw ? JSON.parse(raw) : [];
     if (list.length === 0) return 0;
-    await apiRequest('/api/driver/location/batch', { method: 'POST', body: { points: list } });
+    await apiRequest('/api/driver/location/batch', { method: 'POST', body: { points: list }, idempotencyKey: `gps_${Date.now()}` });
     await AsyncStorage.removeItem(GPS_QUEUE_KEY);
     return list.length;
   } catch {
@@ -136,57 +191,206 @@ export async function flushGpsQueue(): Promise<number> {
   }
 }
 
+export async function enqueueOfflineAction(action: Omit<QueuedDriverAction, 'id' | 'queuedAt'>): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(ACTION_QUEUE_KEY);
+    const list: QueuedDriverAction[] = raw ? JSON.parse(raw) : [];
+    const entry: QueuedDriverAction = {
+      ...action,
+      id: `drvq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      queuedAt: new Date().toISOString(),
+    };
+    await AsyncStorage.setItem(ACTION_QUEUE_KEY, JSON.stringify([...list, entry].slice(-30)));
+  } catch {
+    // ignore
+  }
+}
+
+export async function getOfflineQueueCounts(): Promise<{ gps: number; actions: number }> {
+  try {
+    const [gRaw, aRaw] = await Promise.all([
+      AsyncStorage.getItem(GPS_QUEUE_KEY),
+      AsyncStorage.getItem(ACTION_QUEUE_KEY),
+    ]);
+    return {
+      gps: gRaw ? (JSON.parse(gRaw) as unknown[]).length : 0,
+      actions: aRaw ? (JSON.parse(aRaw) as unknown[]).length : 0,
+    };
+  } catch {
+    return { gps: 0, actions: 0 };
+  }
+}
+
+export async function flushOfflineActions(): Promise<{ flushed: number; remaining: number }> {
+  try {
+    const raw = await AsyncStorage.getItem(ACTION_QUEUE_KEY);
+    const list: QueuedDriverAction[] = raw ? JSON.parse(raw) : [];
+    if (list.length === 0) return { flushed: 0, remaining: 0 };
+
+    const remaining: QueuedDriverAction[] = [];
+    let flushed = 0;
+    for (const item of list) {
+      try {
+        await apiRequest(item.path, {
+          method: item.method,
+          body: item.body,
+          idempotencyKey: item.idempotencyKey,
+          retries: 1,
+        });
+        flushed += 1;
+      } catch (err) {
+        if (err instanceof ApiError && (err.code === 'OFFLINE' || err.code === 'TIMEOUT' || err.code === 'SERVER')) {
+          remaining.push(item);
+        }
+      }
+    }
+    if (remaining.length === 0) {
+      await AsyncStorage.removeItem(ACTION_QUEUE_KEY);
+    } else {
+      await AsyncStorage.setItem(ACTION_QUEUE_KEY, JSON.stringify(remaining));
+    }
+    return { flushed, remaining: remaining.length };
+  } catch {
+    return { flushed: 0, remaining: 0 };
+  }
+}
+
+function sleepWithJitter(attempt: number): Promise<void> {
+  const baseMs = 350 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 180);
+  return new Promise((r) => setTimeout(r, baseMs + jitter));
+}
+
 export async function apiRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown; timeoutMs?: number } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    timeoutMs?: number;
+    idempotencyKey?: string;
+    retries?: number;
+    useCacheOnOffline?: boolean;
+  } = {},
 ): Promise<T> {
-  const baseUrl = getApiBaseUrl();
-  const token = await getStoredToken();
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+  const method = (options.method ?? 'GET').toUpperCase();
+
+  if (method === 'GET') {
+    const existing = inFlightGets.get(path);
+    if (existing) {
+      return existing as Promise<T>;
+    }
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15000);
-
-  try {
-    const res = await fetch(`${baseUrl}${path}`, {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
-
-    const text = await res.text();
-    let data: Record<string, any> = {};
-    try {
-      data = text ? (JSON.parse(text) as Record<string, any>) : {};
-    } catch {
-      data = {};
+  const exec = async (): Promise<T> => {
+    const baseUrl = getApiBaseUrl();
+    const token = await getStoredToken();
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    if (options.idempotencyKey) {
+      headers['X-Idempotency-Key'] = options.idempotencyKey;
     }
 
-    if (!res.ok) {
-      if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/biometric/login') {
-        await setStoredToken(null);
-        await setCachedUser(null);
+    const canRetry = method === 'GET' || Boolean(options.idempotencyKey);
+    const maxRetries = canRetry ? Math.min(2, options.retries ?? 2) : 0;
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15000);
+      try {
+        const res = await fetch(`${baseUrl}${path}`, {
+          method,
+          headers,
+          body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+          signal: controller.signal,
+        });
+
+        const text = await res.text();
+        let data: Record<string, any> = {};
+        try {
+          data = text ? (JSON.parse(text) as Record<string, any>) : {};
+        } catch {
+          data = {};
+        }
+
+        if (!res.ok) {
+          if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/biometric/login') {
+            await setStoredToken(null);
+            await setCachedUser(null);
+            if (onUnauthorizedHandler) onUnauthorizedHandler();
+            throw new ApiError(
+              String(data.errorAr || data.error || 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مرة أخرى.'),
+              'UNAUTHORIZED',
+              401,
+            );
+          }
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
+            await sleepWithJitter(attempt);
+            continue;
+          }
+          const code: ApiErrorCode = res.status >= 500 ? 'SERVER' : 'CLIENT';
+          throw new ApiError(
+            String(data.errorAr || data.error || `تعذر إتمام الطلب (${res.status})`),
+            code,
+            res.status,
+          );
+        }
+
+        if (method === 'GET') {
+          AsyncStorage.setItem(`${GET_CACHE_PREFIX}${path}`, JSON.stringify(data)).catch(() => {});
+        }
+        return data as T;
+      } catch (err) {
+        if (err instanceof ApiError) {
+          if ((err.code === 'SERVER' || err.code === 'OFFLINE') && attempt < maxRetries) {
+            lastErr = err;
+            await sleepWithJitter(attempt);
+            continue;
+          }
+          throw err;
+        }
+        const isAbort = (err as Error).name === 'AbortError';
+        lastErr = new ApiError(
+          isAbort
+            ? 'انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى.'
+            : 'تعذر الاتصال بالخادم، تحقق من اتصال الإنترنت.',
+          isAbort ? 'TIMEOUT' : 'OFFLINE',
+        );
+        if (attempt < maxRetries) {
+          await sleepWithJitter(attempt);
+          continue;
+        }
+      } finally {
+        clearTimeout(timer);
       }
-      const msg = String(data.errorAr || data.error || `تعذر إتمام الطلب (${res.status})`);
-      throw new Error(msg);
     }
 
-    return data as T;
-  } catch (err) {
-    if ((err as Error).name === 'AbortError') {
-      throw new Error('انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى.');
+    if (method === 'GET' && options.useCacheOnOffline !== false) {
+      try {
+        const cached = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${path}`);
+        if (cached) {
+          return JSON.parse(cached) as T;
+        }
+      } catch {
+        // ignore
+      }
     }
-    throw err;
-  } finally {
-    clearTimeout(timer);
+
+    throw lastErr || new ApiError('تعذر الاتصال بالخادم.', 'OFFLINE');
+  };
+
+  if (method === 'GET') {
+    const p = exec().finally(() => inFlightGets.delete(path));
+    inFlightGets.set(path, p);
+    return p;
   }
+
+  return exec();
 }

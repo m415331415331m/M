@@ -104,11 +104,11 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(siteCfg.status, 200);
     assert.equal(siteCfg.data.deliveryDefaults.currencyCode, 'YER');
     assert.equal(siteCfg.data.deliveryDefaults.countryCode, 'YE');
-    assert.equal(siteCfg.data.appVersions?.customerAndroid?.packageId, 'com.mawasil.customer');
-    assert.equal(siteCfg.data.appVersions?.customerIos?.bundleIdentifier, 'com.mawasil.customer');
-    assert.equal(siteCfg.data.appVersions?.driverAndroid?.packageId, 'com.mawasil.driver');
-    assert.equal(siteCfg.data.appVersions?.driverIos?.bundleIdentifier, 'com.mawasil.driver');
-    assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.mawasil.desktop');
+    assert.equal(siteCfg.data.appVersions?.customerAndroid?.packageId, 'com.wesal.customer');
+    assert.equal(siteCfg.data.appVersions?.customerIos?.bundleIdentifier, 'com.wesal.customer');
+    assert.equal(siteCfg.data.appVersions?.driverAndroid?.packageId, 'com.wesal.driver');
+    assert.equal(siteCfg.data.appVersions?.driverIos?.bundleIdentifier, 'com.wesal.driver');
+    assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.wesal.desktop');
     for (const url of [
       siteCfg.data.appVersions?.customerAndroid?.downloadUrl,
       siteCfg.data.appVersions?.customerIos?.downloadUrl,
@@ -445,31 +445,31 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     const custAndRedirect = await fetch(`${BASE_URL}/api/downloads/customer/android/latest`, { redirect: 'manual' });
     assert.equal(custAndRedirect.status, 302);
-    assert.match(custAndRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+    assert.match(custAndRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-(Customer|Mobile)\.apk/);
 
     const custIosRedirect = await fetch(`${BASE_URL}/api/downloads/customer/ios/latest`, { redirect: 'manual' });
     assert.equal(custIosRedirect.status, 302);
-    assert.ok(custIosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+    assert.match(custIosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Customer-iOS\.ipa/);
 
     const drvAndRedirect = await fetch(`${BASE_URL}/api/downloads/driver/android/latest`, { redirect: 'manual' });
     assert.equal(drvAndRedirect.status, 302);
-    assert.ok(drvAndRedirect.headers.get('location')?.includes('MAWASIL-Driver.apk'));
+    assert.match(drvAndRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Driver\.apk/);
 
     const drvIosRedirect = await fetch(`${BASE_URL}/api/downloads/driver/ios/latest`, { redirect: 'manual' });
     assert.equal(drvIosRedirect.status, 302);
-    assert.ok(drvIosRedirect.headers.get('location')?.includes('MAWASIL-Driver-iOS.ipa'));
+    assert.match(drvIosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Driver-iOS\.ipa/);
 
     const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
     assert.equal(androidRedirect.status, 302, 'Legacy Android latest download endpoint must 302 redirect');
-    assert.match(androidRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+    assert.match(androidRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-(Customer|Mobile)\.apk/);
 
     const iosRedirect = await fetch(`${BASE_URL}/api/downloads/ios/latest`, { redirect: 'manual' });
     assert.equal(iosRedirect.status, 302, 'Legacy Apple iOS latest download endpoint must 302 redirect');
-    assert.ok(iosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+    assert.match(iosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Customer-iOS\.ipa/);
 
     const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
     assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
-    assert.ok(windowsRedirect.headers.get('location')?.includes('MAWASIL-Desktop-Setup.exe'));
+    assert.match(windowsRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Desktop-Setup\.exe/);
 
     // 4. Hardened Upload Validation + Merchant Onboarding + KYC + Approval
     const badUpload = await api('/api/uploads', {
@@ -559,12 +559,23 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(kycDoc.status, 201);
     createdDocIds.push(kycDoc.data.document.id);
 
-    // Admin approves KYC doc & Merchant
+    // Admin requests info first, then approves KYC doc & Merchant
+    const needsInfoDocRes = await api<{ document: { status: string; reviewNote: string } }>(
+      `/api/admin/documents/${kycDoc.data.document.id}/review`,
+      {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'NEEDS_INFO', reviewNote: 'يرجى توضيح الختم التجاري' },
+      },
+    );
+    assert.equal(needsInfoDocRes.status, 200);
+    assert.equal(needsInfoDocRes.data.document.status, 'NEEDS_INFO');
+
     assert.equal(
       (await api(`/api/admin/documents/${kycDoc.data.document.id}/review`, {
         method: 'POST',
         token: adminToken,
-        body: { status: 'APPROVED' },
+        body: { status: 'APPROVED', reviewNote: 'وثيقة معتمدة' },
       })).status,
       200,
     );
@@ -857,8 +868,43 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(merchStoreRes.status, 200);
     assert.equal(merchStoreRes.data.store.id, merchReg.data.store.id);
 
-    const opsDashRes = await api<{ summary: unknown }>('/api/admin/dashboard', { token: adminToken });
+    const opsDashRes = await api<{ summary: unknown; documents: unknown[] }>('/api/admin/dashboard', { token: adminToken });
     assert.equal(opsDashRes.status, 200);
+    assert.ok(Array.isArray(opsDashRes.data.documents));
+
+    // One-time exceptional product discount (20%) + immutable lock (409 on retry) + Reorder priceChanges diff
+    const oneTimeDiscRes = await api<{ product: { price: string; oneTimeDiscountPercent: number; oneTimeDiscountLocked: boolean } }>(
+      `/api/merchant/products/${productId}/one-time-discount`,
+      {
+        method: 'POST',
+        token: merchToken,
+        body: { discountPercent: 20 },
+      },
+    );
+    assert.equal(oneTimeDiscRes.status, 200);
+    assert.equal(oneTimeDiscRes.data.product.oneTimeDiscountLocked, true);
+    assert.equal(oneTimeDiscRes.data.product.oneTimeDiscountPercent, 20);
+    assert.equal(Number(oneTimeDiscRes.data.product.price), 2400);
+
+    const oneTimeRetryRes = await api<{ errorCode?: string }>(`/api/merchant/products/${productId}/one-time-discount`, {
+      method: 'POST',
+      token: merchToken,
+      body: { discountPercent: 10 },
+    });
+    assert.equal(oneTimeRetryRes.status, 409, 'Second one-time discount attempt on locked product must return 409 Conflict');
+    assert.equal(oneTimeRetryRes.data.errorCode, 'ONE_TIME_DISCOUNT_ALREADY_LOCKED');
+
+    const reorderDiffRes = await api<{
+      hasWarnings?: boolean;
+      priceChanges: Array<{ productId: number; previousUnitPrice: number; currentUnitPrice: number }>;
+      cartItems: Array<{ quantity: number }>;
+    }>(`/api/customer/orders/${orderId}/reorder`, {
+      method: 'POST',
+      token: custAToken,
+    });
+    assert.equal(reorderDiffRes.status, 200);
+    assert.equal(reorderDiffRes.data.hasWarnings, true);
+    assert.ok(reorderDiffRes.data.priceChanges.some((pc) => pc.productId === productId && pc.previousUnitPrice === 3000 && pc.currentUnitPrice === 2400));
 
     // Offer rejection reason logging test on a fresh READY order
     const offerRejectOrderRes = await api<{ order: { id: number } }>('/api/customer/orders', {

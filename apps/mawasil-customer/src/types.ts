@@ -50,6 +50,9 @@ export interface StoreItem {
   prepTimeMins: number;
   isOpen: boolean;
   ratingAvg: string;
+  activeOrdersCount?: number;
+  busynessStatus?: 'NORMAL' | 'BUSY' | 'PEAK';
+  estimatedTotalMins?: number;
 }
 
 export interface ProductOption {
@@ -76,6 +79,8 @@ export interface ProductItem {
   allergens?: string;
   price: string;
   compareAtPrice: string | null;
+  oneTimeDiscountPercent?: number | null;
+  oneTimeDiscountLocked?: boolean;
   imageUrl: string;
   optionsJson: ProductOption[];
   stockQty: number;
@@ -162,6 +167,30 @@ export interface OrderRecord {
   } | null;
 }
 
+export interface ReorderPriceChange {
+  productId: number;
+  nameAr: string;
+  nameEn: string;
+  oldPrice: number;
+  newPrice: number;
+}
+
+export interface ReorderUnavailableItem {
+  productId: number;
+  nameAr: string;
+  nameEn: string;
+  reason: string;
+}
+
+export interface ReorderResponse {
+  store: StoreItem;
+  storeOpen: boolean;
+  cartItems: Array<{ product: ProductItem; quantity: number; selectedOptionIds: string[] }>;
+  priceChanges: ReorderPriceChange[];
+  unavailableItems: ReorderUnavailableItem[];
+  hasWarnings: boolean;
+}
+
 export interface OrderMessage {
   id: number;
   orderId: number;
@@ -185,6 +214,7 @@ export interface NotificationItem {
 
 export interface SupportTicket {
   id: number;
+  orderId?: number | null;
   subject: string;
   message: string;
   category?: string;

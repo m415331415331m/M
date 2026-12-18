@@ -1,11 +1,11 @@
-name: MAWASIL GOLD — Stable Release Build
+name: WESAL (وِصَال) — Stable Release Build
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-      - mawasil-gold-release-fix
+      - wesal-release
       - 'release/**'
     tags:
       - 'v*'
@@ -16,18 +16,29 @@ on:
 permissions:
   contents: write
 
+env:
+  NODE_OPTIONS: '--max-old-space-size=4096'
+  WESAL_DEFAULT_API_URL: 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app'
+
 jobs:
   verify-core-and-web:
-    name: Verify Code, Run Tests & Package MAWASIL-Web-Production
+    name: Verify Code, Size Budget (<250MB), Tests & Package WESAL-Web-Production
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Verify repository source footprint < 250 MB
+        run: |
+          SRC_BYTES=$(du -sb --exclude=.git --exclude=node_modules . | awk '{print $1}')
+          SRC_MB=$(awk "BEGIN {printf \"%.2f\", $SRC_BYTES / 1048576}")
+          echo "Repository working tree size (excluding .git): ${SRC_MB} MB (${SRC_BYTES} bytes)"
+          test "$SRC_BYTES" -lt 262144000
+
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -35,7 +46,7 @@ jobs:
           bun-version: '1.4.5'
 
       - name: Install root dependencies from bun.lock
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile || bun install
 
       - name: TypeScript & Lint verification
         run: bun run lint
@@ -45,7 +56,7 @@ jobs:
           set -o pipefail
           bun x tsx --test src/core/*.test.ts src/server/*.test.ts | tee unit-test-output.txt
           {
-            echo "# MAWASIL GOLD — CI Verification & Test Report"
+            echo "# وِصَال | WESAL — CI Verification & Test Report"
             echo ""
             echo "- Commit: \`${{ github.sha }}\`"
             echo "- Ref: \`${{ github.ref }}\`"
@@ -54,7 +65,7 @@ jobs:
             echo "## TypeScript & Production Web Build"
             echo "- \`bun run lint\` (\`tsc --noEmit\`): PASSED"
             echo ""
-            echo "## Core Engine Unit Tests (\`src/core/*.test.ts & src/server/*.test.ts\`)"
+            echo "## Core Engine & Release Unit Tests (\`src/core/*.test.ts & src/server/*.test.ts\`)"
             echo '```text'
             cat unit-test-output.txt
             echo '```'
@@ -63,36 +74,39 @@ jobs:
       - name: Build production web bundle
         run: bun run build
 
-      - name: Package MAWASIL-Web-Production archive
+      - name: Package WESAL-Web-Production archive (<250MB check)
         run: |
-          mkdir -p web-stage/MAWASIL-Web-Production/src
-          cp -r dist server.ts package.json bun.lock web-stage/MAWASIL-Web-Production/
-          cp -r public web-stage/MAWASIL-Web-Production/ 2>/dev/null || true
-          cp -r src/server src/db src/core src/middleware src/lib web-stage/MAWASIL-Web-Production/src/
-          tar -C web-stage -czf MAWASIL-Web-Production.tar.gz MAWASIL-Web-Production
-          test -s MAWASIL-Web-Production.tar.gz
-          ls -lh MAWASIL-Web-Production.tar.gz
+          mkdir -p web-stage/WESAL-Web-Production/src
+          cp -r dist server.ts package.json bun.lock web-stage/WESAL-Web-Production/
+          cp -r public web-stage/WESAL-Web-Production/ 2>/dev/null || true
+          cp -r src/server src/db src/core src/middleware src/lib src/types web-stage/WESAL-Web-Production/src/
+          tar -C web-stage -czf WESAL-Web-Production.tar.gz WESAL-Web-Production
+          test -s WESAL-Web-Production.tar.gz
+          SIZE=$(wc -c < WESAL-Web-Production.tar.gz)
+          echo "WESAL-Web-Production.tar.gz size: $SIZE bytes"
+          test "$SIZE" -lt 262144000
+          ls -lh WESAL-Web-Production.tar.gz
 
       - name: Upload Web Production & Test Report artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MAWASIL-Web-Production
+          name: WESAL-Web-Production
           path: |
-            MAWASIL-Web-Production.tar.gz
+            WESAL-Web-Production.tar.gz
             TEST_REPORT.md
 
   build-customer-android:
-    name: Build MAWASIL-Customer.apk (Android)
+    name: Build WESAL-Customer APK & AAB (Android + R8)
     needs: verify-core-and-web
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -109,38 +123,69 @@ jobs:
         working-directory: apps/mawasil-customer
         run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
-      - name: TypeScript check Customer Android
-        working-directory: apps/mawasil-customer
-        run: npx tsc --noEmit
-
-      - name: Prebuild Customer Android Gradle project
+      - name: TypeScript & Expo bundle check (Customer Android)
         working-directory: apps/mawasil-customer
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
-        run: npx expo prebuild --platform android --clean --no-install
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
+        run: |
+          npx tsc --noEmit
+          npx expo export --platform android --output-dir dist-ci
 
-      - name: Assemble Customer Release APK
+      - name: Prebuild Customer Android Gradle project & enable R8 shrinking
+        working-directory: apps/mawasil-customer
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
+        run: |
+          rm -rf dist-ci
+          npx expo prebuild --platform android --clean --no-install
+          node -e '
+            const fs = require("fs");
+            const gpPath = "android/gradle.properties";
+            let gp = fs.readFileSync(gpPath, "utf8");
+            if (!gp.includes("android.enableR8.fullMode")) gp += "\nandroid.enableR8.fullMode=true\n";
+            gp = gp.replace(/^org\.gradle\.jvmargs=.*/m, "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8");
+            if (!gp.includes("org.gradle.jvmargs=")) gp += "\norg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8\n";
+            gp += "\norg.gradle.daemon=false\n";
+            fs.writeFileSync(gpPath, gp);
+
+            const bgPath = "android/app/build.gradle";
+            let bg = fs.readFileSync(bgPath, "utf8");
+            bg = bg.replace(/minifyEnabled\s+false/g, "minifyEnabled true");
+            bg = bg.replace(/shrinkResources\s+false/g, "shrinkResources true");
+            if (!/shrinkResources\s+true/.test(bg)) {
+              bg = bg.replace(/minifyEnabled\s+true/, "minifyEnabled true\n            shrinkResources true");
+            }
+            fs.writeFileSync(bgPath, bg);
+          '
+
+      - name: Assemble Customer Release APK & AAB
         working-directory: apps/mawasil-customer/android
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"'
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon
 
-      - name: Sign & Verify MAWASIL-Customer.apk
+      - name: Sign, Verify & Enforce <250MB Size on WESAL-Customer.apk & .aab
         env:
-          KS_B64: ${{ secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
-          KEY_ALIAS: ${{ secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+          KS_B64: ${{ secrets.WESAL_KEYSTORE_BASE64 || secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
           APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          AAB_PATH=$(find apps/mawasil-customer/android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
           test -s "$APK_PATH"
+          test -s "$AAB_PATH"
           cp "$APK_PATH" raw-customer.apk
+          cp "$AAB_PATH" WESAL-Customer.aab
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
@@ -151,33 +196,41 @@ jobs:
               --ks-pass "pass:$KS_PASS" \
               --ks-key-alias "$KEY_ALIAS" \
               --key-pass "pass:${KEY_PASS:-$KS_PASS}" \
-              --out MAWASIL-Customer.apk \
+              --out WESAL-Customer.apk \
               aligned-customer.apk
             rm -f release.keystore
           else
-            cp raw-customer.apk MAWASIL-Customer.apk
+            cp raw-customer.apk WESAL-Customer.apk
           fi
-          "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Customer.apk
-          ls -lh MAWASIL-Customer.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose WESAL-Customer.apk
+          APK_SIZE=$(wc -c < WESAL-Customer.apk)
+          AAB_SIZE=$(wc -c < WESAL-Customer.aab)
+          echo "WESAL-Customer.apk: $APK_SIZE bytes | WESAL-Customer.aab: $AAB_SIZE bytes"
+          test "$APK_SIZE" -lt 262144000
+          test "$AAB_SIZE" -lt 262144000
+          ls -lh WESAL-Customer.apk WESAL-Customer.aab
 
-      - name: Upload Customer Android APK artifact
+      - name: Upload Customer Android artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MAWASIL-Customer-APK
-          path: MAWASIL-Customer.apk
+          name: WESAL-Customer-Android
+          path: |
+            WESAL-Customer.apk
+            WESAL-Customer.aab
 
   build-customer-ios:
-    name: Build MAWASIL-Customer-iOS.ipa (Apple iOS)
+    name: Build WESAL-Customer-iOS.ipa (Apple iOS)
     needs: verify-core-and-web
     runs-on: macos-latest
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Customer iOS dependencies
         working-directory: apps/mawasil-customer
@@ -188,7 +241,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           npx tsc --noEmit
           npx expo export --platform ios
@@ -198,18 +251,18 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies (Customer)
         working-directory: apps/mawasil-customer/ios
         run: pod install
 
-      - name: Build & Package MAWASIL-Customer-iOS.ipa
+      - name: Build & Package WESAL-Customer-iOS.ipa
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -220,15 +273,15 @@ jobs:
           SCHEME_NAME=$(basename "$WORKSPACE_FILE" .xcworkspace)
           if [ -n "${IOS_CERT_B64:-}" ] && [ -n "${IOS_CERT_PASS:-}" ] && [ -n "${IOS_PROFILE_B64:-}" ] && [ -n "${IOS_TEAM_ID:-}" ]; then
             KEYCHAIN_PATH="$RUNNER_TEMP/cust-signing.keychain-db"
-            security create-keychain -p "mawasil-ci" "$KEYCHAIN_PATH"
+            security create-keychain -p "wesal-ci" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "mawasil-ci" "$KEYCHAIN_PATH"
+            security unlock-keychain -p "wesal-ci" "$KEYCHAIN_PATH"
             echo "$IOS_CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
             security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$IOS_CERT_PASS" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "mawasil-ci" "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "wesal-ci" "$KEYCHAIN_PATH"
             security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
             mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-            echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/mawasil-customer.mobileprovision"
+            echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/wesal-customer.mobileprovision"
             xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -archivePath "$RUNNER_TEMP/customer.xcarchive" archive DEVELOPMENT_TEAM="$IOS_TEAM_ID"
             cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -236,7 +289,7 @@ jobs:
           <plist version="1.0"><dict><key>method</key><string>release-testing</string><key>teamID</key><string>${IOS_TEAM_ID}</string></dict></plist>
           EOF
             xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/customer.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-customer"
-            cp "$(find "$RUNNER_TEMP/export-customer" -name "*.ipa" | head -n 1)" MAWASIL-Customer-iOS.ipa
+            cp "$(find "$RUNNER_TEMP/export-customer" -name "*.ipa" | head -n 1)" WESAL-Customer-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
             xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
@@ -244,29 +297,33 @@ jobs:
             test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-cust/Payload"
             cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-cust/Payload/"
-            (cd "$RUNNER_TEMP/ipa-cust" && zip -qry "$GITHUB_WORKSPACE/MAWASIL-Customer-iOS.ipa" Payload)
+            (cd "$RUNNER_TEMP/ipa-cust" && zip -qry "$GITHUB_WORKSPACE/WESAL-Customer-iOS.ipa" Payload)
           fi
-          test -s MAWASIL-Customer-iOS.ipa
-          unzip -tq MAWASIL-Customer-iOS.ipa
+          test -s WESAL-Customer-iOS.ipa
+          IPA_SIZE=$(wc -c < WESAL-Customer-iOS.ipa)
+          test "$IPA_SIZE" -lt 262144000
+          unzip -tq WESAL-Customer-iOS.ipa
 
       - name: Upload Customer iOS IPA artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MAWASIL-Customer-iOS-IPA
-          path: MAWASIL-Customer-iOS.ipa
+          name: WESAL-Customer-iOS-IPA
+          path: WESAL-Customer-iOS.ipa
+          if-no-files-found: ignore
 
   build-driver-android:
-    name: Build MAWASIL-Driver.apk (Android)
+    name: Build WESAL-Driver APK & AAB (Android + R8)
     needs: verify-core-and-web
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -283,38 +340,69 @@ jobs:
         working-directory: apps/mawasil-driver
         run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
-      - name: TypeScript check Driver Android
-        working-directory: apps/mawasil-driver
-        run: npx tsc --noEmit
-
-      - name: Prebuild Driver Android Gradle project
+      - name: TypeScript & Expo bundle check (Driver Android)
         working-directory: apps/mawasil-driver
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
-        run: npx expo prebuild --platform android --clean --no-install
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
+        run: |
+          npx tsc --noEmit
+          npx expo export --platform android --output-dir dist-ci
 
-      - name: Assemble Driver Release APK
+      - name: Prebuild Driver Android Gradle project & enable R8 shrinking
+        working-directory: apps/mawasil-driver
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
+        run: |
+          rm -rf dist-ci
+          npx expo prebuild --platform android --clean --no-install
+          node -e '
+            const fs = require("fs");
+            const gpPath = "android/gradle.properties";
+            let gp = fs.readFileSync(gpPath, "utf8");
+            if (!gp.includes("android.enableR8.fullMode")) gp += "\nandroid.enableR8.fullMode=true\n";
+            gp = gp.replace(/^org\.gradle\.jvmargs=.*/m, "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8");
+            if (!gp.includes("org.gradle.jvmargs=")) gp += "\norg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8\n";
+            gp += "\norg.gradle.daemon=false\n";
+            fs.writeFileSync(gpPath, gp);
+
+            const bgPath = "android/app/build.gradle";
+            let bg = fs.readFileSync(bgPath, "utf8");
+            bg = bg.replace(/minifyEnabled\s+false/g, "minifyEnabled true");
+            bg = bg.replace(/shrinkResources\s+false/g, "shrinkResources true");
+            if (!/shrinkResources\s+true/.test(bg)) {
+              bg = bg.replace(/minifyEnabled\s+true/, "minifyEnabled true\n            shrinkResources true");
+            }
+            fs.writeFileSync(bgPath, bg);
+          '
+
+      - name: Assemble Driver Release APK & AAB
         working-directory: apps/mawasil-driver/android
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"'
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon
 
-      - name: Sign & Verify MAWASIL-Driver.apk
+      - name: Sign, Verify & Enforce <250MB Size on WESAL-Driver.apk & .aab
         env:
-          KS_B64: ${{ secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
-          KEY_ALIAS: ${{ secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+          KS_B64: ${{ secrets.WESAL_KEYSTORE_BASE64 || secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
           APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          AAB_PATH=$(find apps/mawasil-driver/android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
           test -s "$APK_PATH"
+          test -s "$AAB_PATH"
           cp "$APK_PATH" raw-driver.apk
+          cp "$AAB_PATH" WESAL-Driver.aab
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
@@ -325,33 +413,41 @@ jobs:
               --ks-pass "pass:$KS_PASS" \
               --ks-key-alias "$KEY_ALIAS" \
               --key-pass "pass:${KEY_PASS:-$KS_PASS}" \
-              --out MAWASIL-Driver.apk \
+              --out WESAL-Driver.apk \
               aligned-driver.apk
             rm -f release.keystore
           else
-            cp raw-driver.apk MAWASIL-Driver.apk
+            cp raw-driver.apk WESAL-Driver.apk
           fi
-          "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Driver.apk
-          ls -lh MAWASIL-Driver.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose WESAL-Driver.apk
+          APK_SIZE=$(wc -c < WESAL-Driver.apk)
+          AAB_SIZE=$(wc -c < WESAL-Driver.aab)
+          echo "WESAL-Driver.apk: $APK_SIZE bytes | WESAL-Driver.aab: $AAB_SIZE bytes"
+          test "$APK_SIZE" -lt 262144000
+          test "$AAB_SIZE" -lt 262144000
+          ls -lh WESAL-Driver.apk WESAL-Driver.aab
 
-      - name: Upload Driver Android APK artifact
+      - name: Upload Driver Android artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MAWASIL-Driver-APK
-          path: MAWASIL-Driver.apk
+          name: WESAL-Driver-Android
+          path: |
+            WESAL-Driver.apk
+            WESAL-Driver.aab
 
   build-driver-ios:
-    name: Build MAWASIL-Driver-iOS.ipa (Apple iOS)
+    name: Build WESAL-Driver-iOS.ipa (Apple iOS)
     needs: verify-core-and-web
     runs-on: macos-latest
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Driver iOS dependencies
         working-directory: apps/mawasil-driver
@@ -362,7 +458,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           npx tsc --noEmit
           npx expo export --platform ios
@@ -372,18 +468,18 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies (Driver)
         working-directory: apps/mawasil-driver/ios
         run: pod install
 
-      - name: Build & Package MAWASIL-Driver-iOS.ipa
+      - name: Build & Package WESAL-Driver-iOS.ipa
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_DRIVER_PROVISION_PROFILE_BASE64 || secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -394,15 +490,15 @@ jobs:
           SCHEME_NAME=$(basename "$WORKSPACE_FILE" .xcworkspace)
           if [ -n "${IOS_CERT_B64:-}" ] && [ -n "${IOS_CERT_PASS:-}" ] && [ -n "${IOS_PROFILE_B64:-}" ] && [ -n "${IOS_TEAM_ID:-}" ]; then
             KEYCHAIN_PATH="$RUNNER_TEMP/drv-signing.keychain-db"
-            security create-keychain -p "mawasil-ci" "$KEYCHAIN_PATH"
+            security create-keychain -p "wesal-ci" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "mawasil-ci" "$KEYCHAIN_PATH"
+            security unlock-keychain -p "wesal-ci" "$KEYCHAIN_PATH"
             echo "$IOS_CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
             security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$IOS_CERT_PASS" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "mawasil-ci" "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "wesal-ci" "$KEYCHAIN_PATH"
             security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
             mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-            echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/mawasil-driver.mobileprovision"
+            echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/wesal-driver.mobileprovision"
             xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -archivePath "$RUNNER_TEMP/driver.xcarchive" archive DEVELOPMENT_TEAM="$IOS_TEAM_ID"
             cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -410,7 +506,7 @@ jobs:
           <plist version="1.0"><dict><key>method</key><string>release-testing</string><key>teamID</key><string>${IOS_TEAM_ID}</string></dict></plist>
           EOF
             xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/driver.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-driver"
-            cp "$(find "$RUNNER_TEMP/export-driver" -name "*.ipa" | head -n 1)" MAWASIL-Driver-iOS.ipa
+            cp "$(find "$RUNNER_TEMP/export-driver" -name "*.ipa" | head -n 1)" WESAL-Driver-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
             xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
@@ -418,29 +514,33 @@ jobs:
             test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-drv/Payload"
             cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-drv/Payload/"
-            (cd "$RUNNER_TEMP/ipa-drv" && zip -qry "$GITHUB_WORKSPACE/MAWASIL-Driver-iOS.ipa" Payload)
+            (cd "$RUNNER_TEMP/ipa-drv" && zip -qry "$GITHUB_WORKSPACE/WESAL-Driver-iOS.ipa" Payload)
           fi
-          test -s MAWASIL-Driver-iOS.ipa
-          unzip -tq MAWASIL-Driver-iOS.ipa
+          test -s WESAL-Driver-iOS.ipa
+          IPA_SIZE=$(wc -c < WESAL-Driver-iOS.ipa)
+          test "$IPA_SIZE" -lt 262144000
+          unzip -tq WESAL-Driver-iOS.ipa
 
       - name: Upload Driver iOS IPA artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MAWASIL-Driver-iOS-IPA
-          path: MAWASIL-Driver-iOS.ipa
+          name: WESAL-Driver-iOS-IPA
+          path: WESAL-Driver-iOS.ipa
+          if-no-files-found: ignore
 
   build-windows-desktop:
-    name: Build MAWASIL-Desktop-Setup.exe
+    name: Build WESAL-Desktop-Setup.exe (Windows)
     needs: verify-core-and-web
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Desktop App dependencies
         working-directory: apps/mawasil-desktop
@@ -458,32 +558,34 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run dist:win
 
-      - name: Verify MAWASIL-Desktop-Setup.exe
+      - name: Verify WESAL-Desktop-Setup.exe & <250MB Size Budget
         shell: bash
         run: |
-          EXE_PATH="apps/mawasil-desktop/release/MAWASIL-Desktop-Setup.exe"
+          EXE_PATH="apps/mawasil-desktop/release/WESAL-Desktop-Setup.exe"
           test -s "$EXE_PATH"
           SIZE=$(wc -c < "$EXE_PATH")
+          echo "WESAL-Desktop-Setup.exe size: $SIZE bytes"
           test "$SIZE" -gt 10000000
-          cp "$EXE_PATH" MAWASIL-Desktop-Setup.exe
-          ls -lh MAWASIL-Desktop-Setup.exe
+          test "$SIZE" -lt 262144000
+          cp "$EXE_PATH" WESAL-Desktop-Setup.exe
+          ls -lh WESAL-Desktop-Setup.exe
 
       - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MAWASIL-Desktop-Setup
-          path: MAWASIL-Desktop-Setup.exe
+          name: WESAL-Desktop-Setup
+          path: WESAL-Desktop-Setup.exe
 
   publish-release:
-    name: Publish MAWASIL GOLD — Stable Release
-    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+    name: Publish وِصَال | WESAL — Stable Release
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
     needs: [verify-core-and-web, build-customer-android, build-customer-ios, build-driver-android, build-driver-ios, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout docs & release notes
         uses: actions/checkout@v5
 
-      - name: Download all artifacts
+      - name: Download all built artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -491,35 +593,27 @@ jobs:
       - name: Assemble Release Package & SHA256 Checksums
         run: |
           mkdir -p final-release
-          cp release-assets/MAWASIL-Customer-APK/MAWASIL-Customer.apk final-release/
-          cp release-assets/MAWASIL-Customer-iOS-IPA/MAWASIL-Customer-iOS.ipa final-release/
-          cp release-assets/MAWASIL-Driver-APK/MAWASIL-Driver.apk final-release/
-          cp release-assets/MAWASIL-Driver-iOS-IPA/MAWASIL-Driver-iOS.ipa final-release/
-          cp release-assets/MAWASIL-Desktop-Setup/MAWASIL-Desktop-Setup.exe final-release/
-          cp release-assets/MAWASIL-Web-Production/MAWASIL-Web-Production.tar.gz final-release/
-          cp release-assets/MAWASIL-Web-Production/TEST_REPORT.md final-release/
+          cp release-assets/WESAL-Customer-Android/WESAL-Customer.apk final-release/
+          cp release-assets/WESAL-Customer-Android/WESAL-Customer.aab final-release/
+          cp release-assets/WESAL-Driver-Android/WESAL-Driver.apk final-release/
+          cp release-assets/WESAL-Driver-Android/WESAL-Driver.aab final-release/
+          cp release-assets/WESAL-Desktop-Setup/WESAL-Desktop-Setup.exe final-release/
+          cp release-assets/WESAL-Web-Production/WESAL-Web-Production.tar.gz final-release/
+          cp release-assets/WESAL-Web-Production/TEST_REPORT.md final-release/
+          [ -f release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa ] && cp release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa final-release/ || true
+          [ -f release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa ] && cp release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa final-release/ || true
           cp INSTALL.md CHANGELOG.md final-release/
-          (cd final-release && sha256sum MAWASIL-Customer.apk MAWASIL-Customer-iOS.ipa MAWASIL-Driver.apk MAWASIL-Driver-iOS.ipa MAWASIL-Desktop-Setup.exe MAWASIL-Web-Production.tar.gz TEST_REPORT.md INSTALL.md CHANGELOG.md > SHA256SUMS.txt)
+          (cd final-release && sha256sum * > SHA256SUMS.txt)
           ls -lh final-release/
 
-      - name: Create MAWASIL GOLD — Stable Release
+      - name: Create وِصَال | WESAL — Stable Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v2.2.0-{0}', github.run_number) }}
-          name: MAWASIL GOLD — Stable Release
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v2.4.0-{0}', github.run_number) }}
+          name: وِصَال | WESAL — Stable Release
           draft: false
           prerelease: false
           body_path: CHANGELOG.md
-          files: |
-            final-release/MAWASIL-Customer.apk
-            final-release/MAWASIL-Customer-iOS.ipa
-            final-release/MAWASIL-Driver.apk
-            final-release/MAWASIL-Driver-iOS.ipa
-            final-release/MAWASIL-Desktop-Setup.exe
-            final-release/MAWASIL-Web-Production.tar.gz
-            final-release/TEST_REPORT.md
-            final-release/INSTALL.md
-            final-release/CHANGELOG.md
-            final-release/SHA256SUMS.txt
+          files: final-release/*

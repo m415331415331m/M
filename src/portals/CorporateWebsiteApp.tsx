@@ -9,9 +9,11 @@ import {
   HelpCircle,
   Mail,
   MapPin,
+  Moon,
   Phone,
   ShieldCheck,
   Store,
+  Sun,
   Truck,
   Users,
 } from 'lucide-react';
@@ -44,7 +46,18 @@ function parseCorpRoute(pathname: string): CorpRoute {
 }
 
 export function CorporateWebsiteApp() {
-  const [lang, setLang] = useState<Lang>('ar');
+  const [lang, setLang] = useState<Lang>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_lang') === 'en' ? 'en' : 'ar';
+    }
+    return 'ar';
+  });
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
   const [route, setRoute] = useState<CorpRoute>(() =>
     typeof window !== 'undefined' ? parseCorpRoute(window.location.pathname) : 'company',
   );
@@ -67,7 +80,21 @@ export function CorporateWebsiteApp() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem('wesal_lang', lang);
+    } catch {
+      // ignore
+    }
   }, [lang, isAr]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('wesal_theme', themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
 
   useEffect(() => {
     const onPopState = () => setRoute(parseCorpRoute(window.location.pathname));
@@ -77,15 +104,15 @@ export function CorporateWebsiteApp() {
 
   useEffect(() => {
     const titles: Record<CorpRoute, [string, string]> = {
-      company: ['مواصل الذهبية — البوابة المؤسسية الرسمية', 'MAWASIL GOLD — Official Corporate Portal'],
-      about: ['من نحن | مواصل الذهبية', 'About Us | MAWASIL GOLD'],
-      vision: ['رؤيتنا ورسالتنا | مواصل الذهبية', 'Vision & Mission | MAWASIL GOLD'],
-      services: ['خدمات المنظومة | مواصل الذهبية', 'Ecosystem Services | MAWASIL GOLD'],
-      'how-it-works': ['كيف تعمل المنظومة | مواصل الذهبية', 'How It Works | MAWASIL GOLD'],
-      partner: ['شراكة المتاجر والمطاعم | مواصل الذهبية', 'Partner With Us | MAWASIL GOLD'],
-      drive: ['انضم لأسطول المندوبين | مواصل الذهبية', 'Drive With Us | MAWASIL GOLD'],
-      careers: ['الوظائف والفرص | مواصل الذهبية', 'Careers | MAWASIL GOLD'],
-      'help-center': ['مركز المساعدة والأسئلة الشائعة | مواصل الذهبية', 'Help Center | MAWASIL GOLD'],
+      company: ['وِصَال | WESAL — البوابة المؤسسية الرسمية', 'WESAL — Official Corporate Portal'],
+      about: ['من نحن | وِصَال WESAL', 'About Us | WESAL'],
+      vision: ['رؤيتنا ورسالتنا | وِصَال WESAL', 'Vision & Mission | WESAL'],
+      services: ['خدمات المنظومة | وِصَال WESAL', 'Ecosystem Services | WESAL'],
+      'how-it-works': ['كيف تعمل المنظومة | وِصَال WESAL', 'How It Works | WESAL'],
+      partner: ['شراكة المتاجر والمطاعم | وِصَال WESAL', 'Partner With Us | WESAL'],
+      drive: ['انضم لأسطول المندوبين | وِصَال WESAL', 'Drive With Us | WESAL'],
+      careers: ['الوظائف والفرص | وِصَال WESAL', 'Careers | WESAL'],
+      'help-center': ['مركز المساعدة والأسئلة الشائعة | وِصَال WESAL', 'Help Center | WESAL'],
     };
     const [arTitle, enTitle] = titles[route];
     document.title = isAr ? arTitle : enTitle;
@@ -94,8 +121,8 @@ export function CorporateWebsiteApp() {
       descMeta.setAttribute(
         'content',
         t(
-          'منظومة مواصل الذهبية للتجارة المحلية والتوصيل التشغيلي في الجمهورية اليمنية.',
-          'MAWASIL GOLD commerce and fleet delivery operations ecosystem.',
+          'منظومة وِصَال (WESAL) للتجارة المحلية والتوصيل التشغيلي في الجمهورية اليمنية.',
+          'WESAL commerce and fleet delivery operations ecosystem.',
         ),
       );
     }
@@ -161,7 +188,7 @@ export function CorporateWebsiteApp() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FAF9F7] text-[#141519] flex flex-col overflow-x-hidden">
+    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#0D0E11] text-[#141519] dark:text-[#FAF9F7] flex flex-col overflow-x-hidden transition-colors">
       {/* Corporate Header */}
       <header className="sticky top-0 z-30 bg-[#0D0E11]/95 backdrop-blur text-[#FAF9F7] border-b border-stone-800">
         <div className="max-w-7xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-2 sm:gap-5">
@@ -174,7 +201,7 @@ export function CorporateWebsiteApp() {
             className="flex items-center gap-2 text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0"
           >
             <Building2 className="w-5 h-5 text-[#D4AF37]" />
-            <span>{isAr ? company.companyNameAr || 'مواصل الذهبية' : company.companyNameEn || 'MAWASIL GOLD'}</span>
+            <span>{isAr ? company.companyNameAr || 'وِصَال | WESAL' : company.companyNameEn || 'WESAL'}</span>
           </a>
 
           <nav className="hidden lg:flex items-center gap-5 text-xs font-medium text-stone-300">
@@ -193,6 +220,14 @@ export function CorporateWebsiteApp() {
           </nav>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
+              aria-label={t('تبديل المظهر', 'Toggle Theme')}
+              className="p-2 rounded-lg border border-stone-700 text-xs font-semibold hover:border-[#D4AF37] cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
             <button
               type="button"
               onClick={() => setLang(isAr ? 'en' : 'ar')}
@@ -240,14 +275,14 @@ export function CorporateWebsiteApp() {
                 </p>
                 <h1 className="text-3xl sm:text-5xl font-bold leading-tight text-balance">
                   {t(
-                    'البنية المؤسسية لمنظومة مواصل للتجارة والتوصيل الذكي',
-                    'Enterprise Infrastructure for Verified Local Commerce & Fleet Delivery',
+                    'البنية المؤسسية لمنظومة وِصَال للتجارة والتوصيل الذكي',
+                    'Enterprise Infrastructure for WESAL Local Commerce & Fleet Delivery',
                   )}
                 </h1>
                 <p className="text-stone-300 text-base leading-relaxed max-w-2xl">
                   {t(
-                    'تجمع مواصل الذهبية تطبيقات العملاء والمندوبين وبوابة التاجر ولوحة العمليات المركزية ونظام إدارة النظام في منصة واحدة متصلة بقاعدة بيانات حقيقية وتسعير محلي شفاف.',
-                    'MAWASIL GOLD connects independent customer, courier, merchant KDS, dispatch operations, and desktop administration apps over one verified backend.',
+                    'تجمع منظومة وِصَال تطبيقات العملاء والمندوبين وبوابة التاجر ولوحة العمليات المركزية ونظام إدارة النظام في منصة واحدة متصلة بقاعدة بيانات حقيقية وتسعير محلي شفاف.',
+                    'WESAL connects independent customer, courier, merchant KDS, dispatch operations, and desktop administration apps over one verified backend.',
                   )}
                 </p>
                 <div className="flex flex-wrap gap-3 pt-2">
@@ -276,7 +311,7 @@ export function CorporateWebsiteApp() {
               <div className="lg:col-span-5 min-h-[280px] relative">
                 <img
                   src={heroDeliveryImg}
-                  alt={t('عمليات مواصل الذهبية', 'MAWASIL GOLD Operations')}
+                  alt={t('عمليات وِصَال WESAL', 'WESAL Operations')}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -285,8 +320,8 @@ export function CorporateWebsiteApp() {
             {/* Independent Portals Architecture */}
             <section className="space-y-6">
               <div className="space-y-1">
-                <h2 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة المستقلة', 'Independent Ecosystem Applications')}</h2>
-                <p className="text-sm text-stone-600">
+                <h2 className="text-2xl font-bold text-[#0D0E11] dark:text-stone-100">{t('تطبيقات المنظومة المستقلة', 'Independent Ecosystem Applications')}</h2>
+                <p className="text-sm text-stone-600 dark:text-stone-400">
                   {t('كل طرف في المنظومة يعمل من تطبيقه وبوابته المستقلة بصلاحيات معزولة.', 'Each role operates within an isolated dedicated application.')}
                 </p>
               </div>
@@ -301,29 +336,29 @@ export function CorporateWebsiteApp() {
                   },
                   {
                     icon: Truck,
-                    title: t('تطبيق مواصل الموحد (أندرويد)', 'MAWASIL GOLD Unified Android App'),
-                    desc: t('تطبيق واحد للعميل والمندوب (com.mawasil.app): يتبدل تلقائياً لوضع التسوق أو استلام عروض التوصيل وGPS وإثبات التسليم بالرمز.', 'Single unified Android app (com.mawasil.app) serving Customers and Fleet Drivers with automatic role routing, offline GPS queue, and OTP proof.'),
+                    title: t('تطبيقات وِصَال للهواتف الذكية (Android & iOS)', 'WESAL Standalone Mobile Apps (Android & iOS)'),
+                    desc: t('تطبيقات منفصلة للعميل (com.wesal.customer) وللمندوب (com.wesal.driver) تدعم البصمة، حفظ الجلسة، وضع عدم الاتصال، وتتبع GPS المباشر.', 'Standalone Customer (com.wesal.customer) and Driver (com.wesal.driver) mobile apps with biometrics, offline queue, and live GPS.'),
                     href: '/downloads',
-                    cta: t('تنزيل التطبيق', 'Download Android App'),
+                    cta: t('تنزيل التطبيقات', 'Download Mobile Apps'),
                   },
                   {
                     icon: Store,
-                    title: t('برنامج مواصل لإدارة الشركة (Windows)', 'MAWASIL Windows Desktop Console'),
-                    desc: t('برنامج سطح المكتب الموحد للتجار وشاشة المطبخ KDS وإدارة العمليات وإدارة النظام بصلاحيات معزولة واتصال فوري.', 'Dedicated Windows Desktop console (com.mawasil.desktop) uniting Merchant Operations/KDS, Operations Admin, and System Admin.'),
+                    title: t('برنامج وِصَال لإدارة الشركة (Windows)', 'WESAL Windows Desktop Console'),
+                    desc: t('برنامج سطح المكتب الموحد للتجار وشاشة المطبخ KDS وإدارة العمليات وإدارة النظام بصلاحيات معزولة واتصال فوري.', 'Dedicated Windows Desktop console (com.wesal.desktop) uniting Merchant Operations/KDS, Operations Admin, and System Admin.'),
                     href: '/downloads',
                     cta: t('تنزيل برنامج سطح المكتب', 'Download Desktop Console'),
                   },
                   {
                     icon: Compass,
                     title: t('شراكة التجار والمطاعم', 'Merchant Partner Onboarding'),
-                    desc: t('انضم إلى شبكة مواصل المعتمدة عبر برنامج MAWASIL Desktop لرفع وثائق KYC وإدارة الفروع والقوائم والمبيعات.', 'Partner with MAWASIL GOLD, upload merchant KYC documents, manage branches/menus, and receive instant payouts.'),
+                    desc: t('انضم إلى شبكة وِصَال المعتمدة عبر برنامج WESAL Desktop لرفع وثائق KYC وإدارة الفروع والقوائم والمبيعات.', 'Partner with WESAL, upload merchant KYC documents, manage branches/menus, and receive instant payouts.'),
                     href: '/partner',
                     cta: t('تقديم طلب شراكة', 'Partner Inquiry'),
                   },
                   {
                     icon: ShieldCheck,
-                    title: t('أسطول مندوبي التوصيل', 'MAWASIL Driver Fleet'),
-                    desc: t('سجل كمندوب عبر تطبيق الأندرويد الموحد، ارفع وثائقك للتوثيق، واستلم طلبات التوصيل بالعملة المحلية.', 'Register through the unified Android app, submit KYC documents, and start earning per verified delivery.'),
+                    title: t('أسطول مندوبي التوصيل', 'WESAL Driver Fleet'),
+                    desc: t('سجل كمندوب عبر تطبيق وِصَال للمندوب، ارفع وثائقك للتوثيق، واستلم طلبات التوصيل بالعملة المحلية.', 'Register through WESAL Driver app, submit KYC documents, and start earning per verified delivery.'),
                     href: '/drive',
                     cta: t('الانضمام للأسطول', 'Fleet Inquiry'),
                   },
@@ -387,31 +422,31 @@ export function CorporateWebsiteApp() {
         {/* ABOUT & VISION */}
         {(route === 'about' || route === 'vision') && (
           <section className="space-y-8">
-            <div className="p-8 sm:p-10 bg-white rounded-2xl border border-stone-200 space-y-5">
-              <h1 className="text-3xl font-bold text-[#0D0E11]">
-                {route === 'about' ? t('عن مواصل الذهبية', 'About MAWASIL GOLD') : t('رؤيتنا ورسالتنا التشغيلية', 'Our Vision & Operational Mission')}
+            <div className="p-8 sm:p-10 bg-white dark:bg-[#16181D] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-5">
+              <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-stone-100">
+                {route === 'about' ? t('عن منظومة وِصَال | WESAL', 'About WESAL') : t('رؤيتنا ورسالتنا التشغيلية', 'Our Vision & Operational Mission')}
               </h1>
-              <p className="text-stone-700 leading-relaxed max-w-3xl">
+              <p className="text-stone-700 dark:text-stone-300 leading-relaxed max-w-3xl">
                 {t(
-                  'تأسست مواصل الذهبية لتقديم بنية تشغيلية متكاملة للتجارة المحلية والتوصيل الحضري تعتمد على الشفافية المالية الكاملة، التحقق الصارم من المتاجر والمندوبين عبر مستندات KYC، وتتبع الطلبات عبر إحداثيات GPS حقيقية ورمز تسليم موثق.',
-                  'MAWASIL GOLD provides an integrated urban commerce and logistics backbone built around financial transparency, strict merchant/courier KYC verification, real GPS telemetry, and OTP-verified deliveries.',
+                  'تأسست منظومة وِصَال (WESAL) لتقديم بنية تشغيلية متكاملة للتجارة المحلية والتوصيل الحضري تعتمد على الشفافية المالية الكاملة، التحقق الصارم من المتاجر والمندوبين عبر مستندات KYC، وتتبع الطلبات عبر إحداثيات GPS حقيقية ورمز تسليم موثق.',
+                  'WESAL provides an integrated urban commerce and logistics backbone built around financial transparency, strict merchant/courier KYC verification, real GPS telemetry, and OTP-verified deliveries.',
                 )}
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4">
-                <div className="p-5 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#1F232B] border border-stone-200 dark:border-stone-700 space-y-2">
                   <CheckCircle2 className="w-5 h-5 text-[#C59B27]" />
                   <h3 className="font-bold text-sm">{t('بيانات حقيقية 100%', 'Zero Simulated Data')}</h3>
-                  <p className="text-xs text-stone-600">{t('كل متجر ومنتج وطلب وموقع مندوب مخزن وموثق في قاعدة بيانات PostgreSQL المركزية.', 'Every store, product, order, and driver coordinate comes directly from PostgreSQL.')}</p>
+                  <p className="text-xs text-stone-600 dark:text-stone-400">{t('كل متجر ومنتج وطلب وموقع مندوب مخزن وموثق في قاعدة بيانات PostgreSQL المركزية.', 'Every store, product, order, and driver coordinate comes directly from PostgreSQL.')}</p>
                 </div>
-                <div className="p-5 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#1F232B] border border-stone-200 dark:border-stone-700 space-y-2">
                   <ShieldCheck className="w-5 h-5 text-[#C59B27]" />
                   <h3 className="font-bold text-sm">{t('أمان متعدد الطبقات', 'Multi-Layer Security')}</h3>
-                  <p className="text-xs text-stone-600">{t('عزل قنوات WebSocket، جلسات قابلة للإلغاء من القاعدة، وحماية كاملة ضد تلاعب الأسعار.', 'Isolated WebSocket rooms, revocable DB sessions, and server-side authoritative pricing.')}</p>
+                  <p className="text-xs text-stone-600 dark:text-stone-400">{t('عزل قنوات WebSocket، جلسات قابلة للإلغاء من القاعدة، وحماية كاملة ضد تلاعب الأسعار.', 'Isolated WebSocket rooms, revocable DB sessions, and server-side authoritative pricing.')}</p>
                 </div>
-                <div className="p-5 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#1F232B] border border-stone-200 dark:border-stone-700 space-y-2">
                   <Globe2 className="w-5 h-5 text-[#C59B27]" />
                   <h3 className="font-bold text-sm">{t('توطين مرن للسوق', 'Configurable Regional Stack')}</h3>
-                  <p className="text-xs text-stone-600">{t(`عملة افتراضية (${activeCurrency}) ومدن ونطاقات قابلة للتعديل والتوسع دون تعديل الشيفرة.`, `Default currency (${activeCurrency}) and dynamic city/zone policies managed from the Admin Console.`)}</p>
+                  <p className="text-xs text-stone-600 dark:text-stone-400">{t(`عملة افتراضية (${activeCurrency}) ومدن ونطاقات قابلة للتعديل والتوسع دون تعديل الشيفرة.`, `Default currency (${activeCurrency}) and dynamic city/zone policies managed from the Admin Console.`)}</p>
                 </div>
               </div>
             </div>
@@ -421,7 +456,7 @@ export function CorporateWebsiteApp() {
         {/* SERVICES */}
         {route === 'services' && (
           <section className="space-y-6">
-            <h1 className="text-3xl font-bold text-[#0D0E11]">{t('قطاعات الخدمة في مواصل', 'MAWASIL Service Verticals')}</h1>
+            <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-stone-100">{t('قطاعات الخدمة في وِصَال', 'WESAL Service Verticals')}</h1>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {[
                 { arTitle: 'المطاعم والوجبات السريعة', enTitle: 'Restaurants & Culinary Kitchens', arDesc: 'إدارة القوائم والإضافات الاختيارية، شاشة تحضير المطبخ KDS بتوقيت التحضير الفعلي وطباعة الفواتير.', enDesc: 'Menu management, custom option builders, live KDS queue with prep SLA alerts, and receipt printing.' },
@@ -429,9 +464,9 @@ export function CorporateWebsiteApp() {
                 { arTitle: 'الصيدليات والرعاية', enTitle: 'Pharmacies & Wellness', arDesc: 'عرض المكونات والتحذيرات الدوائية والحساسية بوضوح، مع توثيق التسليم برمز OTP للمستلم.', enDesc: 'Clear ingredient and allergen notes with OTP-verified handover at doorstep.' },
                 { arTitle: 'التجارة المحلية وأسطول التوصيل', enTitle: 'Local Retail & Managed Fleet', arDesc: 'ربط المتاجر متعددة الفروع بأسطول مندوبين معتمدين عبر إسناد تلقائي وتسويات مالية قابلة للتصدير CSV.', enDesc: 'Multi-branch store operations paired with automated dispatch and exportable CSV financial ledgers.' },
               ].map((svc) => (
-                <div key={svc.enTitle} className="p-6 bg-white rounded-xl border border-stone-200 space-y-2">
-                  <h2 className="text-lg font-bold text-[#0D0E11]">{isAr ? svc.arTitle : svc.enTitle}</h2>
-                  <p className="text-sm text-stone-600 leading-relaxed">{isAr ? svc.arDesc : svc.enDesc}</p>
+                <div key={svc.enTitle} className="p-6 bg-white dark:bg-[#16181D] rounded-xl border border-stone-200 dark:border-stone-800 space-y-2">
+                  <h2 className="text-lg font-bold text-[#0D0E11] dark:text-stone-100">{isAr ? svc.arTitle : svc.enTitle}</h2>
+                  <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">{isAr ? svc.arDesc : svc.enDesc}</p>
                 </div>
               ))}
             </div>
@@ -441,7 +476,7 @@ export function CorporateWebsiteApp() {
         {/* HOW IT WORKS */}
         {route === 'how-it-works' && (
           <section className="space-y-6">
-            <h1 className="text-3xl font-bold text-[#0D0E11]">{t('كيف تعمل دورة الطلب من الإنشاء حتى التسليم', 'End-to-End Verified Order Lifecycle')}</h1>
+            <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-stone-100">{t('كيف تعمل دورة الطلب من الإنشاء حتى التسليم', 'End-to-End Verified Order Lifecycle')}</h1>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
               {[
                 { step: '01', ar: 'طلب العميل والتسعير المركزي', en: 'Customer Checkout & Server Quote', descAr: 'يتحقق الخادم من توفر الأصناف والخصم وحساب رسوم التوصيل والعمولة ويصدر رمز OTP للتسليم.', descEn: 'Server validates stock, promo discount, distance fee, and issues a delivery handover OTP.' },
@@ -449,10 +484,10 @@ export function CorporateWebsiteApp() {
                 { step: '03', ar: 'إسناد المندوب ومشاركة GPS', en: 'Driver Dispatch & Real GPS', descAr: 'يُرسل عرض توصيل مؤقت لأقرب مندوب متاح ومعتمد مع مزامنة GPS مستمرة ووضع عدم الاتصال.', descEn: 'Timed dispatch offer targets verified drivers; driver app streams GPS with offline buffering.' },
                 { step: '04', ar: 'التحقق بالرمز والتسوية المالية', en: 'OTP Handover & Ledger Settlement', descAr: 'يدخل المندوب رمز OTP عند الباب ويُضاف الصافي للتاجر وأرباح التوصيل للمندوب فوراً.', descEn: 'Driver verifies handover OTP and optionally uploads proof photo; ledgers credit immediately.' },
               ].map((s) => (
-                <div key={s.step} className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
+                <div key={s.step} className="p-6 bg-white dark:bg-[#16181D] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
                   <span className="font-mono text-xl font-bold text-[#C59B27]">{s.step}</span>
-                  <h2 className="font-bold text-base text-[#0D0E11]">{isAr ? s.ar : s.en}</h2>
-                  <p className="text-xs text-stone-600 leading-relaxed">{isAr ? s.descAr : s.descEn}</p>
+                  <h2 className="font-bold text-base text-[#0D0E11] dark:text-stone-100">{isAr ? s.ar : s.en}</h2>
+                  <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">{isAr ? s.descAr : s.descEn}</p>
                 </div>
               ))}
             </div>
@@ -463,7 +498,7 @@ export function CorporateWebsiteApp() {
         {(route === 'partner' || route === 'drive' || route === 'careers' || route === 'help-center') && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-6">
-              <div className="p-8 bg-white rounded-2xl border border-stone-200 space-y-4">
+              <div className="p-8 bg-white dark:bg-[#16181D] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <div className="inline-flex items-center gap-2 text-xs font-bold text-[#C59B27]">
                   {route === 'partner' && <Store className="w-4 h-4" />}
                   {route === 'drive' && <Truck className="w-4 h-4" />}
@@ -471,21 +506,21 @@ export function CorporateWebsiteApp() {
                   {route === 'help-center' && <HelpCircle className="w-4 h-4" />}
                   <span>{t('قناة رسمية متصلة بالخادم المركزي', 'Official Server-Connected Channel')}</span>
                 </div>
-                <h1 className="text-3xl font-bold text-[#0D0E11]">
-                  {route === 'partner' && t('انضم كتاجر شريك في مواصل الذهبية', 'Partner Your Store with MAWASIL GOLD')}
-                  {route === 'drive' && t('انضم إلى أسطول مندوبي مواصل', 'Join the MAWASIL Driver Fleet')}
+                <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-stone-100">
+                  {route === 'partner' && t('انضم كتاجر شريك في وِصَال | WESAL', 'Partner Your Store with WESAL')}
+                  {route === 'drive' && t('انضم إلى أسطول مندوبي وِصَال', 'Join the WESAL Driver Fleet')}
                   {route === 'careers' && t('الفرص الوظيفية والشراكات المؤسسية', 'Careers & Institutional Opportunities')}
                   {route === 'help-center' && t('مركز المساعدة والأسئلة الشائعة', 'Corporate & Operations Help Center')}
                 </h1>
-                <p className="text-sm text-stone-600 leading-relaxed">
+                <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
                   {route === 'partner' &&
-                    t('يمكنك إنشاء حساب متجرك مباشرة عبر بوابة التاجر المستقلة ورفع وثائق التوثيق لمراجعتها واعتمادها من الإدارة.', 'Register your store directly via the Merchant Portal, upload KYC documents, and start managing branches and KDS.')}
+                    t('يمكنك إنشاء حساب متجرك مباشرة عبر برنامج وِصَال Desktop ورفع وثائق التوثيق لمراجعتها واعتمادها من الإدارة.', 'Register your store directly via WESAL Desktop, upload KYC documents, and start managing branches and KDS.')}
                   {route === 'drive' &&
-                    t('تطبيق المندوب المستقل يتيح لك استلام عروض التوصيل القريبة، متابعة أرباحك بالعملة المحلية، وإثبات التسليم بدقة.', 'Use the dedicated MAWASIL DRIVER app to receive timed offers, track earnings, and verify deliveries.')}
+                    t('تطبيق وِصَال للمندوب يتيح لك استلام عروض التوصيل القريبة، متابعة أرباحك بالعملة المحلية، وإثبات التسليم بدقة.', 'Use the dedicated WESAL Driver app to receive timed offers, track earnings, and verify deliveries.')}
                   {route === 'careers' &&
                     t('نرحب بالكوادر الهندسية والتشغيلية وفرق خدمة العملاء. أرسل بياناتك وسجلك عبر النموذج المباشر.', 'We welcome operations, engineering, and support professionals. Submit your application directly via our desk.')}
                   {route === 'help-center' &&
-                    t('إجابات سريعة حول الطلبات والدفع والتوثيق، أو تواصل مباشرة مع فريق العمليات.', 'Find operational answers or log a direct ticket to our operations desk.')}
+                    t('إجابات سريعة حول الطلبات والدفع والتوثيق، أو تواصل مباشرة مع فريق العمليات والدعم الفني.', 'Find operational answers or log a direct ticket to our operations desk.')}
                 </p>
 
                 {route === 'partner' && (
@@ -494,7 +529,7 @@ export function CorporateWebsiteApp() {
                       href="/downloads"
                       className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-sm font-bold hover:bg-[#1E2027]"
                     >
-                      <span>{t('تنزيل برنامج MAWASIL Desktop للتجار', 'Download MAWASIL Desktop for Merchants')}</span>
+                      <span>{t('تنزيل برنامج WESAL Desktop للتجار', 'Download WESAL Desktop for Merchants')}</span>
                       {isAr ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                     </a>
                   </div>
@@ -649,11 +684,14 @@ export function CorporateWebsiteApp() {
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-8 text-xs">
           <div className="space-y-2">
             <div className="text-sm font-bold text-[#FAF9F7]">
-              {isAr ? company.companyNameAr || 'مواصل الذهبية' : company.companyNameEn || 'MAWASIL GOLD'}
+              {isAr ? company.companyNameAr || 'وِصَال | WESAL' : company.companyNameEn || 'WESAL'}
             </div>
-            <p className="text-stone-500">
-              {t('البوابة المؤسسية لمنظومة مواصل الذهبية.', 'Official corporate portal for MAWASIL GOLD.')}
+            <p className="text-stone-400">
+              {t('فريق الدعم الفني: أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري.', 'Technical Support: Built by Mamari Tech Software for Eng. Mahmoud Al-Mamari.')}
             </p>
+            <a href="tel:+967771540727" dir="ltr" className="inline-block font-mono text-[#D4AF37] hover:underline">
+              +967 771 540 727
+            </a>
           </div>
           <div className="space-y-2">
             <div className="font-semibold text-stone-200">{t('عن الشركة', 'Corporate')}</div>

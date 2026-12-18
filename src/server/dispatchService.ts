@@ -43,6 +43,9 @@ export async function dispatchOrderToNextDriver(orderId: number, explicitDriverI
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
   if (!order || !order.storeId) return null;
   if (order.status !== 'READY_FOR_PICKUP' && order.status !== 'COURIER_ASSIGNED') return null;
+  if (order.driverId !== null && (!explicitDriverId || explicitDriverId === order.driverId)) {
+    return null;
+  }
 
   const [store] = await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1);
   if (!store) return null;
@@ -53,6 +56,13 @@ export async function dispatchOrderToNextDriver(orderId: number, explicitDriverI
     .where(eq(platformSettings.key, 'delivery_defaults'))
     .limit(1);
   const timeoutSec = Number((settingRow?.valueJson as { driverOfferTimeoutSec?: number } | undefined)?.driverOfferTimeoutSec ?? 90);
+
+  if (explicitDriverId) {
+    await db
+      .update(driverAssignments)
+      .set({ status: 'CANCELLED', respondedAt: new Date() })
+      .where(and(eq(driverAssignments.orderId, orderId), eq(driverAssignments.status, 'OFFERED')));
+  }
 
   const existingAssignments = await db
     .select()

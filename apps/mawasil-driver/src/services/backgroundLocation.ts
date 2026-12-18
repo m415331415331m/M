@@ -3,7 +3,7 @@ import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 import { apiRequest, flushGpsQueue, queueGpsPoint } from '../api/client';
 
-export const BACKGROUND_GPS_TASK = 'mawasil-driver-bg-gps';
+export const BACKGROUND_GPS_TASK = 'wesal-driver-bg-gps';
 
 if (Platform.OS !== 'web') {
   try {
@@ -52,7 +52,7 @@ export async function startDriverBackgroundLocation(): Promise<boolean> {
       timeInterval: 15000,
       distanceInterval: 30,
       foregroundService: {
-        notificationTitle: 'مواصل للمندوبين — التتبع الميداني نشط',
+        notificationTitle: 'وِصَال للمندوبين — التتبع الميداني نشط',
         notificationBody: 'يتم مشاركة موقعك المباشر لاستلام الطلبات وتحديث حالة التوصيل.',
         notificationColor: '#C59B27',
       },

@@ -1,10 +1,10 @@
 export const OFFICIAL_GITHUB_REPO = 'm415331415331m/M';
 
-export const DEFAULT_CUSTOMER_APK_ASSET_NAME = 'MAWASIL-Customer.apk';
-export const DEFAULT_CUSTOMER_IOS_ASSET_NAME = 'MAWASIL-Customer-iOS.ipa';
-export const DEFAULT_DRIVER_APK_ASSET_NAME = 'MAWASIL-Driver.apk';
-export const DEFAULT_DRIVER_IOS_ASSET_NAME = 'MAWASIL-Driver-iOS.ipa';
-export const DEFAULT_EXE_ASSET_NAME = 'MAWASIL-Desktop-Setup.exe';
+export const DEFAULT_CUSTOMER_APK_ASSET_NAME = 'WESAL-Customer.apk';
+export const DEFAULT_CUSTOMER_IOS_ASSET_NAME = 'WESAL-Customer-iOS.ipa';
+export const DEFAULT_DRIVER_APK_ASSET_NAME = 'WESAL-Driver.apk';
+export const DEFAULT_DRIVER_IOS_ASSET_NAME = 'WESAL-Driver-iOS.ipa';
+export const DEFAULT_EXE_ASSET_NAME = 'WESAL-Desktop-Setup.exe';
 
 // Backward-compatible constants
 export const DEFAULT_APK_ASSET_NAME = DEFAULT_CUSTOMER_APK_ASSET_NAME;
@@ -116,71 +116,66 @@ export function mergeAppVersionsWithRelease(
     : undefined;
 
   const customerAndroid = {
-    version: liveVersionClean || custAndStored.version || '2.2.0',
+    version: liveVersionClean || custAndStored.version || '2.4.0',
     releaseTag: liveRelease?.tagName || custAndStored.releaseTag || undefined,
-    buildCode: custAndStored.buildCode ?? custAndStored.build ?? 4,
+    buildCode: custAndStored.buildCode ?? custAndStored.build ?? 5,
     minRequired: custAndStored.minRequired || '2.0.0',
-    packageId: custAndStored.packageId || 'com.mawasil.customer',
+    packageId: 'com.wesal.customer',
     downloadUrl: resolvedCustApkUrl,
     apkUrl: resolvedCustApkUrl,
     fileSizeBytes: liveRelease?.customerApkSizeBytes || custAndStored.fileSizeBytes || undefined,
     releaseNotes:
-      custAndStored.releaseNotes ||
-      'Standalone MAWASIL Customer Android APK with biometric unlock, 30-day session persistence, stores, cart & live GPS order tracking',
+      'Standalone WESAL Customer Android APK with biometric unlock, light/dark mode, offline resilient queue, 30-day session & live GPS order tracking',
   };
 
   const customerIos = {
-    version: liveVersionClean || custIosStored.version || '2.2.0',
+    version: liveVersionClean || custIosStored.version || '2.4.0',
     releaseTag: liveRelease?.tagName || custIosStored.releaseTag || undefined,
-    buildNumber: custIosStored.buildNumber ?? 4,
-    bundleIdentifier: custIosStored.bundleIdentifier || 'com.mawasil.customer',
+    buildNumber: custIosStored.buildNumber ?? 5,
+    bundleIdentifier: 'com.wesal.customer',
     downloadUrl: resolvedCustIpaUrl,
     ipaUrl: resolvedCustIpaUrl,
     fileSizeBytes: liveRelease?.customerIpaSizeBytes || custIosStored.fileSizeBytes || undefined,
     releaseNotes:
-      custIosStored.releaseNotes ||
-      'Standalone MAWASIL Customer Apple iOS IPA with Face ID / Touch ID lock, 30-day saved login & instant ordering',
+      'Standalone WESAL Customer Apple iOS IPA with Face ID / Touch ID lock, light/dark mode, 30-day saved login & instant ordering',
   };
 
   const driverAndroid = {
-    version: liveVersionClean || drvAndStored.version || '2.2.0',
+    version: liveVersionClean || drvAndStored.version || '2.4.0',
     releaseTag: liveRelease?.tagName || drvAndStored.releaseTag || undefined,
-    buildCode: drvAndStored.buildCode ?? drvAndStored.build ?? 4,
+    buildCode: drvAndStored.buildCode ?? drvAndStored.build ?? 5,
     minRequired: drvAndStored.minRequired || '2.0.0',
-    packageId: drvAndStored.packageId || 'com.mawasil.driver',
+    packageId: 'com.wesal.driver',
     downloadUrl: resolvedDrvApkUrl,
     apkUrl: resolvedDrvApkUrl,
     fileSizeBytes: liveRelease?.driverApkSizeBytes || drvAndStored.fileSizeBytes || undefined,
     releaseNotes:
-      drvAndStored.releaseNotes ||
-      'Standalone MAWASIL Driver Android APK with dispatch radar, background GPS, KYC onboarding, OTP handover & earnings wallet',
+      'Standalone WESAL Driver Android APK with dispatch radar, honest GPS freshness check, proof photo & OTP handover, light/dark mode & wallet',
   };
 
   const driverIos = {
-    version: liveVersionClean || drvIosStored.version || '2.2.0',
+    version: liveVersionClean || drvIosStored.version || '2.4.0',
     releaseTag: liveRelease?.tagName || drvIosStored.releaseTag || undefined,
-    buildNumber: drvIosStored.buildNumber ?? 4,
-    bundleIdentifier: drvIosStored.bundleIdentifier || 'com.mawasil.driver',
+    buildNumber: drvIosStored.buildNumber ?? 5,
+    bundleIdentifier: 'com.wesal.driver',
     downloadUrl: resolvedDrvIpaUrl,
     ipaUrl: resolvedDrvIpaUrl,
     fileSizeBytes: liveRelease?.driverIpaSizeBytes || drvIosStored.fileSizeBytes || undefined,
     releaseNotes:
-      drvIosStored.releaseNotes ||
-      'Standalone MAWASIL Driver Apple iOS IPA with Face ID lock, live dispatch alerts, GPS telemetry & instant earnings',
+      'Standalone WESAL Driver Apple iOS IPA with Face ID lock, live dispatch alerts, GPS telemetry & instant earnings',
   };
 
   const desktopWindows = {
-    version: liveVersionClean || desktopStored.version || '2.2.0',
+    version: liveVersionClean || desktopStored.version || '2.4.0',
     releaseTag: liveRelease?.tagName || desktopStored.releaseTag || undefined,
-    build: desktopStored.build ?? 4,
+    build: desktopStored.build ?? 5,
     channel: desktopStored.channel || 'stable',
-    packageId: desktopStored.packageId || 'com.mawasil.desktop',
+    packageId: 'com.wesal.desktop',
     downloadUrl: resolvedDesktopUrl,
     installerUrl: resolvedDesktopUrl,
     fileSizeBytes: liveRelease?.exeSizeBytes || desktopStored.fileSizeBytes || undefined,
     releaseNotes:
-      desktopStored.releaseNotes ||
-      'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console',
+      'WESAL Desktop — Unified Merchant + KDS + Operations Admin + SysAdmin console with multilingual installer & light/dark mode',
   };
 
   return {
@@ -196,8 +191,8 @@ export function mergeAppVersionsWithRelease(
     mobileAndroid: customerAndroid,
     mobileIos: customerIos,
     desktopWindows,
-    webPortal: base.webPortal || { version: '2.2.0', releaseNotes: 'Customer & Corporate Public Web Storefront' },
-    centralApi: base.centralApi || { version: '2.2.0', schema: 'v2-enterprise' },
+    webPortal: base.webPortal || { version: '2.4.0', releaseNotes: 'WESAL Customer & Corporate Public Web Storefront' },
+    centralApi: base.centralApi || { version: '2.4.0', schema: 'v2.4-wesal' },
   };
 }
 
@@ -216,7 +211,7 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
     const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=8`, {
       headers: {
         Accept: 'application/vnd.github+json',
-        'User-Agent': 'MAWASIL-GOLD-Server/2.2',
+        'User-Agent': 'WESAL-Server/2.4',
       },
       signal: controller.signal,
     });
@@ -241,21 +236,21 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
 
     const assets = Array.isArray(newestWithAssets.assets) ? newestWithAssets.assets : [];
     const custApk =
-      assets.find((a) => a.name === DEFAULT_CUSTOMER_APK_ASSET_NAME) ??
+      assets.find((a) => a.name === DEFAULT_CUSTOMER_APK_ASSET_NAME || a.name === 'MAWASIL-Customer.apk') ??
       assets.find((a) => /customer.*\.apk$/i.test(String(a.name || ''))) ??
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk') && !/driver/i.test(String(a.name || '')));
     const custIpa =
-      assets.find((a) => a.name === DEFAULT_CUSTOMER_IOS_ASSET_NAME) ??
+      assets.find((a) => a.name === DEFAULT_CUSTOMER_IOS_ASSET_NAME || a.name === 'MAWASIL-Customer-iOS.ipa') ??
       assets.find((a) => /customer.*\.ipa$/i.test(String(a.name || ''))) ??
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.ipa') && !/driver/i.test(String(a.name || '')));
     const drvApk =
-      assets.find((a) => a.name === DEFAULT_DRIVER_APK_ASSET_NAME) ??
+      assets.find((a) => a.name === DEFAULT_DRIVER_APK_ASSET_NAME || a.name === 'MAWASIL-Driver.apk') ??
       assets.find((a) => /driver.*\.apk$/i.test(String(a.name || '')));
     const drvIpa =
-      assets.find((a) => a.name === DEFAULT_DRIVER_IOS_ASSET_NAME) ??
+      assets.find((a) => a.name === DEFAULT_DRIVER_IOS_ASSET_NAME || a.name === 'MAWASIL-Driver-iOS.ipa') ??
       assets.find((a) => /driver.*\.ipa$/i.test(String(a.name || '')));
     const exeAsset =
-      assets.find((a) => a.name === DEFAULT_EXE_ASSET_NAME) ??
+      assets.find((a) => a.name === DEFAULT_EXE_ASSET_NAME || a.name === 'MAWASIL-Desktop-Setup.exe') ??
       assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
 
     const meta: LiveGithubReleaseMeta = {

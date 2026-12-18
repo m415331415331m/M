@@ -77,6 +77,7 @@ export interface DriverDocumentItem {
   docType: string;
   fileUrl: string;
   status: string;
+  reviewNote?: string | null;
   createdAt: string;
 }
 
@@ -103,6 +104,7 @@ export interface OrderMessage {
 
 export interface SupportTicket {
   id: number;
+  orderId?: number | null;
   subject: string;
   message: string;
   status: string;

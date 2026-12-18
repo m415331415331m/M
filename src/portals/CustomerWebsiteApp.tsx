@@ -13,9 +13,11 @@ import {
   KeyRound,
   LogOut,
   MapPin,
+  Menu,
   MessageSquare,
   Minus,
   Monitor,
+  Moon,
   Plus,
   RefreshCw,
   Search,
@@ -25,6 +27,7 @@ import {
   Smartphone,
   Star,
   Store,
+  Sun,
   Tag,
   Trash2,
   Wallet,
@@ -155,7 +158,19 @@ export function CustomerWebsiteApp() {
     [],
   );
 
-  const [lang, setLang] = useState<Lang>('ar');
+  const [lang, setLang] = useState<Lang>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_lang') === 'en' ? 'en' : 'ar';
+    }
+    return 'ar';
+  });
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [view, setView] = useState<CustomerView>(initialRoute.view);
   const [selectedSlug, setSelectedSlug] = useState<string>(initialRoute.slug);
   const [selectedProductId, setSelectedProductId] = useState<number | null>(initialRoute.productId);
@@ -272,6 +287,27 @@ export function CustomerWebsiteApp() {
   const [authError, setAuthError] = useState('');
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
+  const [reorderPreview, setReorderPreview] = useState<{
+    store: StoreDto;
+    storeOpen: boolean;
+    cartItems: Array<{ product: ProductDto; quantity: number; selectedOptionIds: string[] }>;
+    priceChanges: Array<{
+      productId: number;
+      nameAr: string;
+      nameEn: string;
+      previousUnitPrice: number;
+      currentUnitPrice: number;
+      quantity: number;
+    }>;
+    unavailableItems: Array<{
+      productId: number;
+      nameAr: string;
+      nameEn: string;
+      reason: 'OUT_OF_STOCK' | 'UNAVAILABLE' | 'PARTIAL_STOCK';
+      availableQty: number;
+      requestedQty: number;
+    }>;
+  } | null>(null);
 
   const [reviewForm, setReviewForm] = useState({ merchantRating: 5, courierRating: 5, comment: '' });
   const [supportForm, setSupportForm] = useState({ subject: '', message: '', orderId: '' });
@@ -302,7 +338,30 @@ export function CustomerWebsiteApp() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem('wesal_lang', lang);
+    } catch {
+      // ignore
+    }
   }, [lang, isAr]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('wesal_theme', themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
+
+  useEffect(() => {
+    if (!bannerError && !bannerSuccess) return;
+    const timer = setTimeout(() => {
+      setBannerError('');
+      setBannerSuccess('');
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [bannerError, bannerSuccess]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -311,6 +370,7 @@ export function CustomerWebsiteApp() {
       setSelectedSlug(parsed.slug);
       setSelectedProductId(parsed.productId);
       setSelectedOrderId(parsed.orderId);
+      setMobileMenuOpen(false);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -318,30 +378,31 @@ export function CustomerWebsiteApp() {
 
   useEffect(() => {
     const mapTitles: Partial<Record<CustomerView, [string, string]>> = {
-      home: ['مواصل الذهبية — المتاجر والمطاعم والصيدليات', 'MAWASIL GOLD — Storefront & Local Delivery'],
-      stores: ['تصفح المتاجر المعتمدة | مواصل الذهبية', 'Verified Stores | MAWASIL GOLD'],
-      categories: ['الأقسام والتصنيفات | مواصل الذهبية', 'Categories | MAWASIL GOLD'],
-      search: ['البحث في المتاجر والمنتجات | مواصل الذهبية', 'Search Stores & Products | MAWASIL GOLD'],
-      offers: ['العروض وأكواد الخصم | مواصل الذهبية', 'Offers & Promo Codes | MAWASIL GOLD'],
-      cart: ['سلة المشتريات | مواصل الذهبية', 'Shopping Cart | MAWASIL GOLD'],
-      checkout: ['إتمام الطلب والدفع | مواصل الذهبية', 'Checkout | MAWASIL GOLD'],
-      orders: ['طلباتي والتتبع | مواصل الذهبية', 'My Orders & Tracking | MAWASIL GOLD'],
-      'order-detail': ['تتبع الطلب المباشر | مواصل الذهبية', 'Live Order Tracking | MAWASIL GOLD'],
-      favorites: ['المفضلة | مواصل الذهبية', 'Favorites | MAWASIL GOLD'],
-      account: ['حسابي والمحفظة والعناوين | مواصل الذهبية', 'Account, Wallet & Addresses | MAWASIL GOLD'],
-      support: ['تذاكر الدعم الفني | مواصل الذهبية', 'Support Tickets | MAWASIL GOLD'],
-      downloads: ['تحميل التطبيقات وحالة الإصدارات | مواصل الذهبية', 'App Downloads & Release Status | MAWASIL GOLD'],
-      privacy: ['سياسة الخصوصية | مواصل الذهبية', 'Privacy Policy | MAWASIL GOLD'],
-      terms: ['الشروط والأحكام | مواصل الذهبية', 'Terms of Service | MAWASIL GOLD'],
-      'refund-policy': ['سياسة الاسترجاع والاسترداد | مواصل الذهبية', 'Refund Policy | MAWASIL GOLD'],
+      home: ['وِصَال | WESAL — المتاجر والمطاعم والصيدليات', 'WESAL — Storefront & Local Delivery'],
+      stores: ['تصفح المتاجر المعتمدة | وِصَال WESAL', 'Verified Stores | WESAL'],
+      categories: ['الأقسام والتصنيفات | وِصَال WESAL', 'Categories | WESAL'],
+      search: ['البحث في المتاجر والمنتجات | وِصَال WESAL', 'Search Stores & Products | WESAL'],
+      offers: ['العروض وأكواد الخصم | وِصَال WESAL', 'Offers & Promo Codes | WESAL'],
+      cart: ['سلة المشتريات | وِصَال WESAL', 'Shopping Cart | WESAL'],
+      checkout: ['إتمام الطلب والدفع | وِصَال WESAL', 'Checkout | WESAL'],
+      orders: ['طلباتي والتتبع | وِصَال WESAL', 'My Orders & Tracking | WESAL'],
+      'order-detail': ['تتبع الطلب المباشر | وِصَال WESAL', 'Live Order Tracking | WESAL'],
+      favorites: ['المفضلة | وِصَال WESAL', 'Favorites | WESAL'],
+      account: ['حسابي والمحفظة والعناوين | وِصَال WESAL', 'Account, Wallet & Addresses | WESAL'],
+      support: ['تذاكر الدعم الفني | وِصَال WESAL', 'Support Tickets | WESAL'],
+      downloads: ['تحميل التطبيقات وحالة الإصدارات | وِصَال WESAL', 'App Downloads & Release Status | WESAL'],
+      privacy: ['سياسة الخصوصية | وِصَال WESAL', 'Privacy Policy | WESAL'],
+      terms: ['الشروط والأحكام | وِصَال WESAL', 'Terms of Service | WESAL'],
+      'refund-policy': ['سياسة الاسترجاع والاسترداد | وِصَال WESAL', 'Refund Policy | WESAL'],
     };
-    const pair = mapTitles[view] ?? ['مواصل الذهبية | MAWASIL GOLD', 'MAWASIL GOLD'];
+    const pair = mapTitles[view] ?? ['وِصَال | WESAL', 'WESAL'];
     document.title = isAr ? pair[0] : pair[1];
   }, [view, isAr]);
 
   const navigate = useCallback((nextPath: string, nextView: CustomerView) => {
     window.history.pushState({}, '', nextPath);
     setView(nextView);
+    setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -638,7 +699,7 @@ export function CustomerWebsiteApp() {
       }
       setAuthModalOpen(false);
       await loadSession();
-      if (view === 'login' || view === 'register') navigate('/', 'home');
+      if (view === 'login' || view === 'register' || view === 'forgot-password') navigate('/', 'home');
     } catch (err) {
       setAuthError((err as Error).message);
     }
@@ -657,7 +718,7 @@ export function CustomerWebsiteApp() {
       setInMemoryToken(res.token);
       setAuthModalOpen(false);
       await loadSession();
-      if (view === 'login' || view === 'register') navigate('/', 'home');
+      if (view === 'login' || view === 'register' || view === 'forgot-password') navigate('/', 'home');
     } catch (err) {
       setAuthError((err as Error).message);
     }
@@ -731,25 +792,62 @@ export function CustomerWebsiteApp() {
     }
   };
 
+  const applyReorderToCart = (
+    store: StoreDto,
+    cartItems: Array<{ product: ProductDto; quantity: number; selectedOptionIds: string[] }>,
+  ) => {
+    setCart(
+      cartItems.map((ci) => ({
+        product: ci.product,
+        store,
+        quantity: ci.quantity,
+        selectedOptionIds: ci.selectedOptionIds,
+      })),
+    );
+    setReorderPreview(null);
+    setCartOpen(true);
+  };
+
   const handleReorder = async (orderId: number) => {
     try {
       const data = await apiRequest<{
         store: StoreDto;
+        storeOpen?: boolean;
         cartItems: Array<{ product: ProductDto; quantity: number; selectedOptionIds: string[] }>;
+        priceChanges?: Array<{
+          productId: number;
+          nameAr: string;
+          nameEn: string;
+          previousUnitPrice: number;
+          currentUnitPrice: number;
+          quantity: number;
+        }>;
+        unavailableItems?: Array<{
+          productId: number;
+          nameAr: string;
+          nameEn: string;
+          reason: 'OUT_OF_STOCK' | 'UNAVAILABLE' | 'PARTIAL_STOCK';
+          availableQty: number;
+          requestedQty: number;
+        }>;
       }>(`/api/customer/orders/${orderId}/reorder`, { method: 'POST' });
       if (!data.store || data.cartItems.length === 0) {
         setBannerError(t('المنتجات غير متوفرة حالياً لإعادة الطلب', 'Items are currently unavailable for reorder'));
         return;
       }
-      setCart(
-        data.cartItems.map((ci) => ({
-          product: ci.product,
+      const hasWarnings =
+        (data.priceChanges?.length ?? 0) > 0 || (data.unavailableItems?.length ?? 0) > 0 || data.storeOpen === false;
+      if (hasWarnings) {
+        setReorderPreview({
           store: data.store,
-          quantity: ci.quantity,
-          selectedOptionIds: ci.selectedOptionIds,
-        })),
-      );
-      setCartOpen(true);
+          storeOpen: data.storeOpen !== false,
+          cartItems: data.cartItems,
+          priceChanges: data.priceChanges ?? [],
+          unavailableItems: data.unavailableItems ?? [],
+        });
+        return;
+      }
+      applyReorderToCart(data.store, data.cartItems);
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -839,9 +937,11 @@ export function CustomerWebsiteApp() {
   const StoreCard = ({ store }: { store: StoreDto }) => {
     const isFav = favorites.some((f) => f.id === store.id);
     const closed = !store.isOpen || store.isTemporarilyClosed;
+    const busyStatus = store.busynessStatus;
+    const estMins = store.estimatedTotalMins ?? store.prepTimeMins + 15;
     return (
-      <article className="bg-white rounded-xl border border-stone-200 overflow-hidden flex flex-col hover:border-[#C59B27] transition-colors">
-        <div className="aspect-[4/3] relative bg-stone-100 overflow-hidden flex items-center justify-center">
+      <article className="bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 overflow-hidden flex flex-col hover:border-[#C59B27] transition-colors">
+        <div className="aspect-[4/3] relative bg-stone-100 dark:bg-[#14171F] overflow-hidden flex items-center justify-center">
           <img
             src={
               store.imageUrl ||
@@ -861,30 +961,47 @@ export function CustomerWebsiteApp() {
             type="button"
             onClick={() => toggleFavorite(store.id)}
             aria-label={t('إضافة إلى المفضلة', 'Toggle favorite')}
-            className="absolute top-3 end-3 w-9 h-9 rounded-full bg-white/95 flex items-center justify-center border border-stone-200 text-stone-700 hover:text-red-600 cursor-pointer"
+            className="absolute top-3 end-3 w-9 h-9 rounded-full bg-white/95 dark:bg-[#0D0E11]/90 flex items-center justify-center border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:text-red-600 cursor-pointer"
           >
             <Heart className={`w-4 h-4 ${isFav ? 'fill-red-600 text-red-600' : ''}`} />
           </button>
+          {!closed && busyStatus && (
+            <span
+              className={`absolute top-3 start-3 px-2.5 py-1 rounded-md text-[11px] font-bold shadow-sm ${
+                busyStatus === 'VERY_BUSY'
+                  ? 'bg-red-600 text-white'
+                  : busyStatus === 'BUSY'
+                    ? 'bg-amber-500 text-[#0D0E11]'
+                    : 'bg-emerald-600 text-white'
+              }`}
+            >
+              {busyStatus === 'VERY_BUSY'
+                ? t('ذروة الطلبات', 'Very Busy')
+                : busyStatus === 'BUSY'
+                  ? t('مزدحم نسبياً', 'Busy')
+                  : t('تجهيز سريع', 'Fast Prep')}
+            </span>
+          )}
         </div>
 
         <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs text-stone-500">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
               <span>{store.city}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{store.ratingAvg} ★</span>
               <span aria-hidden="true">·</span>
-              <span className={closed ? 'text-red-600 font-semibold' : 'text-emerald-700 font-semibold'}>
+              <span className={closed ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
                 {closed ? t('مغلق مؤقتاً', 'Closed') : t('مفتوح الآن', 'Open Now')}
               </span>
             </div>
-            <h3 className="text-lg font-bold text-[#0D0E11]">{isAr ? store.nameAr : store.nameEn}</h3>
-            <p className="text-sm text-stone-600 line-clamp-2">{isAr ? store.descriptionAr : store.descriptionEn}</p>
+            <h3 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? store.nameAr : store.nameEn}</h3>
+            <p className="text-sm text-stone-600 dark:text-stone-300 line-clamp-2">{isAr ? store.descriptionAr : store.descriptionEn}</p>
           </div>
 
-          <div className="pt-3 border-t border-stone-100 flex items-center justify-between gap-4">
-            <div className="text-xs text-stone-500 font-mono tabular-nums">
-              {t('توصيل', 'Fee')}: {formatMoney(store.deliveryFee, store.currencyCode)} · {store.prepTimeMins} {t('د', 'min')}
+          <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-4">
+            <div className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
+              {t('توصيل', 'Fee')}: {formatMoney(store.deliveryFee, store.currencyCode)} · {estMins} {t('د', 'min')}
             </div>
             <button
               type="button"
@@ -892,7 +1009,7 @@ export function CustomerWebsiteApp() {
                 setSelectedSlug(store.slug);
                 navigate(`/store/${store.slug}`, 'store');
               }}
-              className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#FAF9F7] text-xs font-semibold hover:bg-[#C59B27] hover:text-[#0D0E11] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#FAF9F7] dark:text-[#0D0E11] text-xs font-semibold hover:bg-[#C59B27] hover:text-[#0D0E11] dark:hover:bg-[#D4AF37] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t('تصفح القائمة', 'Browse Menu')}
             </button>
@@ -903,30 +1020,40 @@ export function CustomerWebsiteApp() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF9F7] text-[#141519] flex flex-col">
+    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#14171F] text-[#141519] dark:text-[#FAF9F7] flex flex-col transition-colors">
       {/* Maintenance Notice */}
       {maintenance?.enabled && (
-        <div className="bg-amber-100 border-b border-amber-300 text-amber-950 px-4 py-2.5 text-center text-xs font-semibold flex items-center justify-center gap-2">
+        <div className="bg-amber-100 dark:bg-amber-950/70 border-b border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 px-4 py-2.5 text-center text-xs font-semibold flex items-center justify-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{isAr ? maintenance.messageAr || 'المنصة في وضع الصيانة المؤقتة؛ استقبال الطلبات الجديدة متوقف حالياً.' : maintenance.messageEn || 'Maintenance mode active; new orders are temporarily paused.'}</span>
         </div>
       )}
 
       {/* 3-Zone Top Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-stone-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-6">
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/', 'home');
-            }}
-            className="text-xl font-bold tracking-tight text-[#0D0E11] whitespace-nowrap shrink-0"
-          >
-            {t('مواصل الذهبية', 'MAWASIL GOLD')}
-          </a>
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D0E11]/95 backdrop-blur border-b border-stone-200 dark:border-stone-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label={t('فتح القائمة', 'Open navigation menu')}
+              className="lg:hidden p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/', 'home');
+              }}
+              className="text-xl font-bold tracking-tight text-[#0D0E11] dark:text-[#D4AF37] whitespace-nowrap shrink-0"
+            >
+              {t('وِصَال | WESAL', 'WESAL | وِصَال')}
+            </a>
+          </div>
 
-          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-stone-600">
+          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-stone-600 dark:text-stone-300">
             {[
               { path: '/stores', view: 'stores' as CustomerView, ar: 'المتاجر', en: 'Stores' },
               { path: '/categories', view: 'categories' as CustomerView, ar: 'التصنيفات', en: 'Categories' },
@@ -937,7 +1064,7 @@ export function CustomerWebsiteApp() {
               { path: '/company', view: 'home' as CustomerView, ar: 'عن الشركة', en: 'Corporate', external: true },
             ].map((item) =>
               item.external ? (
-                <a key={item.path} href={item.path} className="hover:text-[#0D0E11] transition-colors whitespace-nowrap shrink-0">
+                <a key={item.path} href={item.path} className="hover:text-[#0D0E11] dark:hover:text-[#D4AF37] transition-colors whitespace-nowrap shrink-0">
                   {isAr ? item.ar : item.en}
                 </a>
               ) : (
@@ -945,8 +1072,8 @@ export function CustomerWebsiteApp() {
                   key={item.path}
                   type="button"
                   onClick={() => navigate(item.path, item.view)}
-                  className={`hover:text-[#0D0E11] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    view === item.view ? 'text-[#0D0E11] font-bold underline underline-offset-8 decoration-[#C59B27]' : ''
+                  className={`hover:text-[#0D0E11] dark:hover:text-[#D4AF37] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    view === item.view ? 'text-[#0D0E11] dark:text-[#FAF9F7] font-bold underline underline-offset-8 decoration-[#C59B27]' : ''
                   }`}
                 >
                   {isAr ? item.ar : item.en}
@@ -955,62 +1082,137 @@ export function CustomerWebsiteApp() {
             )}
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={themeMode === 'dark' ? t('تفعيل الوضع النهاري', 'Switch to Light Mode') : t('تفعيل الوضع الليلي', 'Switch to Dark Mode')}
+              className="p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-[#D4AF37] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
             <button
               type="button"
               onClick={() => setLang(isAr ? 'en' : 'ar')}
-              className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs font-semibold hover:bg-stone-50 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
             >
               {isAr ? 'EN' : 'عربي'}
             </button>
             <button
               type="button"
               onClick={() => (user ? navigate('/account', 'account') : navigate('/login', 'login'))}
-              className="hidden sm:inline-flex px-3 py-2 rounded-lg border border-stone-200 text-xs font-semibold hover:bg-stone-50 cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline-flex px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap"
             >
               {user ? user.fullName : t('دخول / تسجيل', 'Sign In')}
             </button>
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0D0E11] text-[#FAF9F7] text-sm font-semibold hover:bg-[#1E2027] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#FAF9F7] dark:text-[#0D0E11] text-sm font-semibold hover:bg-[#1E2027] dark:hover:bg-[#D4AF37] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <ShoppingBag className="w-4 h-4 text-[#D4AF37]" />
+              <ShoppingBag className="w-4 h-4 text-[#D4AF37] dark:text-[#0D0E11]" />
               <span>{t('السلة', 'Cart')}</span>
-              <span className="font-mono tabular-nums text-[#D4AF37]">({totalCartItems})</span>
+              <span className="font-mono tabular-nums text-[#D4AF37] dark:text-[#0D0E11]">({totalCartItems})</span>
             </button>
           </div>
         </div>
       </header>
 
+      {/* Mobile Navigation Drawer with Backdrop Close */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="w-72 max-w-[85vw] bg-white dark:bg-[#1D202A] h-full p-6 flex flex-col justify-between border-e border-stone-200 dark:border-stone-800 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-stone-200 dark:border-stone-800 pb-3">
+                <span className="font-bold text-base text-[#0D0E11] dark:text-[#D4AF37]">{t('وِصَال | WESAL', 'WESAL')}</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label={t('إغلاق القائمة', 'Close menu')}
+                  className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex flex-col gap-1 text-sm">
+                {[
+                  { path: '/', view: 'home' as CustomerView, ar: 'الرئيسية', en: 'Home' },
+                  { path: '/stores', view: 'stores' as CustomerView, ar: 'المتاجر المعتمدة', en: 'Verified Stores' },
+                  { path: '/categories', view: 'categories' as CustomerView, ar: 'التصنيفات', en: 'Categories' },
+                  { path: '/offers', view: 'offers' as CustomerView, ar: 'العروض والكوبونات', en: 'Offers & Coupons' },
+                  { path: '/orders', view: 'orders' as CustomerView, ar: 'طلباتي والتتبع', en: 'My Orders' },
+                  { path: '/favorites', view: 'favorites' as CustomerView, ar: 'المفضلة', en: 'Favorites' },
+                  { path: '/downloads', view: 'downloads' as CustomerView, ar: 'تطبيقات وِصَال', en: 'WESAL Apps' },
+                  { path: '/support', view: 'support' as CustomerView, ar: 'الدعم الفني', en: 'Support Desk' },
+                  { path: '/contact', view: 'contact' as CustomerView, ar: 'اتصل بنا وفريق الدعم', en: 'Contact & Support' },
+                ].map((item) => (
+                  <button
+                    key={item.path}
+                    type="button"
+                    onClick={() => navigate(item.path, item.view)}
+                    className={`text-start px-3 py-2.5 rounded-lg font-medium cursor-pointer ${
+                      view === item.view
+                        ? 'bg-[#0D0E11] text-[#D4AF37]'
+                        : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
+                    }`}
+                  >
+                    {isAr ? item.ar : item.en}
+                  </button>
+                ))}
+                <a
+                  href="/company"
+                  className="text-start px-3 py-2.5 rounded-lg font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800"
+                >
+                  {t('البوابة المؤسسية للشركة', 'Corporate Portal')}
+                </a>
+              </div>
+            </div>
+            <div className="pt-4 border-t border-stone-200 dark:border-stone-800 space-y-2 text-[11px] text-stone-500 dark:text-stone-400">
+              <div className="font-semibold text-stone-700 dark:text-stone-200">
+                {t('فريق الدعم الفني: شركة معمري تيك البرمجيات', 'Support: Maamari Tech Software')}
+              </div>
+              <a href="tel:+967771540727" dir="ltr" className="inline-block font-mono text-[#C59B27] font-bold">
+                +967 771 540 727
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Bottom Nav */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-stone-200 flex justify-around py-2 px-1">
-        <button type="button" onClick={() => navigate('/', 'home')} className="text-[11px] font-semibold px-2 py-1.5 cursor-pointer">
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-[#0D0E11] border-t border-stone-200 dark:border-stone-800 flex justify-around py-2 px-1">
+        <button type="button" onClick={() => navigate('/', 'home')} className={`text-[11px] font-semibold px-2 py-1.5 cursor-pointer ${view === 'home' ? 'text-[#C59B27]' : ''}`}>
           {t('الرئيسية', 'Home')}
         </button>
-        <button type="button" onClick={() => navigate('/categories', 'categories')} className="text-[11px] font-semibold px-2 py-1.5 cursor-pointer">
+        <button type="button" onClick={() => navigate('/categories', 'categories')} className={`text-[11px] font-semibold px-2 py-1.5 cursor-pointer ${view === 'categories' ? 'text-[#C59B27]' : ''}`}>
           {t('التصنيفات', 'Categories')}
         </button>
-        <button type="button" onClick={() => navigate('/orders', 'orders')} className="text-[11px] font-semibold px-2 py-1.5 cursor-pointer">
+        <button type="button" onClick={() => navigate('/orders', 'orders')} className={`text-[11px] font-semibold px-2 py-1.5 cursor-pointer ${view === 'orders' ? 'text-[#C59B27]' : ''}`}>
           {t('طلباتي', 'Orders')}
         </button>
-        <button type="button" onClick={() => navigate('/favorites', 'favorites')} className="text-[11px] font-semibold px-2 py-1.5 cursor-pointer">
+        <button type="button" onClick={() => navigate('/favorites', 'favorites')} className={`text-[11px] font-semibold px-2 py-1.5 cursor-pointer ${view === 'favorites' ? 'text-[#C59B27]' : ''}`}>
           {t('المفضلة', 'Saved')}
         </button>
         <button
           type="button"
           onClick={() => (user ? navigate('/account', 'account') : navigate('/login', 'login'))}
-          className="text-[11px] font-semibold px-2 py-1.5 cursor-pointer"
+          className={`text-[11px] font-semibold px-2 py-1.5 cursor-pointer ${view === 'account' || view === 'login' ? 'text-[#C59B27]' : ''}`}
         >
           {t('حسابي', 'Account')}
         </button>
       </div>
 
-      {/* Feedback Alerts */}
+      {/* Auto-dismissing Feedback Alerts */}
       {(bannerError || bannerSuccess) && (
         <div className="max-w-7xl w-full mx-auto px-4 sm:px-8 pt-4 space-y-2">
           {bannerError && (
-            <div className="flex items-center justify-between p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
+            <div className="flex items-center justify-between p-3 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-sm">
               <span>{bannerError}</span>
               <button type="button" onClick={() => setBannerError('')} aria-label="Dismiss error" className="cursor-pointer">
                 <X className="w-4 h-4" />
@@ -1018,7 +1220,7 @@ export function CustomerWebsiteApp() {
             </div>
           )}
           {bannerSuccess && (
-            <div className="flex items-center justify-between p-3 rounded-lg bg-amber-50 border border-amber-300 text-stone-900 text-sm">
+            <div className="flex items-center justify-between p-3 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-stone-900 dark:text-amber-100 text-sm">
               <span>{bannerSuccess}</span>
               <button type="button" onClick={() => setBannerSuccess('')} aria-label="Dismiss notice" className="cursor-pointer">
                 <X className="w-4 h-4" />
@@ -1057,7 +1259,7 @@ export function CustomerWebsiteApp() {
                   }}
                   className="flex flex-col sm:flex-row gap-3 pt-2"
                 >
-                  <div className="relative flex-1">
+                  <div className="relative flex-[1.5] min-w-[200px]">
                     <Search className="w-4 h-4 text-stone-400 absolute top-1/2 -translate-y-1/2 start-3.5" />
                     <input
                       type="search"
@@ -1071,7 +1273,7 @@ export function CustomerWebsiteApp() {
                     aria-label={t('نطاق التوصيل', 'Delivery Zone')}
                     value={selectedZoneId}
                     onChange={(e) => setSelectedZoneId(e.target.value ? Number(e.target.value) : '')}
-                    className="px-4 py-3 rounded-lg bg-[#191B20] border border-stone-700 text-sm text-[#FAF9F7]"
+                    className="px-3.5 py-3 rounded-lg bg-white text-[#141519] text-sm focus:outline-none focus:ring-2 focus:ring-[#D4AF37] max-w-full sm:max-w-[190px]"
                   >
                     <option value="">{t('جميع المدن والنطاقات', 'All Cities & Zones')}</option>
                     {zones.map((z) => (
@@ -1092,7 +1294,7 @@ export function CustomerWebsiteApp() {
               <div className="lg:col-span-5 min-h-[260px] lg:min-h-full relative">
                 <img
                   src={heroDeliveryImg}
-                  alt={t('توصيل مواصل الذهبية', 'MAWASIL GOLD Delivery')}
+                  alt={t('توصيل وِصَال WESAL', 'WESAL Delivery')}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -1100,19 +1302,19 @@ export function CustomerWebsiteApp() {
 
             {/* Active Offers Highlight */}
             {(offers.promotions.length > 0 || offers.coupons.length > 0) && (
-              <section className="p-6 bg-white rounded-2xl border border-stone-200 space-y-4">
+              <section className="p-6 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-bold text-[#0D0E11]">{t('العروض وأكواد الخصم الفعالة', 'Active Offers & Coupons')}</h2>
+                  <h2 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('العروض وأكواد الخصم الفعالة', 'Active Offers & Coupons')}</h2>
                   <button type="button" onClick={() => navigate('/offers', 'offers')} className="text-xs font-bold text-[#C59B27] cursor-pointer">
                     {t('عرض الكل', 'View All')}
                   </button>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {offers.coupons.slice(0, 3).map((c) => (
-                    <div key={c.id} className="p-4 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between gap-3">
+                    <div key={c.id} className="p-4 rounded-xl bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3">
                       <div>
                         <div className="font-mono font-bold text-sm text-[#0D0E11]">{c.code}</div>
-                        <div className="text-xs text-stone-600">
+                        <div className="text-xs text-stone-600 dark:text-stone-300">
                           {c.discountType === 'PERCENT' ? `${c.discountValue}%` : formatMoney(c.discountValue)} {t('خصم', 'off')}
                         </div>
                       </div>
@@ -1136,7 +1338,7 @@ export function CustomerWebsiteApp() {
             <section className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-stone-200 pb-4">
                 <div>
-                  <h2 className="text-2xl font-bold text-[#0D0E11]">{t('المتاجر المعتمدة', 'Verified Partner Stores')}</h2>
+                  <h2 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('المتاجر المعتمدة', 'Verified Partner Stores')}</h2>
                   <p className="text-sm text-stone-500 mt-1">
                     {t('تُعرض المتاجر هنا فور تسجيلها واعتمادها من الإدارة فقط.', 'Only verified and approved stores appear here.')}
                   </p>
@@ -1164,20 +1366,20 @@ export function CustomerWebsiteApp() {
                   ))}
                 </div>
               ) : stores.length === 0 ? (
-                <div className="p-12 text-center bg-white rounded-2xl border border-stone-200 space-y-4">
+                <div className="p-12 text-center bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
                   <Store className="w-10 h-10 text-[#C59B27] mx-auto" />
-                  <h3 className="text-lg font-bold text-[#0D0E11]">{t('لا توجد متاجر معتمدة متاحة حالياً', 'No Approved Stores Available Yet')}</h3>
-                  <p className="text-sm text-stone-600 max-w-md mx-auto">
+                  <h3 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('لا توجد متاجر معتمدة متاحة حالياً', 'No Approved Stores Available Yet')}</h3>
+                  <p className="text-sm text-stone-600 dark:text-stone-300 dark:text-stone-300 max-w-md mx-auto">
                     {t(
-                      'قاعدة البيانات خالية من المتاجر الوهمية. يمكن للتجار التسجيل عبر برنامج MAWASIL Desktop المستقل واعتمادهم من الإدارة ليظهروا هنا فوراً.',
-                      'No fabricated stores exist. Real merchants onboard via the MAWASIL Desktop Console and appear immediately once approved by Admin.',
+                      'قاعدة البيانات خالية من المتاجر الوهمية. يمكن للتجار التسجيل عبر برنامج WESAL Desktop المستقل واعتمادهم من الإدارة ليظهروا هنا فوراً.',
+                      'No fabricated stores exist. Real merchants onboard via the WESAL Desktop Console and appear immediately once approved by Admin.',
                     )}
                   </p>
                   <div className="flex justify-center gap-3 pt-2">
                     <a href="/downloads" className="px-5 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold">
-                      {t('برنامج التجار (MAWASIL Desktop)', 'Download Merchant Console')}
+                      {t('برنامج التجار (WESAL Desktop)', 'Download Merchant Console')}
                     </a>
-                    <a href="/company" className="px-5 py-2.5 rounded-lg border border-stone-300 text-xs font-semibold">
+                    <a href="/company" className="px-5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold">
                       {t('تعرف على المنظومة', 'Corporate Portal')}
                     </a>
                   </div>
@@ -1196,19 +1398,19 @@ export function CustomerWebsiteApp() {
         {/* STORES DIRECTORY (/stores) */}
         {view === 'stores' && (
           <div className="space-y-6">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-stone-200">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-[#1D202A] p-5 rounded-xl border border-stone-200 dark:border-stone-800">
               <div className="flex flex-wrap items-center gap-3 flex-1">
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t('ابحث باسم المتجر...', 'Filter by store name...')}
-                  className="px-3.5 py-2 rounded-lg border border-stone-300 text-sm flex-1 min-w-[200px]"
+                  className="px-3.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm flex-1 min-w-[200px]"
                 />
                 <select
                   value={selectedZoneId}
                   onChange={(e) => setSelectedZoneId(e.target.value ? Number(e.target.value) : '')}
-                  className="px-3.5 py-2 rounded-lg border border-stone-300 text-sm"
+                  className="px-3.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                 >
                   <option value="">{t('كل المدن', 'All Cities')}</option>
                   {zones.map((z) => (
@@ -1220,7 +1422,7 @@ export function CustomerWebsiteApp() {
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value)}
-                  className="px-3.5 py-2 rounded-lg border border-stone-300 text-sm"
+                  className="px-3.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                 >
                   <option value="rating">{t('الأعلى تقييماً', 'Top Rated')}</option>
                   <option value="deliveryFee">{t('الأقل رسوم توصيل', 'Lowest Delivery Fee')}</option>
@@ -1235,7 +1437,7 @@ export function CustomerWebsiteApp() {
             </div>
 
             {stores.length === 0 ? (
-              <div className="p-10 bg-white rounded-xl border border-stone-200 text-center text-stone-600 text-sm">
+              <div className="p-10 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center text-stone-600 text-sm">
                 {t('لا توجد متاجر مطابقة للفلاتر المحددة.', 'No stores match the selected filters.')}
               </div>
             ) : (
@@ -1251,7 +1453,7 @@ export function CustomerWebsiteApp() {
         {/* CATEGORIES PAGE (/categories) */}
         {view === 'categories' && (
           <div className="space-y-6">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('أقسام المتاجر والخدمات', 'Store Categories')}</h1>
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('أقسام المتاجر والخدمات', 'Store Categories')}</h1>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {typeTabs
                 .filter((x) => x.id !== 'all')
@@ -1263,10 +1465,10 @@ export function CustomerWebsiteApp() {
                       setActiveType(cat.id);
                       navigate('/stores', 'stores');
                     }}
-                    className="p-6 bg-white rounded-xl border border-stone-200 text-start hover:border-[#C59B27] space-y-2 cursor-pointer"
+                    className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-start hover:border-[#C59B27] space-y-2 cursor-pointer"
                   >
-                    <h2 className="text-lg font-bold text-[#0D0E11]">{isAr ? cat.ar : cat.en}</h2>
-                    <p className="text-sm text-stone-600">{isAr ? cat.descAr : cat.descEn}</p>
+                    <h2 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? cat.ar : cat.en}</h2>
+                    <p className="text-sm text-stone-600 dark:text-stone-300">{isAr ? cat.descAr : cat.descEn}</p>
                     <div className="text-xs font-bold text-[#C59B27] pt-2">{t('استعراض المتاجر ←', 'Browse Stores →')}</div>
                   </button>
                 ))}
@@ -1277,15 +1479,15 @@ export function CustomerWebsiteApp() {
         {/* UNIFIED SEARCH (/search) */}
         {view === 'search' && (
           <div className="space-y-8">
-            <div className="bg-white p-6 rounded-xl border border-stone-200 space-y-4">
-              <h1 className="text-2xl font-bold text-[#0D0E11]">{t('البحث في المتاجر والمنتجات', 'Search Stores & Products')}</h1>
+            <div className="bg-white dark:bg-[#1D202A] p-6 rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
+              <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('البحث في المتاجر والمنتجات', 'Search Stores & Products')}</h1>
               <div className="flex flex-col sm:flex-row gap-3">
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t('اكتب اسم المتجر أو المنتج...', 'Enter store or product name...')}
-                  className="flex-1 px-4 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="flex-1 px-4 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                 />
                 <button
                   type="button"
@@ -1317,11 +1519,11 @@ export function CustomerWebsiteApp() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                   {searchResults.products.map((p) => (
-                    <div key={p.id} className="p-5 bg-white rounded-xl border border-stone-200 flex flex-col justify-between space-y-3">
+                    <div key={p.id} className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 flex flex-col justify-between space-y-3">
                       <div>
                         <div className="text-xs text-stone-500">{isAr ? p.storeNameAr : p.storeNameEn}</div>
                         <h3 className="font-bold text-base text-[#0D0E11] mt-1">{isAr ? p.nameAr : p.nameEn}</h3>
-                        <p className="text-xs text-stone-600 line-clamp-2 mt-1">{isAr ? p.descriptionAr : p.descriptionEn}</p>
+                        <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-2 mt-1">{isAr ? p.descriptionAr : p.descriptionEn}</p>
                       </div>
                       <div className="flex items-center justify-between pt-3 border-t border-stone-100">
                         <span className="font-mono font-bold text-sm">{formatMoney(p.price)}</span>
@@ -1347,9 +1549,9 @@ export function CustomerWebsiteApp() {
         {/* OFFERS & PROMOS (/offers) */}
         {view === 'offers' && (
           <div className="space-y-8">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('العروض وأكواد الخصم المعتمدة', 'Verified Offers & Promo Codes')}</h1>
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('العروض وأكواد الخصم المعتمدة', 'Verified Offers & Promo Codes')}</h1>
             {offers.promotions.length === 0 && offers.coupons.length === 0 ? (
-              <div className="p-10 bg-white rounded-xl border border-stone-200 text-center text-sm text-stone-600">
+              <div className="p-10 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-600 dark:text-stone-300">
                 {t('لا توجد حملات ترويجية أو كوبونات نشطة حالياً.', 'No active promotions or coupons right now.')}
               </div>
             ) : (
@@ -1362,13 +1564,13 @@ export function CustomerWebsiteApp() {
                   </div>
                 ))}
                 {offers.coupons.map((cp) => (
-                  <div key={cp.id} className="p-6 bg-white rounded-xl border border-stone-200 flex items-center justify-between gap-4">
+                  <div key={cp.id} className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 flex items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="inline-flex items-center gap-1.5 font-mono font-bold text-base text-[#0D0E11]">
                         <Tag className="w-4 h-4 text-[#C59B27]" />
                         <span>{cp.code}</span>
                       </div>
-                      <p className="text-xs text-stone-600">
+                      <p className="text-xs text-stone-600 dark:text-stone-300">
                         {cp.discountType === 'PERCENT' ? `${cp.discountValue}%` : formatMoney(cp.discountValue)} · {t('الحد الأدنى:', 'Min:')} {formatMoney(cp.minOrderAmount)}
                       </p>
                     </div>
@@ -1401,7 +1603,7 @@ export function CustomerWebsiteApp() {
               <span>{t('العودة إلى المتاجر', 'Back to Stores')}</span>
             </button>
 
-            <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+            <div className="bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
               <div className="lg:col-span-5 aspect-[4/3] lg:aspect-auto bg-stone-100 flex items-center justify-center">
                 <img
                   src={
@@ -1430,12 +1632,21 @@ export function CustomerWebsiteApp() {
                     <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold">{t('مغلق مؤقتاً', 'Temporarily Closed')}</span>
                   )}
                 </div>
-                <h1 className="text-3xl font-bold text-[#0D0E11]">{isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}</h1>
+                <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}</h1>
                 <p className="text-stone-600 text-sm leading-relaxed">{isAr ? storeDetail.store.descriptionAr : storeDetail.store.descriptionEn}</p>
-                <div className="flex flex-wrap gap-6 pt-2 text-sm text-stone-700 font-mono tabular-nums">
+                <div className="flex flex-wrap gap-4 pt-2 text-sm text-stone-700 dark:text-stone-300 font-mono tabular-nums">
                   <span>{t('رسوم التوصيل', 'Delivery Fee')}: {formatMoney(storeDetail.store.deliveryFee, storeDetail.store.currencyCode)}</span>
                   <span>{t('الحد الأدنى', 'Min Order')}: {formatMoney(storeDetail.store.minOrderAmount, storeDetail.store.currencyCode)}</span>
-                  <span>{t('وقت التحضير', 'Prep')}: {storeDetail.store.prepTimeMins} {t('دقيقة', 'mins')}</span>
+                  <span>{t('التوصيل المتوقع', 'Est. Total')}: {storeDetail.store.estimatedTotalMins ?? storeDetail.store.prepTimeMins + 15} {t('دقيقة', 'mins')}</span>
+                  {storeDetail.store.busynessStatus && (
+                    <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-xs font-sans font-bold">
+                      {storeDetail.store.busynessStatus === 'VERY_BUSY'
+                        ? t('حالة المتجر: ذروة', 'Load: Very Busy')
+                        : storeDetail.store.busynessStatus === 'BUSY'
+                          ? t('حالة المتجر: مزدحم', 'Load: Busy')
+                          : t('حالة المتجر: سريع', 'Load: Fast')}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -1445,7 +1656,7 @@ export function CustomerWebsiteApp() {
                 type="button"
                 onClick={() => setActiveCategoryId('all')}
                 className={`px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeCategoryId === 'all' ? 'bg-[#0D0E11] text-white' : 'bg-white border border-stone-200 text-stone-700'
+                  activeCategoryId === 'all' ? 'bg-[#0D0E11] text-white' : 'bg-white dark:bg-[#1D202A] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200'
                 }`}
               >
                 {t('جميع الأصناف', 'All Items')}
@@ -1456,7 +1667,7 @@ export function CustomerWebsiteApp() {
                   type="button"
                   onClick={() => setActiveCategoryId(c.id)}
                   className={`px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeCategoryId === c.id ? 'bg-[#0D0E11] text-white' : 'bg-white border border-stone-200 text-stone-700'
+                    activeCategoryId === c.id ? 'bg-[#0D0E11] text-white' : 'bg-white dark:bg-[#1D202A] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200'
                   }`}
                 >
                   {isAr ? c.nameAr : c.nameEn}
@@ -1465,15 +1676,22 @@ export function CustomerWebsiteApp() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {filteredProducts.map((product) => (
-                <div key={product.id} className="bg-white rounded-xl border border-stone-200 overflow-hidden flex flex-col">
+              {filteredProducts.map((product) => {
+                const origPrice = Number(product.compareAtPrice || 0);
+                const curPrice = Number(product.price || 0);
+                const hasDiscount = origPrice > curPrice && curPrice > 0;
+                const pct =
+                  product.oneTimeDiscountPercent ||
+                  (hasDiscount ? Math.max(1, Math.round(((origPrice - curPrice) / origPrice) * 100)) : 0);
+                return (
+                <div key={product.id} className="bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 overflow-hidden flex flex-col">
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedProductId(product.id);
                       navigate(`/product/${product.id}`, 'product');
                     }}
-                    className="aspect-[4/3] bg-stone-100 flex items-center justify-center overflow-hidden cursor-pointer"
+                    className="aspect-[4/3] relative bg-stone-100 dark:bg-[#14171F] flex items-center justify-center overflow-hidden cursor-pointer"
                   >
                     {product.imageUrl || storeDetail.store.imageUrl ? (
                       <img
@@ -1485,10 +1703,16 @@ export function CustomerWebsiteApp() {
                     ) : (
                       <ShoppingBag className="w-10 h-10 text-stone-400" />
                     )}
+                    {pct > 0 && (
+                      <span className="absolute top-2.5 start-2.5 px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
+                        {t(`خصم ${pct}%`, `${pct}% OFF`)}
+                        {product.oneTimeDiscountLocked ? ` · ${t('استثنائي', 'Exclusive')}` : ''}
+                      </span>
+                    )}
                   </button>
                   <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs text-stone-500">
+                      <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
                         <span>{product.isAvailable && product.stockQty > 0 ? t('متوفر', 'In Stock') : t('نفد المخزون', 'Out of Stock')}</span>
                         <span className="font-mono tabular-nums">{t('المتبقي', 'Qty')}: {product.stockQty}</span>
                       </div>
@@ -1498,17 +1722,17 @@ export function CustomerWebsiteApp() {
                           setSelectedProductId(product.id);
                           navigate(`/product/${product.id}`, 'product');
                         }}
-                        className="text-base font-bold text-[#0D0E11] hover:text-[#C59B27] text-start cursor-pointer"
+                        className="text-base font-bold text-[#0D0E11] dark:text-[#FAF9F7] dark:text-[#FAF9F7] hover:text-[#C59B27] text-start cursor-pointer"
                       >
                         {isAr ? product.nameAr : product.nameEn}
                       </button>
-                      <p className="text-xs text-stone-600 line-clamp-2">{isAr ? product.descriptionAr : product.descriptionEn}</p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 dark:text-stone-300 line-clamp-2">{isAr ? product.descriptionAr : product.descriptionEn}</p>
                     </div>
 
-                    <div className="pt-3 border-t border-stone-100 flex items-center justify-between">
-                      <div className="font-mono tabular-nums font-bold text-[#0D0E11]">
+                    <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between">
+                      <div className="font-mono tabular-nums font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
                         {formatMoney(product.price, storeDetail.store.currencyCode)}
-                        {product.compareAtPrice && Number(product.compareAtPrice) > Number(product.price) && (
+                        {hasDiscount && (
                           <span className="text-xs text-stone-400 line-through ms-2">
                             {formatMoney(product.compareAtPrice, storeDetail.store.currencyCode)}
                           </span>
@@ -1529,7 +1753,8 @@ export function CustomerWebsiteApp() {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -1549,7 +1774,7 @@ export function CustomerWebsiteApp() {
               <span>{t('العودة إلى', 'Back to')} {isAr ? productDetail.store.nameAr : productDetail.store.nameEn}</span>
             </button>
 
-            <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+            <div className="bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
               <div className="lg:col-span-5 bg-stone-100 min-h-[280px] flex items-center justify-center">
                 {productDetail.product.imageUrl || productDetail.store.imageUrl ? (
                   <img
@@ -1567,12 +1792,12 @@ export function CustomerWebsiteApp() {
                   {productDetail.category && (
                     <span className="text-xs font-bold text-[#C59B27]">{isAr ? productDetail.category.nameAr : productDetail.category.nameEn}</span>
                   )}
-                  <h1 className="text-3xl font-bold text-[#0D0E11]">{isAr ? productDetail.product.nameAr : productDetail.product.nameEn}</h1>
-                  <p className="text-sm text-stone-600 leading-relaxed">{isAr ? productDetail.product.descriptionAr : productDetail.product.descriptionEn}</p>
+                  <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? productDetail.product.nameAr : productDetail.product.nameEn}</h1>
+                  <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? productDetail.product.descriptionAr : productDetail.product.descriptionEn}</p>
                 </div>
 
                 {(productDetail.product.ingredientsAr || productDetail.product.allergens) && (
-                  <div className="p-4 rounded-xl bg-stone-50 border border-stone-200 text-xs space-y-1">
+                  <div className="p-4 rounded-xl bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 text-xs space-y-1">
                     {productDetail.product.ingredientsAr && (
                       <div>
                         <strong>{t('المكونات:', 'Ingredients:')}</strong>{' '}
@@ -1625,7 +1850,7 @@ export function CustomerWebsiteApp() {
                     <button
                       type="button"
                       onClick={() => setProductQty((q) => Math.max(1, q - 1))}
-                      className="w-9 h-9 rounded-lg border border-stone-300 flex items-center justify-center cursor-pointer"
+                      className="w-9 h-9 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] flex items-center justify-center cursor-pointer"
                     >
                       <Minus className="w-4 h-4" />
                     </button>
@@ -1633,7 +1858,7 @@ export function CustomerWebsiteApp() {
                     <button
                       type="button"
                       onClick={() => setProductQty((q) => Math.min(25, q + 1))}
-                      className="w-9 h-9 rounded-lg border border-stone-300 flex items-center justify-center cursor-pointer"
+                      className="w-9 h-9 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] flex items-center justify-center cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -1664,11 +1889,11 @@ export function CustomerWebsiteApp() {
         {/* DEDICATED CART / CHECKOUT VIEWS (/cart, /checkout) */}
         {(view === 'cart' || view === 'checkout') && (
           <div className="max-w-4xl mx-auto space-y-6">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
               {view === 'cart' ? t('سلة المشتريات', 'Shopping Cart') : t('إتمام الطلب والدفع', 'Checkout')}
             </h1>
             {cart.length === 0 ? (
-              <div className="p-10 bg-white rounded-xl border border-stone-200 text-center space-y-4">
+              <div className="p-10 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center space-y-4">
                 <p className="text-stone-600">{t('السلة فارغة حالياً.', 'Your cart is empty.')}</p>
                 <button
                   type="button"
@@ -1681,7 +1906,7 @@ export function CustomerWebsiteApp() {
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-7 space-y-4">
-                  <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
+                  <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
                     <div className="text-xs font-semibold text-stone-500">
                       {t('المتجر:', 'Store:')} <strong className="text-[#0D0E11]">{isAr ? cart[0].store.nameAr : cart[0].store.nameEn}</strong>
                     </div>
@@ -1692,11 +1917,11 @@ export function CustomerWebsiteApp() {
                           <div className="text-xs text-stone-500 font-mono">{formatMoney(line.product.price, line.store.currencyCode)}</div>
                         </div>
                         <div className="flex items-center gap-2">
-                          <button type="button" onClick={() => updateCartQty(idx, -1)} className="w-7 h-7 rounded border border-stone-300 flex items-center justify-center cursor-pointer">
+                          <button type="button" onClick={() => updateCartQty(idx, -1)} className="w-7 h-7 rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] flex items-center justify-center cursor-pointer">
                             <Minus className="w-3 h-3" />
                           </button>
                           <span className="font-mono text-sm w-5 text-center">{line.quantity}</span>
-                          <button type="button" onClick={() => updateCartQty(idx, 1)} className="w-7 h-7 rounded border border-stone-300 flex items-center justify-center cursor-pointer">
+                          <button type="button" onClick={() => updateCartQty(idx, 1)} className="w-7 h-7 rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] flex items-center justify-center cursor-pointer">
                             <Plus className="w-3 h-3" />
                           </button>
                         </div>
@@ -1704,13 +1929,13 @@ export function CustomerWebsiteApp() {
                     ))}
                   </div>
 
-                  <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+                  <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                     <h2 className="text-base font-bold">{t('عنوان التوصيل والإحداثيات', 'Delivery Address & Coordinates')}</h2>
                     {addresses.length > 0 && (
                       <select
                         value={selectedAddressId}
                         onChange={(e) => setSelectedAddressId(e.target.value ? Number(e.target.value) : '')}
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                        className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                       >
                         {addresses.map((a) => (
                           <option key={a.id} value={a.id}>
@@ -1728,21 +1953,21 @@ export function CustomerWebsiteApp() {
                             value={inlineAddress.city}
                             onChange={(e) => setInlineAddress({ ...inlineAddress, city: e.target.value })}
                             placeholder={t('المدينة', 'City')}
-                            className="px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                            className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                           />
                           <input
                             required
                             value={inlineAddress.district}
                             onChange={(e) => setInlineAddress({ ...inlineAddress, district: e.target.value })}
                             placeholder={t('الحي', 'District')}
-                            className="px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                            className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                           />
                           <input
                             required
                             value={inlineAddress.street}
                             onChange={(e) => setInlineAddress({ ...inlineAddress, street: e.target.value })}
                             placeholder={t('الشارع / معلم قريب', 'Street / Landmark')}
-                            className="px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                            className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                           />
                         </div>
                         <LiveMap
@@ -1758,7 +1983,7 @@ export function CustomerWebsiteApp() {
                   </div>
                 </div>
 
-                <form onSubmit={handlePlaceOrder} className="lg:col-span-5 p-6 bg-white rounded-xl border border-stone-200 space-y-4 h-fit">
+                <form onSubmit={handlePlaceOrder} className="lg:col-span-5 p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4 h-fit">
                   <h2 className="text-base font-bold">{t('ملخص الطلب والدفع', 'Payment & Summary')}</h2>
                   <div className="space-y-2">
                     <label className="block text-xs font-semibold">{t('طريقة الدفع', 'Payment Method')}</label>
@@ -1779,7 +2004,7 @@ export function CustomerWebsiteApp() {
                           paymentMethod === 'WALLET' ? 'border-[#0D0E11] bg-[#0D0E11] text-[#D4AF37]' : 'border-stone-200'
                         }`}
                       >
-                        {t('محفظة مواصل', 'MAWASIL Wallet')} {wallet ? `(${formatMoney(wallet.balance)})` : ''}
+                        {t('محفظة وِصَال', 'WESAL Wallet')} {wallet ? `(${formatMoney(wallet.balance)})` : ''}
                       </button>
                     </div>
                   </div>
@@ -1790,7 +2015,7 @@ export function CustomerWebsiteApp() {
                       value={couponInput}
                       onChange={(e) => setCouponInput(e.target.value)}
                       placeholder="CODE"
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs font-mono uppercase"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-mono uppercase"
                     />
                   </div>
 
@@ -1798,11 +2023,11 @@ export function CustomerWebsiteApp() {
                     value={orderNotes}
                     onChange={(e) => setOrderNotes(e.target.value)}
                     placeholder={t('ملاحظات للمندوب أو المتجر...', 'Order notes...')}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                   />
 
                   {quoteData && (
-                    <div className="p-4 rounded-xl bg-stone-50 border border-stone-200 space-y-1.5 text-xs">
+                    <div className="p-4 rounded-xl bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 space-y-1.5 text-xs">
                       <div className="flex justify-between">
                         <span>{t('المجموع الفرعي', 'Subtotal')}</span>
                         <span className="font-mono">{formatMoney(quoteData.pricing.subtotal, quoteData.currencyCode)}</span>
@@ -1840,9 +2065,9 @@ export function CustomerWebsiteApp() {
         {/* ORDERS LIST (/orders) */}
         {view === 'orders' && (
           <div className="space-y-6">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('سجل الطلبات والمتابعة', 'Order History & Live Tracking')}</h1>
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('سجل الطلبات والمتابعة', 'Order History & Live Tracking')}</h1>
             {!user ? (
-              <div className="p-8 bg-white rounded-xl border border-stone-200 text-center space-y-4">
+              <div className="p-8 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center space-y-4">
                 <p className="text-stone-600">{t('يرجى تسجيل الدخول لمتابعة طلباتك وإعادة الطلب.', 'Please sign in to view and track your orders.')}</p>
                 <button
                   type="button"
@@ -1853,13 +2078,13 @@ export function CustomerWebsiteApp() {
                 </button>
               </div>
             ) : orders.length === 0 ? (
-              <div className="p-8 bg-white rounded-xl border border-stone-200 text-center">
+              <div className="p-8 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center">
                 <p className="text-stone-600">{t('لا توجد طلبات حتى الآن.', 'No orders placed yet.')}</p>
               </div>
             ) : (
               <div className="space-y-4">
                 {orders.map((ord) => (
-                  <div key={ord.id} className="p-5 bg-white rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div key={ord.id} className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
                         <span className="font-mono tabular-nums font-semibold text-[#0D0E11]">{ord.orderNumber}</span>
@@ -1868,10 +2093,10 @@ export function CustomerWebsiteApp() {
                         <span aria-hidden="true">·</span>
                         <span>{new Date(ord.createdAt).toLocaleString(isAr ? 'ar-YE' : 'en-US')}</span>
                       </div>
-                      <h3 className="text-base font-bold text-[#0D0E11]">
-                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('متجر مواصل', 'MAWASIL Store')}
+                      <h3 className="text-base font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
+                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('متجر وِصَال', 'WESAL Store')}
                       </h3>
-                      <p className="text-xs text-stone-600">{ord.deliveryAddressText}</p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300">{ord.deliveryAddressText}</p>
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0">
@@ -1889,7 +2114,7 @@ export function CustomerWebsiteApp() {
                       <button
                         type="button"
                         onClick={() => handleReorder(ord.id)}
-                        className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-semibold hover:bg-stone-50 cursor-pointer"
+                        className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold hover:bg-stone-50 cursor-pointer"
                       >
                         {t('إعادة الطلب', 'Reorder')}
                       </button>
@@ -1915,26 +2140,43 @@ export function CustomerWebsiteApp() {
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-7 space-y-6">
-                <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+                <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-xs text-stone-500 font-mono tabular-nums">{orderDetail.order.orderNumber}</p>
-                      <h1 className="text-xl font-bold text-[#0D0E11]">
+                      <h1 className="text-xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
                         {ORDER_STATUS_LABELS[orderDetail.order.status as OrderStatus]?.[lang] ?? orderDetail.order.status}
                       </h1>
                     </div>
-                    {orderDetail.order.status === 'PENDING' && (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await apiRequest(`/api/customer/orders/${orderDetail.order.id}/cancel`, { method: 'POST' });
-                          await loadOrderDetail(orderDetail.order.id);
+                        onClick={() => {
+                          setSupportForm({
+                            subject: `${t('استفسار حول الطلب', 'Support for Order')} ${orderDetail.order.orderNumber}`,
+                            message: '',
+                            orderId: String(orderDetail.order.id),
+                          });
+                          navigate('/support', 'support');
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
                       >
-                        {t('إلغاء الطلب', 'Cancel Order')}
+                        <HelpCircle className="w-3.5 h-3.5 text-[#C59B27]" />
+                        <span>{t('فتح تذكرة دعم لهذا الطلب', 'Support Ticket')}</span>
                       </button>
-                    )}
+                      {orderDetail.order.status === 'PENDING' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiRequest(`/api/customer/orders/${orderDetail.order.id}/cancel`, { method: 'POST' });
+                            await loadOrderDetail(orderDetail.order.id);
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold cursor-pointer"
+                        >
+                          {t('إلغاء الطلب', 'Cancel Order')}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Delivery OTP Handover Code */}
@@ -1971,11 +2213,11 @@ export function CustomerWebsiteApp() {
                 </div>
 
                 {/* Live Map with Real Driver GPS Only */}
-                <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+                <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                   <div className="flex items-center justify-between">
                     <h2 className="text-base font-bold">{t('خريطة التوصيل المباشرة', 'Live Delivery Map')}</h2>
                     {orderDetail.driver ? (
-                      <span className="text-xs text-stone-600">
+                      <span className="text-xs text-stone-600 dark:text-stone-300">
                         {orderDetail.driver.fullName} · {orderDetail.driver.plateNumber}
                       </span>
                     ) : (
@@ -1991,25 +2233,25 @@ export function CustomerWebsiteApp() {
                   />
 
                   {orderDetail.driver && orderDetail.driver.currentLat === null && (
-                    <p className="text-xs text-stone-500">
+                    <p className="text-xs text-stone-500 dark:text-stone-400">
                       {t(
-                        'لم يرسل تطبيق المندوب إحداثيات GPS الفعلية حتى الآن. ستظهر فور بدء المندوب بالمشاركة.',
-                        'No real GPS coordinates received from MAWASIL DRIVER yet.',
+                        'لم يرسل تطبيق المندوب (WESAL Driver) إحداثيات GPS الفعلية حتى الآن. ستظهر فور بدء المندوب بالمشاركة.',
+                        'No real GPS coordinates received from WESAL Driver yet.',
                       )}
                     </p>
                   )}
 
                   {orderDetail.order.proofOfDeliveryUrl && (
-                    <div className="p-3 rounded-lg bg-stone-50 border border-stone-200 space-y-2">
+                    <div className="p-3 rounded-lg bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 space-y-2">
                       <div className="text-xs font-bold">{t('إثبات التسليم الموثق', 'Verified Proof of Delivery')}</div>
                       <img src={orderDetail.order.proofOfDeliveryUrl} alt="Proof" className="max-h-48 rounded-lg object-cover" />
-                      {orderDetail.order.proofNote && <p className="text-xs text-stone-600">{orderDetail.order.proofNote}</p>}
+                      {orderDetail.order.proofNote && <p className="text-xs text-stone-600 dark:text-stone-300">{orderDetail.order.proofNote}</p>}
                     </div>
                   )}
                 </div>
 
                 {/* Real-time Order Chat */}
-                <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+                <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                   <div className="flex items-center gap-2">
                     <MessageSquare className="w-4 h-4 text-[#C59B27]" />
                     <h2 className="text-base font-bold">{t('المحادثة المباشرة للطلب', 'Order Chat')}</h2>
@@ -2043,7 +2285,7 @@ export function CustomerWebsiteApp() {
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
                       placeholder={t('أرسل رسالة للتاجر أو المندوب...', 'Message merchant or driver...')}
-                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                     />
                     <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
                       <Send className="w-3.5 h-3.5" />
@@ -2062,7 +2304,7 @@ export function CustomerWebsiteApp() {
                       });
                       await loadOrderDetail(orderDetail.order.id);
                     }}
-                    className="p-6 bg-white rounded-xl border border-stone-200 space-y-4"
+                    className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4"
                   >
                     <h3 className="text-base font-bold">{t('تقييم المتجر والمندوب', 'Rate Store & Driver')}</h3>
                     <div className="grid grid-cols-2 gap-4">
@@ -2074,7 +2316,7 @@ export function CustomerWebsiteApp() {
                           max={5}
                           value={reviewForm.merchantRating}
                           onChange={(e) => setReviewForm({ ...reviewForm, merchantRating: Number(e.target.value) })}
-                          className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                          className="w-full px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg"
                         />
                       </label>
                       <label className="text-xs space-y-1">
@@ -2085,7 +2327,7 @@ export function CustomerWebsiteApp() {
                           max={5}
                           value={reviewForm.courierRating}
                           onChange={(e) => setReviewForm({ ...reviewForm, courierRating: Number(e.target.value) })}
-                          className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                          className="w-full px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg"
                         />
                       </label>
                     </div>
@@ -2093,7 +2335,7 @@ export function CustomerWebsiteApp() {
                       value={reviewForm.comment}
                       onChange={(e) => setReviewForm({ ...reviewForm, comment: e.target.value })}
                       placeholder={t('اكتب ملاحظتك...', 'Write your review...')}
-                      className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                      className="w-full px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg text-sm"
                     />
                     <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-semibold cursor-pointer">
                       {t('إرسال التقييم', 'Submit Review')}
@@ -2103,7 +2345,7 @@ export function CustomerWebsiteApp() {
               </div>
 
               <div className="lg:col-span-5 space-y-6">
-                <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+                <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                   <h2 className="text-base font-bold">{t('تفاصيل الفاتورة', 'Order Receipt')}</h2>
                   <div className="space-y-2 divide-y divide-stone-100">
                     {orderDetail.items.map((item) => (
@@ -2135,7 +2377,7 @@ export function CustomerWebsiteApp() {
                   </div>
                 </div>
 
-                <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
+                <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
                   <h2 className="text-base font-bold">{t('سجل الحالات الفعلي', 'Status Audit Timeline')}</h2>
                   <div className="space-y-3">
                     {orderDetail.history.map((h) => (
@@ -2157,16 +2399,16 @@ export function CustomerWebsiteApp() {
         {/* FAVORITES (/favorites) */}
         {view === 'favorites' && (
           <div className="space-y-6">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('المتاجر المفضلة', 'Saved Favorite Stores')}</h1>
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('المتاجر المفضلة', 'Saved Favorite Stores')}</h1>
             {!user ? (
-              <div className="p-8 bg-white rounded-xl border border-stone-200 text-center space-y-3">
-                <p className="text-sm text-stone-600">{t('سجل الدخول لعرض وحفظ متاجرك المفضلة.', 'Sign in to view and manage favorites.')}</p>
+              <div className="p-8 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center space-y-3">
+                <p className="text-sm text-stone-600 dark:text-stone-300">{t('سجل الدخول لعرض وحفظ متاجرك المفضلة.', 'Sign in to view and manage favorites.')}</p>
                 <button type="button" onClick={() => navigate('/login', 'login')} className="px-5 py-2.5 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer">
                   {t('تسجيل الدخول', 'Sign In')}
                 </button>
               </div>
             ) : favorites.length === 0 ? (
-              <div className="p-8 bg-white rounded-xl border border-stone-200 text-center text-sm text-stone-500">
+              <div className="p-8 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-500">
                 {t('لم تقم بإضافة أي متجر للمفضلة بعد.', 'No favorite stores saved yet.')}
               </div>
             ) : (
@@ -2181,9 +2423,9 @@ export function CustomerWebsiteApp() {
 
         {/* DEDICATED CUSTOMER AUTH ROUTES (/login, /register, /forgot-password) */}
         {(view === 'login' || view === 'register') && (
-          <div className="max-w-md mx-auto bg-white p-8 rounded-2xl border border-stone-200 space-y-5">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">
-              {view === 'login' ? t('تسجيل دخول العميل', 'Customer Sign In — MAWASIL GOLD') : t('إنشاء حساب عميل جديد', 'Create Customer Account')}
+          <div className="max-w-md mx-auto bg-white dark:bg-[#1D202A] p-8 rounded-2xl border border-stone-200 dark:border-stone-800 space-y-5">
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
+              {view === 'login' ? t('تسجيل دخول العميل — وِصَال WESAL', 'Customer Sign In — WESAL') : t('إنشاء حساب عميل جديد', 'Create Customer Account')}
             </h1>
             {authError && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{authError}</div>}
             <form
@@ -2200,20 +2442,20 @@ export function CustomerWebsiteApp() {
                     value={authForm.fullName}
                     onChange={(e) => setAuthForm({ ...authForm, fullName: e.target.value })}
                     placeholder={t('الاسم الكامل', 'Full Name')}
-                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                   />
                   <input
                     value={authForm.phone}
                     onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
                     placeholder={t('رقم الهاتف (مثال: 9677...)', 'Phone Number')}
-                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                   />
-                  <p className="text-[11px] text-stone-500">
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
                     {t(
-                      'للتسجيل كتاجر شريك استخدم برنامج MAWASIL Desktop، وللعمل كمندوب استخدم تطبيق MAWASIL Mobile على أندرويد.',
-                      'Merchant partners onboard via MAWASIL Desktop; Delivery Drivers register directly inside the unified MAWASIL Android app.',
+                      'للتسجيل كتاجر شريك استخدم برنامج WESAL Desktop، وللعمل كمندوب استخدم تطبيق وِصَال للمندوبين على أندرويد وiOS.',
+                      'Merchant partners onboard via WESAL Desktop; Delivery Drivers register directly inside the dedicated WESAL Driver mobile app.',
                     )}{' '}
-                    <button type="button" onClick={() => navigate('/downloads', 'downloads')} className="underline font-semibold text-[#0D0E11] cursor-pointer">
+                    <button type="button" onClick={() => navigate('/downloads', 'downloads')} className="underline font-semibold text-[#0D0E11] dark:text-[#D4AF37] cursor-pointer">
                       {t('تنزيل التطبيقات', 'Downloads')}
                     </button>
                   </p>
@@ -2225,7 +2467,7 @@ export function CustomerWebsiteApp() {
                 value={authForm.email}
                 onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
                 placeholder={t('البريد الإلكتروني', 'Email Address')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
               <input
                 type="password"
@@ -2234,7 +2476,7 @@ export function CustomerWebsiteApp() {
                 value={authForm.password}
                 onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
                 placeholder={t('كلمة المرور', 'Password')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
               <button
                 type="submit"
@@ -2247,11 +2489,11 @@ export function CustomerWebsiteApp() {
             <button
               type="button"
               onClick={handleGoogleLogin}
-              className="w-full py-2.5 rounded-lg border border-stone-300 text-sm font-semibold hover:bg-stone-50 cursor-pointer"
+              className="w-full py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm font-semibold hover:bg-stone-50 cursor-pointer"
             >
               {t('المتابعة بحساب Google', 'Continue with Google')}
             </button>
-            <div className="flex justify-between text-xs text-stone-600 pt-2">
+            <div className="flex justify-between text-xs text-stone-600 dark:text-stone-300 pt-2">
               <button type="button" onClick={() => navigate(view === 'login' ? '/register' : '/login', view === 'login' ? 'register' : 'login')} className="underline cursor-pointer">
                 {view === 'login' ? t('إنشاء حساب جديد', 'Create Account') : t('لديك حساب؟ دخول', 'Sign In')}
               </button>
@@ -2263,8 +2505,8 @@ export function CustomerWebsiteApp() {
         )}
 
         {view === 'forgot-password' && (
-          <div className="max-w-md mx-auto bg-white p-8 rounded-2xl border border-stone-200 space-y-5">
-            <h1 className="text-xl font-bold text-[#0D0E11]">{t('استعادة كلمة المرور', 'Password Recovery')}</h1>
+          <div className="max-w-md mx-auto bg-white dark:bg-[#1D202A] p-8 rounded-2xl border border-stone-200 dark:border-stone-800 space-y-5">
+            <h1 className="text-xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('استعادة كلمة المرور', 'Password Recovery')}</h1>
             {resetRequestedMsg && <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-stone-800">{resetRequestedMsg}</div>}
             <form
               onSubmit={async (e) => {
@@ -2283,7 +2525,7 @@ export function CustomerWebsiteApp() {
                 value={resetForm.email}
                 onChange={(e) => setResetForm({ ...resetForm, email: e.target.value })}
                 placeholder={t('البريد الإلكتروني المسجل', 'Registered Email')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
               <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
                 {t('طلب رمز الاستعادة', 'Request Reset Token')}
@@ -2304,7 +2546,7 @@ export function CustomerWebsiteApp() {
                 value={resetForm.token}
                 onChange={(e) => setResetForm({ ...resetForm, token: e.target.value })}
                 placeholder={t('رمز إعادة التعيين', 'Reset Token')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm font-mono"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm font-mono"
               />
               <input
                 type="password"
@@ -2313,9 +2555,9 @@ export function CustomerWebsiteApp() {
                 value={resetForm.newPassword}
                 onChange={(e) => setResetForm({ ...resetForm, newPassword: e.target.value })}
                 placeholder={t('كلمة المرور الجديدة', 'New Password')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
-              <button type="submit" className="w-full py-2.5 rounded-lg border border-stone-300 text-sm font-bold cursor-pointer">
+              <button type="submit" className="w-full py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm font-bold cursor-pointer">
                 {t('تأكيد تعيين كلمة المرور', 'Reset Password')}
               </button>
             </form>
@@ -2326,7 +2568,7 @@ export function CustomerWebsiteApp() {
         {view === 'account' && user && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 space-y-6">
-              <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+              <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <h1 className="text-xl font-bold">{user.fullName}</h1>
@@ -2335,7 +2577,7 @@ export function CustomerWebsiteApp() {
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>{t('خروج', 'Sign Out')}</span>
@@ -2357,13 +2599,13 @@ export function CustomerWebsiteApp() {
                     value={profileForm.fullName}
                     onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
                     placeholder={t('الاسم الكامل', 'Full Name')}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                   />
                   <input
                     value={profileForm.phone}
                     onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
                     placeholder={t('رقم الهاتف', 'Phone')}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                   />
                   <button type="submit" className="w-full py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-semibold cursor-pointer">
                     {t('حفظ البيانات', 'Save Profile')}
@@ -2378,7 +2620,7 @@ export function CustomerWebsiteApp() {
                       value={otpPhone}
                       onChange={(e) => setOtpPhone(e.target.value)}
                       placeholder="+9677..."
-                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                     />
                     <button
                       type="button"
@@ -2391,7 +2633,7 @@ export function CustomerWebsiteApp() {
                           setBannerError((err as Error).message);
                         }
                       }}
-                      className="px-3 py-2 rounded-lg border border-stone-300 text-xs font-semibold cursor-pointer"
+                      className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer"
                     >
                       {t('إرسال الرمز', 'Send OTP')}
                     </button>
@@ -2402,7 +2644,7 @@ export function CustomerWebsiteApp() {
                         value={otpCode}
                         onChange={(e) => setOtpCode(e.target.value)}
                         placeholder={t('رمز التحقق', 'OTP Code')}
-                        className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-xs font-mono"
+                        className="flex-1 px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-mono"
                       />
                       <button
                         type="button"
@@ -2424,11 +2666,11 @@ export function CustomerWebsiteApp() {
               </div>
 
               {/* Saved Addresses with LiveMap picker */}
-              <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+              <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <h2 className="text-base font-bold">{t('عناوين التوصيل المحفوظة', 'Saved Delivery Addresses')}</h2>
                 <div className="space-y-2">
                   {addresses.map((addr) => (
-                    <div key={addr.id} className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between text-xs">
+                    <div key={addr.id} className="p-3 rounded-lg bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 flex items-center justify-between text-xs">
                       <div>
                         <div className="font-semibold">{addr.label}</div>
                         <div className="text-stone-500">{addr.city} - {addr.district} - {addr.street}</div>
@@ -2454,7 +2696,7 @@ export function CustomerWebsiteApp() {
                     value={inlineAddress.label}
                     onChange={(e) => setInlineAddress({ ...inlineAddress, label: e.target.value })}
                     placeholder={t('تسمية العنوان (مثال: المنزل)', 'Address Label')}
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                    className="w-full px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg text-xs"
                   />
                   <div className="grid grid-cols-3 gap-2">
                     <input
@@ -2462,21 +2704,21 @@ export function CustomerWebsiteApp() {
                       value={inlineAddress.city}
                       onChange={(e) => setInlineAddress({ ...inlineAddress, city: e.target.value })}
                       placeholder={t('المدينة', 'City')}
-                      className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                      className="px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg text-xs"
                     />
                     <input
                       required
                       value={inlineAddress.district}
                       onChange={(e) => setInlineAddress({ ...inlineAddress, district: e.target.value })}
                       placeholder={t('الحي', 'District')}
-                      className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                      className="px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg text-xs"
                     />
                     <input
                       required
                       value={inlineAddress.street}
                       onChange={(e) => setInlineAddress({ ...inlineAddress, street: e.target.value })}
                       placeholder={t('الشارع', 'Street')}
-                      className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                      className="px-3 py-2 border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] rounded-lg text-xs"
                     />
                   </div>
                   <LiveMap
@@ -2496,7 +2738,7 @@ export function CustomerWebsiteApp() {
 
             <div className="lg:col-span-7 space-y-6">
               {/* Wallet & Loyalty Ledger */}
-              <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-4">
+              <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-2">
                     <Wallet className="w-5 h-5 text-[#C59B27]" />
@@ -2531,7 +2773,7 @@ export function CustomerWebsiteApp() {
               </div>
 
               {/* Notifications */}
-              <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
+              <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
                 <h2 className="text-base font-bold">{t('الإشعارات', 'Notifications')}</h2>
                 {notifications.length === 0 ? (
                   <p className="text-xs text-stone-500">{t('لا توجد إشعارات جديدة.', 'No notifications yet.')}</p>
@@ -2562,7 +2804,7 @@ export function CustomerWebsiteApp() {
               </div>
 
               {/* Active Sessions */}
-              <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
+              <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
                 <div className="flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-[#C59B27]" />
                   <h2 className="text-base font-bold">{t('الجلسات النشطة والأمان', 'Active Sessions & Security')}</h2>
@@ -2596,7 +2838,7 @@ export function CustomerWebsiteApp() {
               </div>
 
               {/* Link to Support */}
-              <div className="p-5 bg-white rounded-xl border border-stone-200 flex items-center justify-between">
+              <div className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 flex items-center justify-between">
                 <div>
                   <div className="font-bold text-sm">{t('هل تحتاج مساعدة في طلبك؟', 'Need help with an order?')}</div>
                   <div className="text-xs text-stone-500">{t('افتح تذكرة دعم وتابع ردود الإدارة مباشرة.', 'Open a ticket and view admin responses.')}</div>
@@ -2616,15 +2858,15 @@ export function CustomerWebsiteApp() {
         {/* SUPPORT TICKETS (/support) */}
         {view === 'support' && (
           <div className="max-w-4xl mx-auto space-y-6">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تذاكر الدعم وخدمة العملاء', 'Customer Support Tickets')}</h1>
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('تذاكر الدعم وخدمة العملاء', 'Customer Support Tickets')}</h1>
             {!user ? (
-              <div className="p-8 bg-white rounded-xl border border-stone-200 text-center space-y-3">
-                <p className="text-sm text-stone-600">{t('سجل الدخول لإنشاء ومتابعة تذاكر الدعم، أو استخدم صفحة اتصل بنا.', 'Sign in to view ticket replies, or use the Contact page.')}</p>
+              <div className="p-8 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center space-y-3">
+                <p className="text-sm text-stone-600 dark:text-stone-300">{t('سجل الدخول لإنشاء ومتابعة تذاكر الدعم، أو استخدم صفحة اتصل بنا.', 'Sign in to view ticket replies, or use the Contact page.')}</p>
                 <div className="flex justify-center gap-3">
                   <button type="button" onClick={() => navigate('/login', 'login')} className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer">
                     {t('تسجيل الدخول', 'Sign In')}
                   </button>
-                  <button type="button" onClick={() => navigate('/contact', 'contact')} className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-semibold cursor-pointer">
+                  <button type="button" onClick={() => navigate('/contact', 'contact')} className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer">
                     {t('نموذج اتصل بنا', 'Contact Form')}
                   </button>
                 </div>
@@ -2646,13 +2888,13 @@ export function CustomerWebsiteApp() {
                     await loadSession();
                     setBannerSuccess(t('تم إرسال التذكرة بنجاح', 'Ticket submitted'));
                   }}
-                  className="lg:col-span-5 p-6 bg-white rounded-xl border border-stone-200 space-y-3 h-fit"
+                  className="lg:col-span-5 p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3 h-fit"
                 >
                   <h2 className="text-base font-bold">{t('فتح تذكرة جديدة', 'Open New Ticket')}</h2>
                   <select
                     value={supportForm.orderId}
                     onChange={(e) => setSupportForm({ ...supportForm, orderId: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                   >
                     <option value="">{t('استفسار عام (بدون طلب)', 'General Inquiry')}</option>
                     {orders.map((o) => (
@@ -2666,7 +2908,7 @@ export function CustomerWebsiteApp() {
                     value={supportForm.subject}
                     onChange={(e) => setSupportForm({ ...supportForm, subject: e.target.value })}
                     placeholder={t('الموضوع', 'Subject')}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                   />
                   <textarea
                     required
@@ -2674,7 +2916,7 @@ export function CustomerWebsiteApp() {
                     value={supportForm.message}
                     onChange={(e) => setSupportForm({ ...supportForm, message: e.target.value })}
                     placeholder={t('اشرح التفاصيل...', 'Describe the issue...')}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                   />
                   <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
                     {t('إرسال التذكرة', 'Submit Ticket')}
@@ -2683,17 +2925,17 @@ export function CustomerWebsiteApp() {
 
                 <div className="lg:col-span-7 space-y-3">
                   {tickets.length === 0 ? (
-                    <div className="p-8 bg-white rounded-xl border border-stone-200 text-center text-sm text-stone-500">
+                    <div className="p-8 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-500">
                       {t('لا توجد تذاكر مسجلة.', 'No tickets submitted yet.')}
                     </div>
                   ) : (
                     tickets.map((tk) => (
-                      <div key={tk.id} className="p-5 bg-white rounded-xl border border-stone-200 space-y-2">
+                      <div key={tk.id} className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-2">
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-bold text-sm text-[#0D0E11]">{tk.subject}</span>
                           <span className="px-2 py-0.5 rounded bg-stone-100 font-mono">{tk.status}</span>
                         </div>
-                        <p className="text-xs text-stone-600">{tk.message}</p>
+                        <p className="text-xs text-stone-600 dark:text-stone-300">{tk.message}</p>
                         {tk.adminReply && (
                           <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs">
                             <strong>{t('رد الإدارة:', 'Admin Reply:')}</strong> {tk.adminReply}
@@ -2711,81 +2953,114 @@ export function CustomerWebsiteApp() {
         {/* FAQ / CONTACT / POLICIES / DOWNLOADS */}
         {view === 'faq' && (
           <div className="max-w-3xl mx-auto space-y-4">
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('الأسئلة الشائعة للعملاء', 'Customer FAQ')}</h1>
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('الأسئلة الشائعة للعملاء', 'Customer FAQ')}</h1>
             {[
               { qAr: 'ما العملة وطرق الدفع المعتمدة؟', qEn: 'Which currency and payment methods are supported?', aAr: `العملة المعتمدة هي (${currencyLabel}) ويدعم المتجر الدفع عند الاستلام (COD) والمحفظة الإلكترونية الموثقة.`, aEn: `Default currency is ${currencyLabel} with Cash on Delivery (COD) and verified Wallet balance.` },
-              { qAr: 'كيف أتحقق من وصول المندوب الحقيقي؟', qEn: 'How can I track real courier GPS?', aAr: 'تظهر خريطة التوصيل موقع المندوب فقط عند إرسال إحداثيات GPS الفعلية من تطبيق MAWASIL DRIVER.', aEn: 'Courier location appears on the tracking map solely when real GPS telemetry arrives from MAWASIL DRIVER.' },
+              { qAr: 'كيف أتحقق من وصول المندوب الحقيقي؟', qEn: 'How can I track real courier GPS?', aAr: 'تظهر خريطة التوصيل موقع المندوب فقط عند إرسال إحداثيات GPS الفعلية من تطبيق وِصَال للمندوبين (WESAL Driver).', aEn: 'Courier location appears on the tracking map solely when real GPS telemetry arrives from WESAL Driver.' },
               { qAr: 'ماذا أفعل برمز التأكيد OTP؟', qEn: 'How do I use the handover OTP?', aAr: 'يُظهر الخادم رمز تسليم من 4 أرقام في صفحة تتبع الطلب، يطلبه المندوب لإتمام التسليم وتوثيقه.', aEn: 'A 4-digit handover OTP appears on your live order page to verify delivery completion.' },
             ].map((item) => (
-              <div key={item.qEn} className="p-5 bg-white rounded-xl border border-stone-200 space-y-1.5">
+              <div key={item.qEn} className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-1.5">
                 <h2 className="font-bold text-sm text-[#0D0E11]">{isAr ? item.qAr : item.qEn}</h2>
-                <p className="text-xs text-stone-600 leading-relaxed">{isAr ? item.aAr : item.aEn}</p>
+                <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? item.aAr : item.aEn}</p>
               </div>
             ))}
           </div>
         )}
 
         {view === 'contact' && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await apiRequest('/api/public/contact', { method: 'POST', body: { ...contactForm, category: 'CONTACT' } });
-              setContactForm({ contactName: '', contactEmail: '', subject: '', message: '' });
-              setBannerSuccess(t('تم تسجيل رسالتك في نظام التذاكر المركزي بنجاح.', 'Your message has been logged in our ticket desk.'));
-            }}
-            className="max-w-xl mx-auto p-6 bg-white rounded-2xl border border-stone-200 space-y-4"
-          >
-            <h1 className="text-2xl font-bold text-[#0D0E11]">{t('اتصل بفريق مواصل الذهبية', 'Contact MAWASIL GOLD')}</h1>
-            <input
-              required
-              value={contactForm.contactName}
-              onChange={(e) => setContactForm({ ...contactForm, contactName: e.target.value })}
-              placeholder={t('الاسم الكامل', 'Full Name')}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
-            />
-            <input
-              type="email"
-              required
-              value={contactForm.contactEmail}
-              onChange={(e) => setContactForm({ ...contactForm, contactEmail: e.target.value })}
-              placeholder={t('البريد الإلكتروني', 'Email Address')}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
-            />
-            <input
-              required
-              value={contactForm.subject}
-              onChange={(e) => setContactForm({ ...contactForm, subject: e.target.value })}
-              placeholder={t('الموضوع', 'Subject')}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
-            />
-            <textarea
-              required
-              rows={4}
-              value={contactForm.message}
-              onChange={(e) => setContactForm({ ...contactForm, message: e.target.value })}
-              placeholder={t('الرسالة...', 'Message...')}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
-            />
-            <button type="submit" className="w-full py-3 rounded-xl bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
-              {t('إرسال الرسالة', 'Send Message')}
-            </button>
-          </form>
+          <div className="max-w-xl mx-auto space-y-6">
+            <div className="p-6 bg-amber-50 rounded-2xl border border-amber-200 space-y-3 text-stone-800 shadow-sm">
+              <h2 className="text-lg font-bold text-stone-900">{t('فريق الدعم والاتصال الرسمي', 'Official Support & Contact Team')}</h2>
+              <p className="text-xs text-stone-700 leading-relaxed font-semibold">
+                {t(
+                  'أُنشئ ونُوّط بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري.',
+                  'Built & engineered by Maamari Tech Software Solutions for Eng. Mahmoud Al-Maamari.'
+                )}
+              </p>
+              <div className="text-xs text-stone-600 dark:text-stone-300">
+                {t('رقم الهاتف للاتصال والتواصل:', 'Direct Contact Phone:')}{' '}
+                <strong dir="ltr" className="inline-block font-mono text-stone-900 dark:text-stone-100">+967 771 540 727</strong>
+              </div>
+              <div className="flex items-center gap-3 pt-2">
+                <a
+                  href="tel:+967771540727"
+                  className="flex-1 py-3 px-4 bg-[#0D0E11] text-[#D4AF37] font-bold text-xs rounded-xl text-center hover:opacity-90 transition-all"
+                >
+                  {t('اتصال مباشر: ', 'Call Direct: ')}
+                  <span dir="ltr" className="inline-block">+967 771 540 727</span>
+                </a>
+                <a
+                  href="https://wa.me/967771540727"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="py-3 px-4 bg-emerald-600 text-white font-bold text-xs rounded-xl text-center hover:opacity-90 transition-all"
+                >
+                  {t('واتساب', 'WhatsApp')}
+                </a>
+              </div>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiRequest('/api/public/contact', { method: 'POST', body: { ...contactForm, category: 'CONTACT' } });
+                setContactForm({ contactName: '', contactEmail: '', subject: '', message: '' });
+                setBannerSuccess(t('تم تسجيل رسالتك في نظام التذاكر المركزي بنجاح.', 'Your message has been logged in our ticket desk.'));
+              }}
+              className="p-6 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4"
+            >
+              <h1 className="text-xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('اتصل بفريق وِصَال | Wesal', 'Contact Wesal Ecosystem')}</h1>
+              <input
+                required
+                value={contactForm.contactName}
+                onChange={(e) => setContactForm({ ...contactForm, contactName: e.target.value })}
+                placeholder={t('الاسم الكامل', 'Full Name')}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
+              />
+              <input
+                type="email"
+                required
+                value={contactForm.contactEmail}
+                onChange={(e) => setContactForm({ ...contactForm, contactEmail: e.target.value })}
+                placeholder={t('البريد الإلكتروني', 'Email Address')}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
+              />
+              <input
+                required
+                value={contactForm.subject}
+                onChange={(e) => setContactForm({ ...contactForm, subject: e.target.value })}
+                placeholder={t('الموضوع', 'Subject')}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
+              />
+              <textarea
+                required
+                rows={4}
+                value={contactForm.message}
+                onChange={(e) => setContactForm({ ...contactForm, message: e.target.value })}
+                placeholder={t('الرسالة...', 'Message...')}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
+              />
+              <button type="submit" className="w-full py-3 rounded-xl bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+                {t('إرسال الرسالة', 'Send Message')}
+              </button>
+            </form>
+          </div>
         )}
 
         {(view === 'privacy' || view === 'terms' || view === 'refund-policy') && (
-          <div className="max-w-3xl mx-auto p-8 bg-white rounded-2xl border border-stone-200 space-y-4">
+          <div className="max-w-3xl mx-auto p-8 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
             <div className="flex items-center gap-2 text-[#C59B27]">
               <Shield className="w-5 h-5" />
               <span className="text-xs font-bold">{t('وثيقة تنظيمية', 'Policy Document')}</span>
             </div>
-            <h1 className="text-2xl font-bold text-[#0D0E11]">
+            <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
               {view === 'privacy' && t('سياسة الخصوصية وحماية البيانات', 'Privacy & Data Protection Policy')}
               {view === 'terms' && t('الشروط والأحكام', 'Terms & Conditions')}
               {view === 'refund-policy' && t('سياسة الإلغاء والاسترداد المالي', 'Cancellation & Refund Policy')}
             </h1>
             <p className="text-sm text-stone-700 leading-relaxed">
               {view === 'privacy' &&
-                t('تلتزم منظومة مواصل الذهبية بحماية بيانات الحسابات والمواقع والمستندات وعدم مشاركة بيانات GPS أو المحادثات مع أي طرف غير مخوّل في دورة الطلب.', 'MAWASIL GOLD safeguards account profiles, addresses, KYC documents, and strictly scopes GPS & order chat rooms to authorized order participants.')}
+                t('تلتزم منظومة وِصَال | WESAL بحماية بيانات الحسابات والمواقع والمستندات وعدم مشاركة بيانات GPS أو المحادثات مع أي طرف غير مخوّل في دورة الطلب.', 'WESAL safeguards account profiles, addresses, KYC documents, and strictly scopes GPS & order chat rooms to authorized order participants.')}
               {view === 'terms' &&
                 t('تخضع جميع الطلبات لتوفر الأصناف لدى التاجر المعتمد وحساب الأسعار والخصومات مركزياً عبر الخادم، ويلتزم المندوب والعميل بإتمام التسليم الموثق.', 'All orders are subject to verified merchant availability and authoritative server pricing; deliveries follow verified OTP handover rules.')}
               {view === 'refund-policy' &&
@@ -2798,8 +3073,8 @@ export function CustomerWebsiteApp() {
           <div className="max-w-6xl mx-auto space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h1 className="text-2xl font-bold text-[#0D0E11]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
-                <p className="text-sm text-stone-600 mt-1">
+                <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
+                <p className="text-sm text-stone-600 dark:text-stone-300 mt-1">
                   {t(
                     'تطبيقات منفصلة ومخصصة للعميل والمندوب على Android و Apple iOS بالإضافة لبرنامج ويندوز الإداري — تتحدث الروابط أدناه تلقائياً إلى أحدث إصدار على GitHub.',
                     'Dedicated standalone Customer and Driver apps for Android & Apple iOS plus Windows Desktop Console — links below sync automatically to the newest GitHub release.',
@@ -2823,7 +3098,7 @@ export function CustomerWebsiteApp() {
                       // silent fallback
                     }
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-stone-300 bg-white text-xs font-bold text-[#0D0E11] hover:bg-stone-50 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
                   <span>{t('تحديث الآن', 'Refresh Latest')}</span>
@@ -2832,7 +3107,7 @@ export function CustomerWebsiteApp() {
                   href={String(siteConfig?.appVersions?.releasesPageUrl || 'https://github.com/m415331415331m/M/releases/latest')}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 bg-white text-xs font-bold text-[#0D0E11] hover:bg-stone-50"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:bg-stone-50 dark:hover:bg-stone-800"
                 >
                   <Download className="w-3.5 h-3.5 text-[#C59B27]" />
                   <span>{t('صفحة الإصدارات على GitHub', 'GitHub Releases')}</span>
@@ -2844,92 +3119,92 @@ export function CustomerWebsiteApp() {
                 {
                   key: 'customerAndroid',
                   fallbackKey: 'mobileAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Customer.apk',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Customer.apk',
                   ctaAr: 'تنزيل تطبيق العميل للأندرويد (APK)',
                   ctaEn: 'Download Customer Android (APK)',
-                  fileName: 'MAWASIL-Customer.apk',
+                  fileName: 'WESAL-Customer.apk',
                   badgeAr: 'تطبيق العميل · Android',
                   badgeEn: 'Customer App · Android',
                   isDesktop: false,
-                  title: t('تطبيق مواصل للعملاء (Android APK)', 'MAWASIL Customer App (Android APK)'),
+                  title: t('تطبيق وِصَال للعملاء (Android APK)', 'WESAL Customer App (Android APK)'),
                   desc: t(
                     'تطبيق مخصص للعملاء لتصفح المطاعم والسوبر ماركت والصيدليات، التتبع المباشر، المحفظة، والمفضلة مع دعم البصمة وحفظ الجلسة.',
                     'Dedicated Customer Android app for browsing stores, live order tracking, wallet, favorites, and biometric sign-in.',
                   ),
                   hint: t('تثبيت مباشر بصيغة APK على هواتف أندرويد.', 'Direct APK install on Android phones.'),
-                  pkg: 'com.mawasil.customer',
+                  pkg: 'com.wesal.customer',
                 },
                 {
                   key: 'customerIos',
                   fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Customer-iOS.ipa',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Customer-iOS.ipa',
                   ctaAr: 'تنزيل تطبيق العميل للآيفون (iOS IPA)',
                   ctaEn: 'Download Customer Apple iOS (IPA)',
-                  fileName: 'MAWASIL-Customer-iOS.ipa',
+                  fileName: 'WESAL-Customer-iOS.ipa',
                   badgeAr: 'تطبيق العميل · Apple iOS',
                   badgeEn: 'Customer App · Apple iOS',
                   isDesktop: false,
-                  title: t('تطبيق مواصل للعملاء (Apple iPhone / iPad)', 'MAWASIL Customer App (Apple iOS)'),
+                  title: t('تطبيق وِصَال للعملاء (Apple iPhone / iPad)', 'WESAL Customer App (Apple iOS)'),
                   desc: t(
                     'نسخة أبل iOS المستقلة للعملاء مع بصمة الوجه Face ID / Touch ID، حفظ تسجيل الدخول، وطلب سريع بالريال اليمني.',
                     'Standalone Apple iOS Customer app with Face ID / Touch ID lock, persistent login, and instant shopping.',
                   ),
                   hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
-                  pkg: 'com.mawasil.customer (iOS)',
+                  pkg: 'com.wesal.customer (iOS)',
                 },
                 {
                   key: 'driverAndroid',
                   fallbackKey: 'mobileAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Driver.apk',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Driver.apk',
                   ctaAr: 'تنزيل تطبيق المندوب للأندرويد (APK)',
                   ctaEn: 'Download Driver Android (APK)',
-                  fileName: 'MAWASIL-Driver.apk',
+                  fileName: 'WESAL-Driver.apk',
                   badgeAr: 'تطبيق المندوب · Android',
                   badgeEn: 'Driver App · Android',
                   isDesktop: false,
-                  title: t('تطبيق مواصل للمندوبين (Android APK)', 'MAWASIL Driver App (Android APK)'),
+                  title: t('تطبيق وِصَال للمندوبين (Android APK)', 'WESAL Driver App (Android APK)'),
                   desc: t(
                     'تطبيق ميداني مستقل للمندوبين مع رادار الطلبات، تتبع GPS بالخلفية، رفع وثائق التوثيق، تسليم OTP وتحصيل الأرباح.',
                     'Standalone Driver Android app with dispatch radar, background GPS tracking, KYC onboarding, OTP handover & wallet.',
                   ),
                   hint: t('تثبيت مباشر بصيغة APK لهواتف الكباتن ومندوبي التوصيل.', 'Direct APK install for verified fleet drivers.'),
-                  pkg: 'com.mawasil.driver',
+                  pkg: 'com.wesal.driver',
                 },
                 {
                   key: 'driverIos',
                   fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Driver-iOS.ipa',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Driver-iOS.ipa',
                   ctaAr: 'تنزيل تطبيق المندوب للآيفون (iOS IPA)',
                   ctaEn: 'Download Driver Apple iOS (IPA)',
-                  fileName: 'MAWASIL-Driver-iOS.ipa',
+                  fileName: 'WESAL-Driver-iOS.ipa',
                   badgeAr: 'تطبيق المندوب · Apple iOS',
                   badgeEn: 'Driver App · Apple iOS',
                   isDesktop: false,
-                  title: t('تطبيق مواصل للمندوبين (Apple iPhone / iPad)', 'MAWASIL Driver App (Apple iOS)'),
+                  title: t('تطبيق وِصَال للمندوبين (Apple iPhone / iPad)', 'WESAL Driver App (Apple iOS)'),
                   desc: t(
                     'نسخة أبل iOS المخصصة للمندوبين مع Face ID، إشعارات الطلبات الفورية، خريطة المسار وإدارة المحفظة.',
                     'Dedicated Apple iOS Driver app with Face ID lock, live dispatch alerts, GPS route map & instant earnings.',
                   ),
                   hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
-                  pkg: 'com.mawasil.driver (iOS)',
+                  pkg: 'com.wesal.driver (iOS)',
                 },
                 {
                   key: 'desktopWindows',
                   fallbackKey: 'windowsDesktop',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Desktop-Setup.exe',
+                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Desktop-Setup.exe',
                   ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
                   ctaEn: 'Download Windows Installer (EXE)',
-                  fileName: 'MAWASIL-Desktop-Setup.exe',
+                  fileName: 'WESAL-Desktop-Setup.exe',
                   badgeAr: 'ويندوز · للتجار والإدارة',
                   badgeEn: 'Windows EXE · Ops Console',
                   isDesktop: true,
-                  title: t('برنامج مواصل لإدارة الشركة (ويندوز — للتجار والإدارة)', 'MAWASIL Desktop Console (Windows)'),
+                  title: t('برنامج وِصَال لإدارة الشركة (ويندوز — للتجار والإدارة)', 'WESAL Desktop Console (Windows)'),
                   desc: t(
                     'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
                     'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin workspaces.',
                   ),
                   hint: t('مثبت رسمي لويندوز 10/11 بواجهة معزولة للتجار والإدارة.', 'Official Windows 10/11 setup for Merchants & Operations.'),
-                  pkg: 'com.mawasil.desktop',
+                  pkg: 'com.wesal.desktop',
                 },
               ].map((appItem) => {
                 const rawVersions = siteConfig?.appVersions as Record<string, any> | undefined;
@@ -2953,7 +3228,7 @@ export function CustomerWebsiteApp() {
                     ? `${(verInfo.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB`
                     : '';
                 return (
-                  <div key={appItem.key} className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 flex flex-col justify-between">
+                  <div key={appItem.key} className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4 flex flex-col justify-between">
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -2962,26 +3237,26 @@ export function CustomerWebsiteApp() {
                           ) : (
                             <Smartphone className="w-6 h-6 text-[#C59B27]" />
                           )}
-                          <span className="text-[11px] font-bold text-stone-500">
+                          <span className="text-[11px] font-bold text-stone-500 dark:text-stone-400">
                             {isAr ? appItem.badgeAr : appItem.badgeEn}
                           </span>
                         </div>
                         {(verInfo.releaseTag || rawVersions?.latestTag) && (
-                          <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                          <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-700">
                             {String(verInfo.releaseTag || rawVersions?.latestTag)}
                           </span>
                         )}
                       </div>
-                      <h2 className="font-bold text-base text-[#0D0E11]">{appItem.title}</h2>
-                      <p className="text-xs text-stone-600 leading-relaxed">{appItem.desc}</p>
-                      <p className="text-[11px] text-stone-500 leading-relaxed">{appItem.hint}</p>
-                      <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700">
+                      <h2 className="font-bold text-base text-[#0D0E11] dark:text-[#FAF9F7]">{appItem.title}</h2>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 dark:text-stone-300 leading-relaxed">{appItem.desc}</p>
+                      <p className="text-[11px] text-stone-500 dark:text-stone-400 leading-relaxed">{appItem.hint}</p>
+                      <div className="text-xs font-mono text-stone-500 dark:text-stone-400">{appItem.pkg}</div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700 dark:text-stone-300">
                         <span>
-                          {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.2.0'}</span>
+                          {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.4.0'}</span>
                         </span>
                         {sizeMb && (
-                          <span className="font-mono text-stone-500">· {sizeMb}</span>
+                          <span className="font-mono text-stone-500 dark:text-stone-400">· {sizeMb}</span>
                         )}
                       </div>
                     </div>
@@ -2991,7 +3266,7 @@ export function CustomerWebsiteApp() {
                       target="_blank"
                       rel="noreferrer"
                       data-testid={`download-${appItem.key}`}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold hover:bg-[#1C1E26] transition-colors"
+                      className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#D4AF37] dark:text-[#0D0E11] text-xs font-bold hover:bg-[#1C1E26] dark:hover:bg-[#D4AF37] transition-colors"
                     >
                       <Download className="w-4 h-4" />
                       <span>{isAr ? appItem.ctaAr : appItem.ctaEn}</span>
@@ -3008,8 +3283,19 @@ export function CustomerWebsiteApp() {
       <footer className="bg-[#0D0E11] text-stone-400 border-t border-stone-800 py-10 px-4 sm:px-8">
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-8 text-xs">
           <div className="space-y-2">
-            <div className="text-sm font-bold text-[#FAF9F7]">{t('منظومة مواصل الذهبية', 'MAWASIL GOLD Ecosystem')}</div>
+            <div className="text-sm font-bold text-[#FAF9F7]">{t('منظومة وِصَال | WESAL', 'WESAL Ecosystem')}</div>
             <p className="text-stone-500">{defaultCountry} · {currencyLabel}</p>
+            <div className="pt-2 space-y-1 text-[11px] text-stone-400">
+              <p className="text-stone-300 font-semibold">
+                {t(
+                  'فريق الدعم الفني: أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري.',
+                  'Technical Support: Engineered by Maamari Tech Software for Eng. Mahmoud Al-Maamari.',
+                )}
+              </p>
+              <a href="tel:+967771540727" dir="ltr" className="inline-block font-mono text-[#D4AF37] hover:underline">
+                +967 771 540 727
+              </a>
+            </div>
           </div>
           <div className="space-y-1.5 flex flex-col">
             <span className="font-semibold text-stone-200 mb-1">{t('التسوق والطلبات', 'Marketplace')}</span>
@@ -3031,15 +3317,94 @@ export function CustomerWebsiteApp() {
             <a href="/company" className="hover:text-[#D4AF37]">{t('الموقع الرسمي للشركة', 'Corporate Website')}</a>
             <a href="/partner" className="hover:text-[#D4AF37]">{t('شراكة التجار', 'Merchant Partnership')}</a>
             <a href="/drive" className="hover:text-[#D4AF37]">{t('انضم إلى الأسطول', 'Drive With Us')}</a>
-            <button type="button" onClick={() => navigate('/downloads', 'downloads')} className="text-start hover:text-[#D4AF37] cursor-pointer">{t('تطبيق الأندرويد وبرنامج ويندوز', 'Android & Windows Apps')}</button>
+            <button type="button" onClick={() => navigate('/downloads', 'downloads')} className="text-start hover:text-[#D4AF37] cursor-pointer">{t('تطبيقات الجوال وبرنامج ويندوز', 'Mobile & Windows Apps')}</button>
           </div>
         </div>
       </footer>
 
+      {/* PRE-CHECKOUT REORDER DIFF CONFIRMATION MODAL */}
+      {reorderPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setReorderPreview(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-700 max-w-lg w-full p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7] dark:text-[#FAF9F7]">
+                {t('مراجعة تغييرات إعادة الطلب', 'Review Reorder Changes')}
+              </h2>
+              <button type="button" onClick={() => setReorderPreview(null)} aria-label="Close reorder modal" className="cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {!reorderPreview.storeOpen && (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-xs text-amber-900 dark:text-amber-200">
+                {t('ملاحظة: المتجر مغلق حالياً، يمكنك تجهيز السلة والانتظار حتى يفتح.', 'Note: Store is currently closed; you can prepare your bag and order once open.')}
+              </div>
+            )}
+            {reorderPreview.priceChanges.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-stone-700 dark:text-stone-200">
+                  {t('تغيّر أسعار بعض الأصناف منذ طلبك السابق:', 'Price updates since your previous order:')}
+                </div>
+                {reorderPreview.priceChanges.map((pc) => (
+                  <div key={pc.productId} className="p-2.5 rounded-lg bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-700 flex justify-between text-xs">
+                    <span className="font-semibold">{isAr ? pc.nameAr : pc.nameEn}</span>
+                    <span className="font-mono">
+                      <span className="line-through text-stone-400 me-2">{formatMoney(pc.previousUnitPrice)}</span>
+                      <span className="text-[#C59B27] font-bold">{formatMoney(pc.currentUnitPrice)}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {reorderPreview.unavailableItems.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-red-700 dark:text-red-400">
+                  {t('تعديلات التوفر والمخزون:', 'Availability & stock adjustments:')}
+                </div>
+                {reorderPreview.unavailableItems.map((ui) => (
+                  <div key={ui.productId} className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex justify-between text-xs">
+                    <span>{isAr ? ui.nameAr : ui.nameEn}</span>
+                    <span className="font-mono">
+                      {ui.reason === 'PARTIAL_STOCK'
+                        ? `${t('متوفر', 'Avail')}: ${ui.availableQty}/${ui.requestedQty}`
+                        : t('غير متوفر', 'Unavailable')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setReorderPreview(null)}
+                className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer"
+              >
+                {t('إلغاء', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyReorderToCart(reorderPreview.store, reorderPreview.cartItems)}
+                className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#D4AF37] dark:text-[#0D0E11] text-xs font-bold cursor-pointer"
+              >
+                {t('متابعة وإضافة للسلة', 'Confirm & Add to Cart')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* CART & QUICK CHECKOUT DRAWER */}
       {cartOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex justify-end">
-          <div className="w-full max-w-md bg-white h-full flex flex-col justify-between p-6 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/50 flex justify-end" onClick={() => setCartOpen(false)}>
+          <div
+            className="w-full max-w-md bg-white dark:bg-[#1D202A] text-[#141519] dark:text-[#FAF9F7] h-full flex flex-col justify-between p-6 overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-stone-200 pb-4">
                 <h2 className="text-lg font-bold">{t('سلة المشتريات', 'Shopping Bag')}</h2>
@@ -3069,7 +3434,7 @@ export function CustomerWebsiteApp() {
                           <button
                             type="button"
                             onClick={() => updateCartQty(idx, -1)}
-                            className="w-7 h-7 rounded border border-stone-300 flex items-center justify-center cursor-pointer"
+                            className="w-7 h-7 rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] flex items-center justify-center cursor-pointer"
                           >
                             <Minus className="w-3 h-3" />
                           </button>
@@ -3077,7 +3442,7 @@ export function CustomerWebsiteApp() {
                           <button
                             type="button"
                             onClick={() => updateCartQty(idx, 1)}
-                            className="w-7 h-7 rounded border border-stone-300 flex items-center justify-center cursor-pointer"
+                            className="w-7 h-7 rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] flex items-center justify-center cursor-pointer"
                           >
                             <Plus className="w-3 h-3" />
                           </button>
@@ -3093,10 +3458,10 @@ export function CustomerWebsiteApp() {
                       value={couponInput}
                       onChange={(e) => setCouponInput(e.target.value)}
                       placeholder="CODE"
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm font-mono uppercase"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm font-mono uppercase"
                     />
                     {quoteData?.pricing.couponMessageAr && (
-                      <p className="text-xs text-stone-600">{isAr ? quoteData.pricing.couponMessageAr : quoteData.pricing.couponMessageEn}</p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300">{isAr ? quoteData.pricing.couponMessageAr : quoteData.pricing.couponMessageEn}</p>
                     )}
                   </div>
 
@@ -3133,7 +3498,7 @@ export function CustomerWebsiteApp() {
                       <select
                         value={selectedAddressId}
                         onChange={(e) => setSelectedAddressId(e.target.value ? Number(e.target.value) : '')}
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                        className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                       >
                         {addresses.map((a) => (
                           <option key={a.id} value={a.id}>
@@ -3151,14 +3516,14 @@ export function CustomerWebsiteApp() {
                           value={inlineAddress.district}
                           onChange={(e) => setInlineAddress({ ...inlineAddress, district: e.target.value })}
                           placeholder={t('الحي', 'District')}
-                          className="px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                          className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                         />
                         <input
                           required
                           value={inlineAddress.street}
                           onChange={(e) => setInlineAddress({ ...inlineAddress, street: e.target.value })}
                           placeholder={t('الشارع', 'Street')}
-                          className="px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                          className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                         />
                       </div>
                     )}
@@ -3168,11 +3533,11 @@ export function CustomerWebsiteApp() {
                     value={orderNotes}
                     onChange={(e) => setOrderNotes(e.target.value)}
                     placeholder={t('ملاحظات للمندوب أو المتجر (اختياري)', 'Delivery notes (optional)')}
-                    className="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs"
+                    className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                   />
 
                   {quoteData && (
-                    <div className="p-4 rounded-xl bg-stone-50 border border-stone-200 space-y-1.5 text-xs">
+                    <div className="p-4 rounded-xl bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 space-y-1.5 text-xs">
                       <div className="flex justify-between">
                         <span>{t('المجموع الفرعي', 'Subtotal')}</span>
                         <span className="font-mono">{formatMoney(quoteData.pricing.subtotal, quoteData.currencyCode)}</span>
@@ -3213,7 +3578,7 @@ export function CustomerWebsiteApp() {
                     setCartOpen(false);
                     navigate('/checkout', 'checkout');
                   }}
-                  className="w-full py-2 rounded-lg border border-stone-300 text-xs font-semibold cursor-pointer"
+                  className="w-full py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer"
                 >
                   {t('فتح صفحة الخريطة وإتمام الطلب الكاملة', 'Open Full Checkout & Map')}
                 </button>
@@ -3225,10 +3590,13 @@ export function CustomerWebsiteApp() {
 
       {/* CUSTOMER AUTH MODAL */}
       {authModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-stone-200 max-w-md w-full p-6 space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setAuthModalOpen(false)}>
+          <div
+            className="bg-white dark:bg-[#1D202A] text-[#141519] dark:text-[#FAF9F7] rounded-2xl border border-stone-200 dark:border-stone-700 max-w-md w-full p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#0D0E11]">
+              <h2 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
                 {authMode === 'login' ? t('تسجيل دخول العميل', 'Customer Sign In') : t('إنشاء حساب عميل جديد', 'Create Customer Account')}
               </h2>
               <button type="button" onClick={() => setAuthModalOpen(false)} aria-label="Close auth" className="cursor-pointer">
@@ -3246,13 +3614,13 @@ export function CustomerWebsiteApp() {
                     value={authForm.fullName}
                     onChange={(e) => setAuthForm({ ...authForm, fullName: e.target.value })}
                     placeholder={t('الاسم الكامل', 'Full Name')}
-                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                   />
                   <input
                     value={authForm.phone}
                     onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
                     placeholder={t('رقم الهاتف', 'Phone Number')}
-                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                    className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
                   />
                 </>
               )}
@@ -3262,7 +3630,7 @@ export function CustomerWebsiteApp() {
                 value={authForm.email}
                 onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
                 placeholder={t('البريد الإلكتروني', 'Email Address')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
               <input
                 type="password"
@@ -3271,7 +3639,7 @@ export function CustomerWebsiteApp() {
                 value={authForm.password}
                 onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
                 placeholder={t('كلمة المرور', 'Password')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
               <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
                 {authMode === 'login' ? t('دخول', 'Sign In') : t('إنشاء الحساب', 'Register')}
@@ -3281,12 +3649,12 @@ export function CustomerWebsiteApp() {
             <button
               type="button"
               onClick={handleGoogleLogin}
-              className="w-full py-2.5 rounded-lg border border-stone-300 text-sm font-semibold hover:bg-stone-50 cursor-pointer"
+              className="w-full py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm font-semibold hover:bg-stone-50 cursor-pointer"
             >
               {t('المتابعة بحساب Google', 'Continue with Google')}
             </button>
 
-            <div className="flex justify-between text-xs text-stone-600">
+            <div className="flex justify-between text-xs text-stone-600 dark:text-stone-300">
               <button type="button" onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')} className="underline cursor-pointer">
                 {authMode === 'login' ? t('ليس لديك حساب؟ سجل الآن', 'New here? Create an account') : t('لديك حساب مسبق؟ دخول', 'Already have an account? Sign in')}
               </button>

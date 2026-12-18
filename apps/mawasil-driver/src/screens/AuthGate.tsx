@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -20,21 +21,39 @@ import {
   signInWithDeviceBiometrics,
   type BiometricAvailability,
 } from '../services/biometrics';
-import { COLORS, UI_IMAGES } from '../theme';
+import {
+  SUPPORT_ATTRIBUTION_AR,
+  SUPPORT_ATTRIBUTION_EN,
+  SUPPORT_PHONE,
+  SUPPORT_TEL,
+  UI_IMAGES,
+  getThemeColors,
+  type ThemeMode,
+} from '../theme';
 import type { AuthUser, DeliveryZone } from '../types';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 
 interface AuthGateProps {
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
+  onToggleTheme: () => void;
   onToggleLang: () => void;
   onAuthenticated: (user: AuthUser) => void;
   zones?: DeliveryZone[];
 }
 
-export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: AuthGateProps) {
+export function AuthGate({
+  lang,
+  themeMode,
+  onToggleTheme,
+  onToggleLang,
+  onAuthenticated,
+  zones = [],
+}: AuthGateProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
+  const c = getThemeColors(themeMode);
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [submitting, setSubmitting] = useState(false);
@@ -190,42 +209,47 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
       <View style={styles.topHeader}>
-        <Pressable onPress={onToggleLang} style={styles.langBtn}>
-          <Text style={styles.langBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
-        </Pressable>
+        <View style={styles.headerControls}>
+          <Pressable onPress={onToggleLang} style={styles.langBtn}>
+            <Text style={styles.langBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
+          </Pressable>
+          <Pressable onPress={onToggleTheme} style={styles.langBtn}>
+            <Text style={styles.langBtnText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
+          </Pressable>
+        </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.brandTitle}>MAWASIL DRIVER</Text>
+          <Text style={[styles.brandTitle, { color: c.goldBright }]}>{t('وِصَال للمندوب | WESAL', 'WESAL DRIVER')}</Text>
           <Text style={styles.brandSubtitle}>{t('تطبيق المندوب والكابتن الميداني', 'Courier App · Live Dispatch & GPS')}</Text>
         </View>
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          <View style={styles.heroCard}>
+        <ScrollView style={[styles.scroll, { backgroundColor: c.bg }]} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+          <View style={[styles.heroCard, { borderColor: c.border }]}>
             <Image source={UI_IMAGES.cockpit} style={styles.heroImg} />
             <View style={styles.heroOverlay}>
-              <Text style={styles.heroTag}>{t('بوابة الكابتن المعتمدة', 'Verified Courier Fleet')}</Text>
-              <Text style={styles.heroHeading}>{t('انضم إلى أسطول توصيل مواصل', 'MAWASIL Courier Cockpit')}</Text>
+              <Text style={[styles.heroTag, { color: c.goldBright }]}>{t('بوابة الكابتن المعتمدة | وِصَال', 'WESAL · Verified Courier Fleet')}</Text>
+              <Text style={styles.heroHeading}>{t('انضم إلى أسطول توصيل وِصَال', 'WESAL Courier Cockpit')}</Text>
               <Text style={styles.heroSub}>
                 {t('رادار طلبات فوري، تتبع GPS بالخلفية، وأرباح محفظة شفافة بالريال اليمني.', 'Instant dispatch radar, background GPS telemetry & transparent earnings wallet.')}
               </Text>
             </View>
           </View>
 
-          <View style={styles.card}>
-            <View style={styles.modeSwitch}>
+          <View style={[styles.card, { backgroundColor: c.panel, borderColor: c.border }]}>
+            <View style={[styles.modeSwitch, { backgroundColor: c.panelAlt }]}>
               <Pressable
                 onPress={() => {
                   setMode('login');
                   setErrorMsg('');
                   setSuccessMsg('');
                 }}
-                style={[styles.modeTab, mode === 'login' && styles.modeTabActive]}
+                style={[styles.modeTab, mode === 'login' && { backgroundColor: c.gold }]}
               >
-                <Text style={[styles.modeTabText, mode === 'login' && styles.modeTabTextActive]}>{t('دخول المندوب', 'Driver Sign In')}</Text>
+                <Text style={[styles.modeTabText, { color: mode === 'login' ? c.obsidian : c.muted }]}>{t('دخول المندوب', 'Driver Sign In')}</Text>
               </Pressable>
               <Pressable
                 onPress={() => {
@@ -233,66 +257,66 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                   setErrorMsg('');
                   setSuccessMsg('');
                 }}
-                style={[styles.modeTab, mode === 'register' && styles.modeTabActive]}
+                style={[styles.modeTab, mode === 'register' && { backgroundColor: c.gold }]}
               >
-                <Text style={[styles.modeTabText, mode === 'register' && styles.modeTabTextActive]}>{t('انضمام مندوب جديد', 'Join as Driver')}</Text>
+                <Text style={[styles.modeTabText, { color: mode === 'register' ? c.obsidian : c.muted }]}>{t('انضمام مندوب جديد', 'Join as Driver')}</Text>
               </Pressable>
             </View>
 
             {errorMsg ? (
-              <View style={styles.errorBox}>
-                <Text style={styles.errorText}>{errorMsg}</Text>
+              <View style={[styles.errorBox, { backgroundColor: c.dangerBg }]}>
+                <Text style={[styles.errorText, { color: c.danger }]}>{errorMsg}</Text>
               </View>
             ) : null}
 
             {successMsg ? (
-              <View style={styles.successBox}>
-                <Text style={styles.successText}>{successMsg}</Text>
+              <View style={[styles.successBox, { backgroundColor: c.successBg }]}>
+                <Text style={[styles.successText, { color: c.success }]}>{successMsg}</Text>
               </View>
             ) : null}
 
             {mode === 'login' && (
               <View style={styles.formStack}>
-                <Text style={styles.label}>{t('البريد الإلكتروني أو رقم الجوال', 'Email or Mobile Number')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('البريد الإلكتروني أو رقم الجوال', 'Email or Mobile Number')}</Text>
                 <TextInput
                   value={identifier}
                   onChangeText={setIdentifier}
                   autoCapitalize="none"
                   keyboardType="email-address"
-                  placeholder="driver@email.com / 77xxxxxxx"
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholder={t('أدخل البريد الإلكتروني أو رقم الجوال', 'driver@email.com / 77xxxxxxx')}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Text style={styles.label}>{t('كلمة المرور', 'Password')}</Text>
-                <View style={styles.passwordWrap}>
+                <Text style={[styles.label, { color: c.ink }]}>{t('كلمة المرور', 'Password')}</Text>
+                <View style={[styles.passwordWrap, { backgroundColor: c.inputBg, borderColor: c.borderStrong }]}>
                   <TextInput
                     value={password}
                     onChangeText={setPassword}
                     secureTextEntry={!showPass}
                     placeholder="••••••••"
-                    placeholderTextColor="#78716C"
-                    style={styles.passwordInput}
+                    placeholderTextColor="#8E94A0"
+                    style={[styles.passwordInput, { color: c.ink }]}
                   />
                   <Pressable onPress={() => setShowPass((v) => !v)} style={styles.eyeBtn}>
-                    <Text style={styles.eyeText}>{showPass ? t('إخفاء', 'Hide') : t('إظهار', 'Show')}</Text>
+                    <Text style={[styles.eyeText, { color: c.goldTextOnBg }]}>{showPass ? t('إخفاء', 'Hide') : t('إظهار', 'Show')}</Text>
                   </Pressable>
                 </View>
 
                 <Pressable onPress={() => setRememberMe((v) => !v)} style={styles.rememberRow}>
-                  <View style={[styles.checkbox, rememberMe && styles.checkboxOn]}>
-                    {rememberMe ? <Text style={styles.checkMark}>✓</Text> : null}
+                  <View style={[styles.checkbox, { borderColor: c.gold }, rememberMe && { backgroundColor: c.gold }]}>
+                    {rememberMe ? <Text style={[styles.checkMark, { color: c.obsidian }]}>✓</Text> : null}
                   </View>
-                  <Text style={styles.rememberText}>{t('حفظ تسجيل الدخول لمدة 30 يوماً', 'Keep me signed in for 30 days')}</Text>
+                  <Text style={[styles.rememberText, { color: c.muted }]}>{t('حفظ تسجيل الدخول لمدة 30 يوماً', 'Keep me signed in for 30 days')}</Text>
                 </Pressable>
 
-                <Pressable onPress={handleLogin} disabled={submitting} style={[styles.primaryBtn, submitting && styles.disabledBtn]}>
-                  {submitting ? <ActivityIndicator color={COLORS.obsidian} /> : <Text style={styles.primaryBtnText}>{t('دخول كابتن التوصيل', 'Sign In as Driver')}</Text>}
+                <Pressable onPress={handleLogin} disabled={submitting} style={[styles.primaryBtn, { backgroundColor: c.gold }, submitting && styles.disabledBtn]}>
+                  {submitting ? <ActivityIndicator color={c.obsidian} /> : <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('دخول كابتن التوصيل', 'Sign In as Driver')}</Text>}
                 </Pressable>
 
                 {bioAvail?.isEnrolled && bioAvail.enrolledCred ? (
-                  <Pressable onPress={handleBiometricSignIn} disabled={submitting} style={styles.bioBtn}>
-                    <Text style={styles.bioBtnText}>
+                  <Pressable onPress={handleBiometricSignIn} disabled={submitting} style={[styles.bioBtn, { backgroundColor: c.obsidian, borderColor: c.gold }]}>
+                    <Text style={[styles.bioBtnText, { color: c.goldBright }]}>
                       {t(`الدخول بالبصمة (${bioAvail.enrolledCred.email || ''})`, `Biometric Unlock (${bioAvail.enrolledCred.email || ''})`)}
                     </Text>
                   </Pressable>
@@ -300,10 +324,10 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
 
                 <View style={styles.linksRow}>
                   <Pressable onPress={() => { setMode('forgot'); setErrorMsg(''); }}>
-                    <Text style={styles.linkGold}>{t('نسيت كلمة المرور؟', 'Forgot password?')}</Text>
+                    <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>{t('نسيت كلمة المرور؟', 'Forgot password?')}</Text>
                   </Pressable>
                   <Pressable onPress={() => { setMode('register'); setErrorMsg(''); }}>
-                    <Text style={styles.linkLight}>{t('التقديم كمندوب جديد', 'Register Driver')}</Text>
+                    <Text style={[styles.linkLight, { color: c.ink }]}>{t('التقديم كمندوب جديد', 'Register Driver')}</Text>
                   </Pressable>
                 </View>
               </View>
@@ -311,37 +335,37 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
 
             {mode === 'register' && (
               <View style={styles.formStack}>
-                <Text style={styles.label}>{t('الاسم الكامل للمندوب', 'Driver Full Name')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('الاسم الكامل للمندوب', 'Driver Full Name')}</Text>
                 <TextInput
                   value={fullName}
                   onChangeText={setFullName}
                   placeholder={t('الاسم الثلاثي', 'Full Name')}
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Text style={styles.label}>{t('رقم الجوال', 'Mobile Number')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('رقم الجوال', 'Mobile Number')}</Text>
                 <TextInput
                   value={phone}
                   onChangeText={setPhone}
                   keyboardType="phone-pad"
                   placeholder="+967 770 000 000"
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Text style={styles.label}>{t('البريد الإلكتروني', 'Email Address')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('البريد الإلكتروني', 'Email Address')}</Text>
                 <TextInput
                   value={regEmail}
                   onChangeText={setRegEmail}
                   autoCapitalize="none"
                   keyboardType="email-address"
                   placeholder="driver@example.com"
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Text style={styles.label}>{t('نوع المركبة', 'Vehicle Type')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('نوع المركبة', 'Vehicle Type')}</Text>
                 <View style={styles.chipRow}>
                   {(
                     [
@@ -354,104 +378,116 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                     <Pressable
                       key={v.id}
                       onPress={() => setVehicleType(v.id)}
-                      style={[styles.chip, vehicleType === v.id && styles.chipActive]}
+                      style={[styles.chip, { backgroundColor: c.inputBg, borderColor: c.borderStrong }, vehicleType === v.id && { borderColor: c.gold, backgroundColor: c.obsidian }]}
                     >
-                      <Text style={[styles.chipText, vehicleType === v.id && styles.chipTextActive]}>
+                      <Text style={[styles.chipText, { color: vehicleType === v.id ? c.goldBright : c.muted }]}>
                         {isAr ? v.ar : v.en}
                       </Text>
                     </Pressable>
                   ))}
                 </View>
 
-                <Text style={styles.label}>{t('رقم اللوحة', 'License Plate Number')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('رقم اللوحة', 'License Plate Number')}</Text>
                 <TextInput
                   value={plateNumber}
                   onChangeText={setPlateNumber}
                   placeholder={t('مثال: أ ب ج 1234', 'e.g. YE-4821')}
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Text style={styles.label}>{t('رقم الهوية الوطنية', 'National ID')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('رقم الهوية الوطنية', 'National ID')}</Text>
                 <TextInput
                   value={nationalId}
                   onChangeText={setNationalId}
                   placeholder={t('رقم البطاقة الشخصية', 'National ID number')}
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
                 {zones.length > 0 ? (
                   <>
-                    <Text style={styles.label}>{t('نطاق العمل المفضل', 'Preferred Delivery Zone')}</Text>
+                    <Text style={[styles.label, { color: c.ink }]}>{t('نطاق العمل المفضل', 'Preferred Delivery Zone')}</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
                       {zones.map((z) => (
                         <Pressable
                           key={z.id}
                           onPress={() => setSelectedZoneId(z.id)}
-                          style={[styles.chip, selectedZoneId === z.id && styles.chipActive]}
+                          style={[styles.chip, { backgroundColor: c.inputBg, borderColor: c.borderStrong }, selectedZoneId === z.id && { borderColor: c.gold, backgroundColor: c.obsidian }]}
                         >
-                          <Text style={[styles.chipText, selectedZoneId === z.id && styles.chipTextActive]}>{z.city}</Text>
+                          <Text style={[styles.chipText, { color: selectedZoneId === z.id ? c.goldBright : c.muted }]}>{z.city}</Text>
                         </Pressable>
                       ))}
                     </ScrollView>
                   </>
                 ) : null}
 
-                <Text style={styles.label}>{t('كلمة المرور (6 أحرف فأكثر)', 'Password (min 6 chars)')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('كلمة المرور (6 أحرف فأكثر)', 'Password (min 6 chars)')}</Text>
                 <TextInput
                   value={regPassword}
                   onChangeText={setRegPassword}
                   secureTextEntry
                   placeholder="••••••••"
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Pressable onPress={handleRegister} disabled={submitting} style={[styles.primaryBtn, submitting && styles.disabledBtn]}>
-                  {submitting ? <ActivityIndicator color={COLORS.obsidian} /> : <Text style={styles.primaryBtnText}>{t('إرسال طلب تسجيل المندوب', 'Submit Driver Registration')}</Text>}
+                <Pressable onPress={handleRegister} disabled={submitting} style={[styles.primaryBtn, { backgroundColor: c.gold }, submitting && styles.disabledBtn]}>
+                  {submitting ? <ActivityIndicator color={c.obsidian} /> : <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إرسال طلب تسجيل المندوب', 'Submit Driver Registration')}</Text>}
                 </Pressable>
               </View>
             )}
 
             {mode === 'forgot' && (
               <View style={styles.formStack}>
-                <Text style={styles.label}>{t('البريد الإلكتروني أو رقم الجوال', 'Registered Email or Phone')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('البريد الإلكتروني أو رقم الجوال', 'Registered Email or Phone')}</Text>
                 <TextInput
                   value={recoveryInput}
                   onChangeText={setRecoveryInput}
                   autoCapitalize="none"
                   placeholder="driver@example.com / 77xxxxxxx"
-                  placeholderTextColor="#78716C"
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
 
-                <Pressable onPress={handleForgot} disabled={submitting} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('إرسال طلب استعادة الحساب', 'Request Account Recovery')}</Text>
+                <Pressable onPress={handleForgot} disabled={submitting} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إرسال طلب استعادة الحساب', 'Request Account Recovery')}</Text>
                 </Pressable>
 
                 {bioAvail?.isEnrolled && bioAvail.enrolledCred ? (
-                  <View style={styles.bioRecoveryCard}>
-                    <Text style={styles.bioRecTitle}>{t('استعادة فورية ببصمة هذا الجهاز', 'Instant Biometric Password Reset')}</Text>
+                  <View style={[styles.bioRecoveryCard, { backgroundColor: c.obsidian, borderColor: c.gold }]}>
+                    <Text style={[styles.bioRecTitle, { color: c.goldBright }]}>{t('استعادة فورية ببصمة هذا الجهاز', 'Instant Biometric Password Reset')}</Text>
                     <TextInput
                       value={bioNewPass}
                       onChangeText={setBioNewPass}
                       secureTextEntry
                       placeholder={t('كلمة المرور الجديدة (6+ أحرف)', 'New password (6+ chars)')}
-                      placeholderTextColor="#78716C"
-                      style={styles.input}
+                      placeholderTextColor="#8E94A0"
+                      style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                     />
-                    <Pressable onPress={handleBiometricReset} style={styles.bioBtn}>
-                      <Text style={styles.bioBtnText}>{t('تأكيد بالبصمة وحفظ كلمة المرور الجديدة', 'Reset via Fingerprint / Face ID')}</Text>
+                    <Pressable onPress={handleBiometricReset} style={[styles.bioBtn, { backgroundColor: c.panel, borderColor: c.gold }]}>
+                      <Text style={[styles.bioBtnText, { color: c.goldBright }]}>{t('تأكيد بالبصمة وحفظ كلمة المرور الجديدة', 'Reset via Fingerprint / Face ID')}</Text>
                     </Pressable>
                   </View>
                 ) : null}
 
                 <Pressable onPress={() => { setMode('login'); setErrorMsg(''); }}>
-                  <Text style={[styles.linkGold, { textAlign: 'center', marginTop: 6 }]}>{t('العودة لتسجيل الدخول', 'Back to Sign In')}</Text>
+                  <Text style={[styles.linkGold, { color: c.goldTextOnBg, textAlign: 'center', marginTop: 6 }]}>{t('العودة لتسجيل الدخول', 'Back to Sign In')}</Text>
                 </Pressable>
               </View>
             )}
+          </View>
+
+          <View style={[styles.supportCard, { backgroundColor: c.panel, borderColor: c.border }]}>
+            <Text style={[styles.supportHeading, { color: c.goldTextOnBg }]}>
+              {t('فريق الدعم الفني لأسطول وِصَال', 'WESAL Fleet Support Team')}
+            </Text>
+            <Text style={[styles.supportText, { color: c.muted }]}>
+              {isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}
+            </Text>
+            <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})} style={[styles.callBtn, { borderColor: c.gold }]}>
+              <Text style={[styles.callBtnText, { color: c.ink }]}>📞 {t('اتصال مباشر بالدعم:', 'Call Support:')} {SUPPORT_PHONE}</Text>
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -460,9 +496,9 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.obsidian },
+  safeArea: { flex: 1 },
   topHeader: {
-    backgroundColor: COLORS.obsidian,
+    backgroundColor: '#14171F',
     paddingHorizontal: 18,
     paddingTop: Platform.OS === 'android' ? 8 : 4,
     paddingBottom: 14,
@@ -470,71 +506,69 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderDark,
+    borderBottomColor: '#232836',
   },
+  headerControls: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   langBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: 10,
-    backgroundColor: COLORS.panel,
+    backgroundColor: '#1D222D',
     borderWidth: 1,
-    borderColor: COLORS.borderDark,
+    borderColor: '#374151',
   },
-  langBtnText: { color: COLORS.ink, fontWeight: '700', fontSize: 12 },
-  brandTitle: { color: COLORS.goldBright, fontWeight: '800', fontSize: 16, letterSpacing: 0.4 },
-  brandSubtitle: { color: COLORS.muted, fontSize: 11, marginTop: 2 },
-  scroll: { flex: 1, backgroundColor: COLORS.charcoal },
+  langBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 12 },
+  brandTitle: { fontWeight: '800', fontSize: 16, letterSpacing: 0.4 },
+  brandSubtitle: { color: '#A3A8B4', fontSize: 11, marginTop: 2 },
+  scroll: { flex: 1 },
   scrollContent: { padding: 16, paddingBottom: 36, gap: 16 },
-  heroCard: { borderRadius: 18, overflow: 'hidden', height: 165, backgroundColor: COLORS.obsidian, borderWidth: 1, borderColor: COLORS.borderDark },
-  heroImg: { width: '100%', height: '100%', opacity: 0.45 },
-  heroOverlay: { position: 'absolute', inset: 0, padding: 18, justifyContent: 'flex-end', backgroundColor: 'rgba(13,14,17,0.48)' },
-  heroTag: { color: COLORS.goldBright, fontSize: 11, fontWeight: '800', marginBottom: 4 },
-  heroHeading: { color: COLORS.ink, fontSize: 20, fontWeight: '800' },
-  heroSub: { color: '#D6D3D1', fontSize: 12, marginTop: 4 },
-  card: { backgroundColor: COLORS.panel, borderRadius: 18, padding: 16, borderWidth: 1, borderColor: COLORS.borderDark, gap: 14 },
-  modeSwitch: { flexDirection: 'row', backgroundColor: COLORS.obsidian, borderRadius: 12, padding: 4, gap: 4 },
+  heroCard: { borderRadius: 18, overflow: 'hidden', height: 165, backgroundColor: '#14171F', borderWidth: 1 },
+  heroImg: { width: '100%', height: '100%', opacity: 0.48 },
+  heroOverlay: { position: 'absolute', inset: 0, padding: 18, justifyContent: 'flex-end', backgroundColor: 'rgba(20,23,31,0.48)' },
+  heroTag: { fontSize: 11, fontWeight: '800', marginBottom: 4 },
+  heroHeading: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
+  heroSub: { color: '#E5E2DC', fontSize: 12, marginTop: 4 },
+  card: { borderRadius: 18, padding: 16, borderWidth: 1, gap: 14 },
+  modeSwitch: { flexDirection: 'row', borderRadius: 12, padding: 4, gap: 4 },
   modeTab: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
-  modeTabActive: { backgroundColor: COLORS.gold },
-  modeTabText: { color: COLORS.muted, fontWeight: '700', fontSize: 13 },
-  modeTabTextActive: { color: COLORS.obsidian, fontWeight: '800' },
+  modeTabText: { fontWeight: '800', fontSize: 13 },
   formStack: { gap: 10 },
-  label: { color: COLORS.ink, fontSize: 12, fontWeight: '700' },
+  label: { fontSize: 12, fontWeight: '700' },
   input: {
-    backgroundColor: COLORS.obsidian,
     borderWidth: 1,
-    borderColor: COLORS.borderDark,
     borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 14,
-    color: COLORS.ink,
   },
-  passwordWrap: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: COLORS.borderDark, borderRadius: 12, backgroundColor: COLORS.obsidian },
-  passwordInput: { flex: 1, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: COLORS.ink },
+  passwordWrap: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 12 },
+  passwordInput: { flex: 1, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14 },
   eyeBtn: { paddingHorizontal: 12, paddingVertical: 10 },
-  eyeText: { color: COLORS.goldBright, fontSize: 12, fontWeight: '700' },
+  eyeText: { fontSize: 12, fontWeight: '700' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: COLORS.obsidian, borderWidth: 1, borderColor: COLORS.borderDark },
-  chipActive: { borderColor: COLORS.gold, backgroundColor: 'rgba(197,155,39,0.2)' },
-  chipText: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
-  chipTextActive: { color: COLORS.goldBright },
+  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
+  chipText: { fontSize: 12, fontWeight: '700' },
   rememberRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
-  checkbox: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' },
-  checkboxOn: { backgroundColor: COLORS.gold },
-  checkMark: { color: COLORS.obsidian, fontWeight: '800', fontSize: 12 },
-  rememberText: { color: COLORS.muted, fontSize: 12, fontWeight: '600' },
-  primaryBtn: { backgroundColor: COLORS.gold, borderRadius: 12, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  checkbox: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  checkMark: { fontWeight: '800', fontSize: 12 },
+  rememberText: { fontSize: 12, fontWeight: '600' },
+  primaryBtn: { borderRadius: 12, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
   disabledBtn: { opacity: 0.6 },
-  primaryBtnText: { color: COLORS.obsidian, fontWeight: '800', fontSize: 14 },
-  bioBtn: { backgroundColor: COLORS.obsidian, borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: COLORS.gold },
-  bioBtnText: { color: COLORS.goldBright, fontWeight: '700', fontSize: 13 },
+  primaryBtnText: { fontWeight: '800', fontSize: 14 },
+  bioBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1 },
+  bioBtnText: { fontWeight: '700', fontSize: 13 },
   linksRow: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6 },
-  linkGold: { color: COLORS.goldBright, fontWeight: '700', fontSize: 12 },
-  linkLight: { color: COLORS.ink, fontWeight: '700', fontSize: 12 },
-  errorBox: { backgroundColor: COLORS.dangerBg, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: 'rgba(248,113,113,0.4)' },
-  errorText: { color: COLORS.danger, fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  successBox: { backgroundColor: COLORS.successBg, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: 'rgba(34,197,94,0.4)' },
-  successText: { color: COLORS.success, fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  bioRecoveryCard: { backgroundColor: COLORS.obsidian, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: COLORS.gold, gap: 8 },
-  bioRecTitle: { color: COLORS.goldBright, fontSize: 12, fontWeight: '800' },
+  linkGold: { fontWeight: '700', fontSize: 12 },
+  linkLight: { fontWeight: '700', fontSize: 12 },
+  errorBox: { borderRadius: 12, padding: 12, borderWidth: 1, borderColor: 'rgba(248,113,113,0.4)' },
+  errorText: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  successBox: { borderRadius: 12, padding: 12, borderWidth: 1, borderColor: 'rgba(34,197,94,0.4)' },
+  successText: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  bioRecoveryCard: { borderRadius: 12, padding: 12, borderWidth: 1, gap: 8 },
+  bioRecTitle: { fontSize: 12, fontWeight: '800' },
+  supportCard: { borderRadius: 14, padding: 14, borderWidth: 1, gap: 8 },
+  supportHeading: { fontSize: 13, fontWeight: '800' },
+  supportText: { fontSize: 12, lineHeight: 18 },
+  callBtn: { borderRadius: 10, borderWidth: 1, paddingVertical: 9, paddingHorizontal: 12, alignItems: 'center' },
+  callBtnText: { fontSize: 12, fontWeight: '700' },
 });

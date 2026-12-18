@@ -1,27 +1,60 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, I18nManager, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { apiRequest, getCachedUser, getStoredToken, setCachedUser, setStoredToken } from './src/api/client';
+import {
+  apiRequest,
+  getCachedUser,
+  getStoredToken,
+  setCachedUser,
+  setOnUnauthorizedHandler,
+  setStoredToken,
+} from './src/api/client';
 import { AuthGate } from './src/screens/AuthGate';
 import { CustomerWorkspace } from './src/screens/CustomerWorkspace';
-import { COLORS } from './src/theme';
+import { getThemeColors, type ThemeMode } from './src/theme';
 import type { AuthUser, DeliveryZone } from './src/types';
+
+const THEME_PREF_KEY = 'wesal_customer_theme_mode';
+const LANG_PREF_KEY = 'wesal_customer_lang';
 
 export default function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
+  const [themeMode, setThemeMode] = useState<ThemeMode>('light');
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [guestMode, setGuestMode] = useState(false);
   const [zones, setZones] = useState<DeliveryZone[]>([]);
+  const [sessionEpoch, setSessionEpoch] = useState(1);
+
+  const theme = getThemeColors(themeMode);
+
+  useEffect(() => {
+    setOnUnauthorizedHandler(() => {
+      setUser(null);
+      setGuestMode(false);
+      setSessionEpoch((n) => n + 1);
+    });
+    return () => setOnUnauthorizedHandler(null);
+  }, []);
 
   useEffect(() => {
     I18nManager.allowRTL(true);
     let mounted = true;
     (async () => {
       try {
-        const [token, cached] = await Promise.all([getStoredToken(), getCachedUser<AuthUser>()]);
-        if (cached && cached.roleCode === 'CUSTOMER' && token) {
-          if (mounted) setUser(cached);
+        const [savedTheme, savedLang, token, cached] = await Promise.all([
+          AsyncStorage.getItem(THEME_PREF_KEY).catch(() => null),
+          AsyncStorage.getItem(LANG_PREF_KEY).catch(() => null),
+          getStoredToken(),
+          getCachedUser<AuthUser>(),
+        ]);
+        if (mounted) {
+          if (savedTheme === 'dark' || savedTheme === 'light') setThemeMode(savedTheme);
+          if (savedLang === 'ar' || savedLang === 'en') setLang(savedLang);
+          if (cached && cached.roleCode === 'CUSTOMER' && token) {
+            setUser(cached);
+          }
         }
         if (token) {
           try {
@@ -49,6 +82,30 @@ export default function App() {
     };
   }, []);
 
+  const toggleTheme = () => {
+    setThemeMode((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      AsyncStorage.setItem(THEME_PREF_KEY, next).catch(() => {});
+      return next;
+    });
+  };
+
+  const toggleLang = () => {
+    setLang((prev) => {
+      const next = prev === 'ar' ? 'en' : 'ar';
+      AsyncStorage.setItem(LANG_PREF_KEY, next).catch(() => {});
+      return next;
+    });
+  };
+
+  const handleAuthenticated = (u: AuthUser, resetLanding = false) => {
+    setUser(u);
+    setGuestMode(false);
+    if (resetLanding) {
+      setSessionEpoch((n) => n + 1);
+    }
+  };
+
   const handleLogout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -59,31 +116,36 @@ export default function App() {
     await setCachedUser(null);
     setUser(null);
     setGuestMode(false);
+    setSessionEpoch((n) => n + 1);
   };
 
   return (
     <SafeAreaProvider>
       {booting ? (
-        <View style={styles.bootWrap}>
-          <ActivityIndicator size="large" color={COLORS.gold} />
-          <Text style={styles.bootText}>MAWASIL CUSTOMER · جاري التحميل...</Text>
+        <View style={[styles.bootWrap, { backgroundColor: theme.obsidian }]}>
+          <ActivityIndicator size="large" color={theme.goldBright} />
+          <Text style={[styles.bootText, { color: theme.goldBright }]}>
+            {lang === 'ar' ? 'وِصَال للعملاء | جاري التهيئة...' : 'WESAL Customer · Loading...'}
+          </Text>
         </View>
       ) : user || guestMode ? (
         <CustomerWorkspace
+          key={`cust-ws-${sessionEpoch}-${user?.id ?? 'guest'}`}
           user={user}
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-          onAuthenticated={(u) => {
-            setUser(u);
-            setGuestMode(false);
-          }}
+          themeMode={themeMode}
+          onToggleTheme={toggleTheme}
+          onToggleLang={toggleLang}
+          onAuthenticated={(u) => handleAuthenticated(u, false)}
           onLogout={handleLogout}
         />
       ) : (
         <AuthGate
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-          onAuthenticated={(u) => setUser(u)}
+          themeMode={themeMode}
+          onToggleTheme={toggleTheme}
+          onToggleLang={toggleLang}
+          onAuthenticated={(u) => handleAuthenticated(u, true)}
           zones={zones}
           onGuestBrowse={() => setGuestMode(true)}
         />
@@ -93,6 +155,6 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  bootWrap: { flex: 1, backgroundColor: COLORS.obsidian, alignItems: 'center', justifyContent: 'center', gap: 12 },
-  bootText: { color: COLORS.goldBright, fontSize: 13, fontWeight: '700' },
+  bootWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  bootText: { fontSize: 13, fontWeight: '700' },
 });

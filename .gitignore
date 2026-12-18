@@ -1,8 +1,11 @@
 node_modules/
 apps/*/node_modules/
 apps/*/android/
+apps/*/ios/
 apps/*/dist-electron/
 apps/*/dist-renderer/
+apps/*/dist-web/
+apps/*/dist-native/
 apps/*/release/
 build/
 dist/
@@ -15,3 +18,11 @@ uploads/*
 *.log
 .env*
 !.env.example
+*.apk
+*.ipa
+*.exe
+*.tar.gz
+*.zip
+backups/
+release-assets/
+final-release/

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -15,14 +16,33 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import { apiRequest } from '../api/client';
 import {
+  ApiError,
+  apiRequest,
+  enqueueOfflineAction,
+  flushOfflineQueue,
+  getOfflineQueueCount,
+  pingServerHealth,
+} from '../api/client';
+import {
+  authenticateWithDeviceBiometrics,
   checkBiometricAvailability,
   disableDeviceBiometrics,
   enrollDeviceBiometrics,
   type BiometricAvailability,
 } from '../services/biometrics';
-import { COLORS, UI_IMAGES, formatYER, resolveCatalogImage } from '../theme';
+import {
+  SUPPORT_ATTRIBUTION_AR,
+  SUPPORT_ATTRIBUTION_EN,
+  SUPPORT_PHONE,
+  SUPPORT_TEL,
+  SUPPORT_WHATSAPP,
+  UI_IMAGES,
+  formatYER,
+  getThemeColors,
+  resolveCatalogImage,
+  type ThemeMode,
+} from '../theme';
 import type {
   AuthUser,
   CategoryItem,
@@ -34,6 +54,7 @@ import type {
   OrderRecord,
   ProductItem,
   PromoBanner,
+  ReorderResponse,
   StoreItem,
   SupportTicket,
   WalletRecord,
@@ -53,6 +74,8 @@ interface CartLine {
 interface CustomerWorkspaceProps {
   user: AuthUser | null;
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
+  onToggleTheme: () => void;
   onToggleLang: () => void;
   onAuthenticated: (user: AuthUser) => void;
   onLogout: () => Promise<void>;
@@ -74,18 +97,26 @@ const STATUS_AR: Record<string, string> = {
 export function CustomerWorkspace({
   user,
   lang,
+  themeMode,
+  onToggleTheme,
   onToggleLang,
   onAuthenticated,
   onLogout,
 }: CustomerWorkspaceProps) {
   const isAr = lang === 'ar';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+  const c = getThemeColors(themeMode);
 
   const [tab, setTab] = useState<TabKey>('home');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
+  const [serverOnline, setServerOnline] = useState(true);
+  const [queuedCount, setQueuedCount] = useState(0);
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
 
   const [zones, setZones] = useState<DeliveryZone[]>([]);
   const [stores, setStores] = useState<StoreItem[]>([]);
@@ -156,11 +187,35 @@ export function CustomerWorkspace({
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
 
+  // Reorder diff warning modal
+  const [reorderPreview, setReorderPreview] = useState<ReorderResponse | null>(null);
+
+  // Security gate before sensitive profile changes when device has no enrolled biometrics
+  const [profileVerifyOpen, setProfileVerifyOpen] = useState(false);
+  const [profileVerifyPass, setProfileVerifyPass] = useState('');
+
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [addrFormVisible, setAddrFormVisible] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({ fullName: user?.fullName || '', phone: user?.phone || '' });
-  const [ticketForm, setTicketForm] = useState({ subject: '', message: '' });
+  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; orderId?: number | null }>({
+    subject: '',
+    message: '',
+    orderId: null,
+  });
+
+  // Auto-dismissing sleek toast banners
+  useEffect(() => {
+    if (!bannerSuccess) return;
+    const timer = setTimeout(() => setBannerSuccess(''), 3500);
+    return () => clearTimeout(timer);
+  }, [bannerSuccess]);
+
+  useEffect(() => {
+    if (!bannerError) return;
+    const timer = setTimeout(() => setBannerError(''), 5500);
+    return () => clearTimeout(timer);
+  }, [bannerError]);
 
   const loadPublicCatalog = useCallback(async () => {
     const params = new URLSearchParams();
@@ -216,8 +271,23 @@ export function CustomerWorkspace({
     setBioAvail(bio);
   }, [user, selectedAddressId]);
 
+  const syncOfflineAndHealth = useCallback(async () => {
+    const alive = await pingServerHealth();
+    setServerOnline(alive);
+    if (alive) {
+      const { flushed, remaining } = await flushOfflineQueue();
+      setQueuedCount(remaining);
+      if (flushed > 0) {
+        setBannerSuccess(t(`تمت مزامنة ${flushed} إجراءً مؤجلاً بنجاح.`, `Synced ${flushed} queued action(s).`));
+      }
+    } else {
+      setQueuedCount(await getOfflineQueueCount());
+    }
+  }, [t]);
+
   const refreshAll = useCallback(async () => {
     try {
+      await syncOfflineAndHealth();
       await Promise.all([loadPublicCatalog(), loadCustomerData()]);
     } catch (err) {
       setBannerError((err as Error).message);
@@ -225,7 +295,7 @@ export function CustomerWorkspace({
       setLoading(false);
       setRefreshing(false);
     }
-  }, [loadPublicCatalog, loadCustomerData]);
+  }, [syncOfflineAndHealth, loadPublicCatalog, loadCustomerData]);
 
   useEffect(() => {
     refreshAll();
@@ -237,6 +307,7 @@ export function CustomerWorkspace({
     const hasActive = orders.some((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status));
     if (!hasActive && !activeOrderModal) return;
     const timer = setInterval(() => {
+      syncOfflineAndHealth().catch(() => {});
       loadCustomerData().catch(() => {});
       if (activeOrderModal) {
         apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`)
@@ -245,7 +316,7 @@ export function CustomerWorkspace({
       }
     }, 8000);
     return () => clearInterval(timer);
-  }, [user, orders, activeOrderModal, loadCustomerData]);
+  }, [user, orders, activeOrderModal, loadCustomerData, syncOfflineAndHealth]);
 
   const openStore = async (slug: string) => {
     setSelectedStoreSlug(slug);
@@ -337,7 +408,6 @@ export function CustomerWorkspace({
     return { subtotal, deliveryFee, discount: 0, total: subtotal + deliveryFee, distanceKm: null as number | null };
   }, [cart, quoteData]);
 
-  // Real-time server quote sync whenever cart, address, or applied coupon changes
   useEffect(() => {
     if (cart.length === 0) {
       setQuoteData(null);
@@ -383,7 +453,7 @@ export function CustomerWorkspace({
     } else if (sortMode === 'lowestFee') {
       list.sort((a, b) => Number(a.deliveryFee || 0) - Number(b.deliveryFee || 0));
     } else if (sortMode === 'fastest') {
-      list.sort((a, b) => Number(a.prepTimeMins || 0) - Number(b.prepTimeMins || 0));
+      list.sort((a, b) => Number(a.estimatedTotalMins || a.prepTimeMins || 0) - Number(b.estimatedTotalMins || b.prepTimeMins || 0));
     }
     return list;
   }, [stores, sortMode]);
@@ -451,8 +521,7 @@ export function CustomerWorkspace({
     }
   };
 
-  const saveProfileEdits = async () => {
-    if (!profileForm.fullName.trim()) return;
+  const commitProfileUpdate = async () => {
     try {
       const res = await apiRequest<{ user: AuthUser }>('/api/auth/profile', {
         method: 'PATCH',
@@ -460,7 +529,42 @@ export function CustomerWorkspace({
       });
       onAuthenticated(res.user);
       setEditingProfile(false);
-      setBannerSuccess(t('تم تحديث بيانات حسابك.', 'Profile updated cleanly.'));
+      setProfileVerifyOpen(false);
+      setProfileVerifyPass('');
+      setBannerSuccess(t('تم تحديث بيانات حسابك بعد التحقق الأمني.', 'Profile updated cleanly after verification.'));
+    } catch (err) {
+      setBannerError((err as Error).message);
+    }
+  };
+
+  const saveProfileEdits = async () => {
+    if (!profileForm.fullName.trim() || !user) return;
+    setBannerError('');
+    if (bioAvail?.hardwareSupported && bioAvail.isEnrolled) {
+      const ok = await authenticateWithDeviceBiometrics(
+        t('أكّد بالبصمة لتعديل بيانات حسابك الحساسة في وِصَال', 'Confirm with biometrics to modify your profile'),
+      );
+      if (!ok) {
+        setBannerError(t('تعذر التحقق بالبصمة — لم يتم تعديل البيانات.', 'Biometric verification cancelled.'));
+        return;
+      }
+      await commitProfileUpdate();
+      return;
+    }
+    setProfileVerifyOpen(true);
+  };
+
+  const confirmProfileWithPassword = async () => {
+    if (!user || !profileVerifyPass) {
+      setBannerError(t('أدخل كلمة المرور الحالية لتأكيد التعديل.', 'Enter your current password to confirm.'));
+      return;
+    }
+    try {
+      await apiRequest('/api/auth/login', {
+        method: 'POST',
+        body: { identifier: user.email, password: profileVerifyPass, expectedPortal: 'CUSTOMER_APP', rememberMe: true },
+      });
+      await commitProfileUpdate();
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -475,21 +579,34 @@ export function CustomerWorkspace({
     }
   };
 
+  const applyReorderToCart = (res: ReorderResponse) => {
+    setCart(
+      res.cartItems.map((it) => ({
+        store: res.store,
+        product: it.product,
+        quantity: it.quantity,
+        selectedOptionIds: it.selectedOptionIds || [],
+      })),
+    );
+    setReorderPreview(null);
+    setActiveOrderModal(null);
+    setSelectedStoreSlug(null);
+    setTab('cart');
+    setBannerSuccess(t('تمت إعادة تعبئة السلة من طلبك السابق!', 'Cart filled from previous order!'));
+  };
+
   const handleReorder = async (orderId: number) => {
     try {
-      const res = await apiRequest<{
-        store: StoreItem;
-        cartItems: Array<{ product: ProductItem; quantity: number; selectedOptionIds: string[] }>;
-      }>(`/api/customer/orders/${orderId}/reorder`, { method: 'POST' });
-      if (!res.store || !res.cartItems?.length) {
+      const res = await apiRequest<ReorderResponse>(`/api/customer/orders/${orderId}/reorder`, { method: 'POST' });
+      if (!res.store || (!res.cartItems?.length && !res.unavailableItems?.length)) {
         setBannerError(t('منتجات هذا الطلب غير متوفرة حالياً.', 'Items from this order are currently unavailable.'));
         return;
       }
-      setCart(res.cartItems.map((it) => ({ store: res.store, product: it.product, quantity: it.quantity, selectedOptionIds: it.selectedOptionIds || [] })));
-      setActiveOrderModal(null);
-      setSelectedStoreSlug(null);
-      setTab('cart');
-      setBannerSuccess(t('تمت إعادة تعبئة السلة من طلبك السابق!', 'Cart filled from previous order!'));
+      if (res.hasWarnings || !res.storeOpen || res.priceChanges?.length || res.unavailableItems?.length) {
+        setReorderPreview(res);
+        return;
+      }
+      applyReorderToCart(res);
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -514,50 +631,51 @@ export function CustomerWorkspace({
 
     setPlacingOrder(true);
     setBannerError('');
-    try {
-      const prefTags = [
-        deliveryPref === 'LEAVE_AT_DOOR' ? t('اتركه عند الباب', 'Leave at door') : t('تسليم باليد', 'Hand to me'),
-        noCutlery ? t('بدون أدوات بلاستيكية', 'No cutlery') : '',
-        orderNotes.trim(),
+    const idempotencyKey = `cust_${user.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const prefTags = [
+      deliveryPref === 'LEAVE_AT_DOOR' ? t('اتركه عند الباب', 'Leave at door') : t('تسليم باليد', 'Hand to me'),
+      noCutlery ? t('بدون أدوات بلاستيكية', 'No cutlery') : '',
+      orderNotes.trim(),
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    const payload: Record<string, unknown> = {
+      storeId: store.id,
+      paymentMethod,
+      couponCode: (appliedCoupon || couponInput).trim() || undefined,
+      notes: prefTags || undefined,
+      idempotencyKey,
+      items: cart.map((line) => ({
+        productId: line.product.id,
+        quantity: line.quantity,
+        selectedOptionIds: line.selectedOptionIds,
+      })),
+    };
+    if (selectedAddressId) {
+      payload.addressId = selectedAddressId;
+    } else {
+      if (!inlineAddr.district.trim() || !inlineAddr.street.trim()) {
+        setPlacingOrder(false);
+        setBannerError(t('يرجى إدخال الحي والشارع أو اختيار عنوان محفوظ.', 'Please enter district and street or pick a saved address.'));
+        return;
+      }
+      payload.deliveryAddressText = [
+        inlineAddr.city.trim() || 'صنعاء',
+        inlineAddr.district.trim(),
+        inlineAddr.street.trim(),
+        inlineAddr.building.trim(),
       ]
         .filter(Boolean)
-        .join(' | ');
-      const idempotencyKey = `cust_${user.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const payload: Record<string, unknown> = {
-        storeId: store.id,
-        paymentMethod,
-        couponCode: (appliedCoupon || couponInput).trim() || undefined,
-        notes: prefTags || undefined,
-        idempotencyKey,
-        items: cart.map((line) => ({
-          productId: line.product.id,
-          quantity: line.quantity,
-          selectedOptionIds: line.selectedOptionIds,
-        })),
-      };
-      if (selectedAddressId) {
-        payload.addressId = selectedAddressId;
-      } else {
-        if (!inlineAddr.district.trim() || !inlineAddr.street.trim()) {
-          setPlacingOrder(false);
-          setBannerError(t('يرجى إدخال الحي والشارع أو اختيار عنوان محفوظ.', 'Please enter district and street or pick a saved address.'));
-          return;
-        }
-        payload.deliveryAddressText = [
-          inlineAddr.city.trim() || 'صنعاء',
-          inlineAddr.district.trim(),
-          inlineAddr.street.trim(),
-          inlineAddr.building.trim(),
-        ]
-          .filter(Boolean)
-          .join(' - ');
-        payload.deliveryLat = Number.isFinite(Number(inlineAddr.lat)) ? Number(inlineAddr.lat) : 15.3547;
-        payload.deliveryLng = Number.isFinite(Number(inlineAddr.lng)) ? Number(inlineAddr.lng) : 44.2066;
-      }
+        .join(' - ');
+      payload.deliveryLat = Number.isFinite(Number(inlineAddr.lat)) ? Number(inlineAddr.lat) : 15.3547;
+      payload.deliveryLng = Number.isFinite(Number(inlineAddr.lng)) ? Number(inlineAddr.lng) : 44.2066;
+    }
 
+    try {
       const res = await apiRequest<{ order: OrderRecord }>('/api/customer/orders', {
         method: 'POST',
         body: payload,
+        idempotencyKey,
       });
       setCart([]);
       setCouponInput('');
@@ -570,7 +688,13 @@ export function CustomerWorkspace({
       await loadCustomerData();
       setTab('orders');
     } catch (err) {
-      setBannerError((err as Error).message);
+      if (err instanceof ApiError && (err.code === 'OFFLINE' || err.code === 'TIMEOUT')) {
+        await enqueueOfflineAction({ path: '/api/customer/orders', method: 'POST', body: payload, idempotencyKey });
+        setQueuedCount(await getOfflineQueueCount());
+        setBannerSuccess(t('انقطع الاتصال مؤقتاً — حُفظ الطلب في طابور المزامنة وسيُرسل فور عودة الشبكة.', 'Offline — order queued for automatic retry.'));
+      } else {
+        setBannerError((err as Error).message);
+      }
     } finally {
       setPlacingOrder(false);
     }
@@ -634,14 +758,30 @@ export function CustomerWorkspace({
     try {
       await apiRequest('/api/support/tickets', {
         method: 'POST',
-        body: { subject: ticketForm.subject.trim(), message: ticketForm.message.trim(), priority: 'NORMAL' },
+        body: {
+          orderId: ticketForm.orderId ?? undefined,
+          subject: ticketForm.subject.trim(),
+          message: ticketForm.message.trim(),
+          priority: 'NORMAL',
+        },
       });
-      setTicketForm({ subject: '', message: '' });
+      setTicketForm({ subject: '', message: '', orderId: null });
       setBannerSuccess(t('تم إرسال تذكرة الدعم الفني وسيرد الفريق المختص قريباً.', 'Support ticket submitted.'));
       await loadCustomerData();
     } catch (err) {
       setBannerError((err as Error).message);
     }
+  };
+
+  const openOrderSupportTicket = (ord: OrderRecord) => {
+    setTicketForm({
+      orderId: ord.id,
+      subject: t(`مساعدة بخصوص الطلب #${ord.orderNumber}`, `Support for Order #${ord.orderNumber}`),
+      message: '',
+    });
+    setActiveOrderModal(null);
+    setSelectedStoreSlug(null);
+    setTab('account');
   };
 
   const handleToggleBiometric = async () => {
@@ -661,70 +801,88 @@ export function CustomerWorkspace({
     }
   };
 
-  const totalCartCount = cart.reduce((s, c) => s + c.quantity, 0);
+  const totalCartCount = cart.reduce((s, cLine) => s + cLine.quantity, 0);
+  const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
 
       {/* Top Navigation Bar */}
       <View style={styles.header}>
         <View style={styles.headerActions}>
-          <Pressable onPress={onToggleLang} style={styles.headerPillBtn}>
-            <Text style={styles.headerPillText}>{isAr ? 'EN' : 'عربي'}</Text>
+          <Pressable onPress={() => setDrawerOpen(true)} style={styles.headerPillBtn}>
+            <Text style={styles.headerPillText}>☰</Text>
           </Pressable>
-          <Pressable onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }} style={styles.cartHeaderBtn}>
-            <Text style={styles.cartHeaderText}>
+          <Pressable onPress={() => setNotifModalOpen(true)} style={styles.headerPillBtn}>
+            <Text style={styles.headerPillText}>🔔{unreadNotifCount > 0 ? ` ${unreadNotifCount}` : ''}</Text>
+          </Pressable>
+          <Pressable onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }} style={[styles.cartHeaderBtn, { backgroundColor: c.gold }]}>
+            <Text style={[styles.cartHeaderText, { color: c.obsidian }]}>
               {t('السلة', 'Cart')} ({totalCartCount})
             </Text>
           </Pressable>
         </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.headerBrand}>{t('مواصل للعملاء', 'MAWASIL Customer')}</Text>
+          <Text style={[styles.headerBrand, { color: c.goldBright }]}>{t('وِصَال للعملاء', 'WESAL Customer')}</Text>
           <Text style={styles.headerSub}>
             {user ? user.fullName : t('وضع التصفح الحر (زائر)', 'Guest Browsing Mode')}
           </Text>
         </View>
       </View>
 
-      {/* Alerts */}
+      {/* Connectivity / Queued Actions Banner */}
+      {!serverOnline || queuedCount > 0 ? (
+        <View style={[styles.offlineBar, { backgroundColor: c.warningBg, borderBottomColor: c.border }]}>
+          <Text style={[styles.offlineBarText, { color: c.warning }]}>
+            {!serverOnline
+              ? t('أنت في وضع عدم الاتصال — تُعرض البيانات المحفوظة مؤقتاً.', 'Offline mode — showing cached storefront.')
+              : t(`يوجد ${queuedCount} إجراء بانتظار المزامنة`, `${queuedCount} action(s) queued`)}
+          </Text>
+          <Pressable onPress={() => refreshAll()} style={[styles.miniSyncBtn, { backgroundColor: c.obsidian }]}>
+            <Text style={{ color: c.goldBright, fontSize: 11, fontWeight: '700' }}>{t('مزامنة', 'Sync')}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Sleek Auto-Dismiss Toasts */}
       {bannerError ? (
-        <Pressable onPress={() => setBannerError('')} style={styles.errBanner}>
-          <Text style={styles.errBannerText}>{bannerError}</Text>
+        <Pressable onPress={() => setBannerError('')} style={[styles.errBanner, { backgroundColor: c.dangerBg }]}>
+          <Text style={[styles.errBannerText, { color: c.danger }]}>{bannerError}</Text>
         </Pressable>
       ) : null}
       {bannerSuccess ? (
-        <Pressable onPress={() => setBannerSuccess('')} style={styles.okBanner}>
-          <Text style={styles.okBannerText}>{bannerSuccess}</Text>
+        <Pressable onPress={() => setBannerSuccess('')} style={[styles.okBanner, { backgroundColor: c.successBg }]}>
+          <Text style={[styles.okBannerText, { color: c.success }]}>{bannerSuccess}</Text>
         </Pressable>
       ) : null}
 
       {/* Main Content */}
-      <View style={styles.body}>
+      <View style={[styles.body, { backgroundColor: c.bg }]}>
         {loading ? (
           <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={COLORS.gold} />
-            <Text style={styles.mutedText}>{t('جاري تحميل المطاعم والمتاجر...', 'Loading stores and menus...')}</Text>
+            <ActivityIndicator size="large" color={c.gold} />
+            <Text style={[styles.mutedText, { color: c.muted }]}>{t('جاري تحميل المطاعم والمتاجر...', 'Loading stores and menus...')}</Text>
           </View>
         ) : selectedStoreSlug && storeDetail ? (
           /* STORE MENU DETAIL OVERLAY */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Pressable onPress={() => { setSelectedStoreSlug(null); setStoreDetail(null); }} style={styles.backBtn}>
-              <Text style={styles.backBtnText}>← {t('العودة للمتاجر', 'Back to Stores')}</Text>
+            <Pressable onPress={() => { setSelectedStoreSlug(null); setStoreDetail(null); }} style={[styles.backBtn, { backgroundColor: c.card, borderColor: c.border }]}>
+              <Text style={[styles.backBtnText, { color: c.ink }]}>← {t('العودة للمتاجر', 'Back to Stores')}</Text>
             </Pressable>
 
-            <View style={styles.storeHero}>
+            <View style={[styles.storeHero, { backgroundColor: c.card, borderColor: c.border }]}>
               <Image
                 source={resolveCatalogImage(storeDetail.store.imageUrl, storeDetail.store.type)}
                 style={styles.storeHeroImg}
               />
               <View style={styles.storeHeroMeta}>
-                <Text style={styles.storeTitle}>{isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}</Text>
-                <Text style={styles.mutedText}>
-                  {storeDetail.store.city} · {storeDetail.store.ratingAvg} ★ · {t('التوصيل', 'Delivery')}:{' '}
-                  {formatYER(storeDetail.store.deliveryFee, lang)} · {storeDetail.store.prepTimeMins} {t('د', 'm')}
+                <Text style={[styles.storeTitle, { color: c.ink }]}>{isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}</Text>
+                <Text style={[styles.mutedText, { color: c.muted }]}>
+                  {storeDetail.store.city} · ★ {storeDetail.store.ratingAvg} · {t('التوصيل', 'Delivery')}:{' '}
+                  {formatYER(storeDetail.store.deliveryFee, lang)} · {storeDetail.store.estimatedTotalMins ?? storeDetail.store.prepTimeMins} {t('د', 'm')}
                 </Text>
-                <Text style={styles.descText}>
+                <Text style={[styles.descText, { color: c.muted }]}>
                   {isAr ? storeDetail.store.descriptionAr : storeDetail.store.descriptionEn}
                 </Text>
               </View>
@@ -734,16 +892,16 @@ export function CustomerWorkspace({
               value={menuSearch}
               onChangeText={setMenuSearch}
               placeholder={t('ابحث داخل قائمة هذا المتجر...', 'Search items in this menu...')}
-              placeholderTextColor="#9CA3AF"
-              style={styles.searchInput}
+              placeholderTextColor="#8E94A0"
+              style={[styles.searchInput, { backgroundColor: c.card, color: c.ink, borderColor: c.border }]}
             />
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catChipsRow}>
               <Pressable
                 onPress={() => setActiveStoreCatId('all')}
-                style={[styles.chip, activeStoreCatId === 'all' && styles.chipActive]}
+                style={[styles.chip, { backgroundColor: c.card, borderColor: c.border }, activeStoreCatId === 'all' && { backgroundColor: c.obsidian, borderColor: c.obsidian }]}
               >
-                <Text style={[styles.chipText, activeStoreCatId === 'all' && styles.chipTextActive]}>
+                <Text style={[styles.chipText, { color: activeStoreCatId === 'all' ? c.goldBright : c.ink }]}>
                   {t('الكل', 'All')}
                 </Text>
               </Pressable>
@@ -751,9 +909,9 @@ export function CustomerWorkspace({
                 <Pressable
                   key={cat.id}
                   onPress={() => setActiveStoreCatId(cat.id)}
-                  style={[styles.chip, activeStoreCatId === cat.id && styles.chipActive]}
+                  style={[styles.chip, { backgroundColor: c.card, borderColor: c.border }, activeStoreCatId === cat.id && { backgroundColor: c.obsidian, borderColor: c.obsidian }]}
                 >
-                  <Text style={[styles.chipText, activeStoreCatId === cat.id && styles.chipTextActive]}>
+                  <Text style={[styles.chipText, { color: activeStoreCatId === cat.id ? c.goldBright : c.ink }]}>
                     {isAr ? cat.nameAr : cat.nameEn}
                   </Text>
                 </Pressable>
@@ -761,7 +919,7 @@ export function CustomerWorkspace({
             </ScrollView>
 
             {detailLoading ? (
-              <ActivityIndicator color={COLORS.gold} />
+              <ActivityIndicator color={c.gold} />
             ) : (
               <View style={styles.listGap}>
                 {storeDetail.products
@@ -772,26 +930,33 @@ export function CustomerWorkspace({
                     return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
                   })
                   .map((product) => (
-                    <View key={product.id} style={styles.productCard}>
+                    <View key={product.id} style={[styles.productCard, { backgroundColor: c.card, borderColor: c.border }]}>
                       <Image
                         source={resolveCatalogImage(product.imageUrl || storeDetail.store.imageUrl, storeDetail.store.type)}
                         style={styles.productImg}
                       />
                       <View style={styles.productInfo}>
-                        <Text style={styles.productName}>{isAr ? product.nameAr : product.nameEn}</Text>
-                        <Text style={styles.productDesc} numberOfLines={2}>
+                        <View style={styles.orderHeader}>
+                          <Text style={[styles.productName, { color: c.ink, flex: 1 }]}>{isAr ? product.nameAr : product.nameEn}</Text>
+                          {product.oneTimeDiscountPercent ? (
+                            <Text style={[styles.discountPill, { backgroundColor: c.successBg, color: c.success }]}>
+                              −{product.oneTimeDiscountPercent}%
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.productDesc, { color: c.muted }]} numberOfLines={2}>
                           {isAr ? product.descriptionAr : product.descriptionEn}
                         </Text>
                         {product.ingredientsAr ? (
-                          <Text style={styles.ingredientsText} numberOfLines={1}>
+                          <Text style={[styles.ingredientsText, { color: c.muted }]} numberOfLines={1}>
                             {isAr ? product.ingredientsAr : product.ingredientsEn || product.ingredientsAr}
                           </Text>
                         ) : null}
                         <View style={styles.productBottom}>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <Text style={styles.priceText}>{formatYER(product.price, lang)}</Text>
+                            <Text style={[styles.priceText, { color: c.ink }]}>{formatYER(product.price, lang)}</Text>
                             {product.compareAtPrice && Number(product.compareAtPrice) > Number(product.price) ? (
-                              <Text style={styles.comparePrice}>{formatYER(product.compareAtPrice, lang)}</Text>
+                              <Text style={[styles.comparePrice, { color: c.muted }]}>{formatYER(product.compareAtPrice, lang)}</Text>
                             ) : null}
                           </View>
                           <Pressable
@@ -802,10 +967,14 @@ export function CustomerWorkspace({
                               setOptionQty(1);
                               setOptionNote('');
                             }}
-                            style={styles.addBtn}
+                            style={[styles.addBtn, { backgroundColor: c.gold }, (!product.isAvailable || product.stockQty <= 0) && { opacity: 0.45 }]}
                           >
-                            <Text style={styles.addBtnText}>
-                              {product.optionsJson?.length ? t('إضافات +', 'Customize +') : t('أضف للسلة', 'Add +')}
+                            <Text style={[styles.addBtnText, { color: c.obsidian }]}>
+                              {!product.isAvailable || product.stockQty <= 0
+                                ? t('غير متوفر', 'Out')
+                                : product.optionsJson?.length
+                                  ? t('إضافات +', 'Customize +')
+                                  : t('أضف للسلة', 'Add +')}
                             </Text>
                           </Pressable>
                         </View>
@@ -816,10 +985,10 @@ export function CustomerWorkspace({
             )}
 
             {totalCartCount > 0 ? (
-              <Pressable onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }} style={styles.stickyCartBar}>
-                <Text style={styles.stickyCartCount}>{totalCartCount}</Text>
+              <Pressable onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }} style={[styles.stickyCartBar, { backgroundColor: c.obsidian, borderColor: c.gold }]}>
+                <Text style={[styles.stickyCartCount, { backgroundColor: c.gold, color: c.obsidian }]}>{totalCartCount}</Text>
                 <Text style={styles.stickyCartLabel}>{t('عرض السلة وإتمام الطلب', 'View Cart & Checkout')}</Text>
-                <Text style={styles.stickyCartTotal}>{formatYER(cartSummary.total, lang)}</Text>
+                <Text style={[styles.stickyCartTotal, { color: c.goldBright }]}>{formatYER(cartSummary.total, lang)}</Text>
               </Pressable>
             ) : null}
           </ScrollView>
@@ -830,33 +999,30 @@ export function CustomerWorkspace({
             contentContainerStyle={styles.scrollPad}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refreshAll(); }} />}
           >
-            {/* Keeta Top Delivery Address Bar */}
-            <Pressable onPress={() => setTab(user ? 'account' : 'cart')} style={styles.addrQuickBar}>
-              <Text style={styles.addrQuickText} numberOfLines={1}>
+            <Pressable onPress={() => setTab(user ? 'account' : 'cart')} style={[styles.addrQuickBar, { backgroundColor: c.card, borderColor: c.border }]}>
+              <Text style={[styles.addrQuickText, { color: c.ink }]} numberOfLines={1}>
                 📍 {t('التوصيل إلى:', 'Deliver to:')} {activeAddressLabel}
               </Text>
-              <Text style={styles.linkGold}>{t('تغيير', 'Change')}</Text>
+              <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>{t('تغيير', 'Change')}</Text>
             </Pressable>
 
-            {/* Hero */}
             <View style={styles.homeHero}>
               <Image source={UI_IMAGES.hero} style={styles.homeHeroImg} />
               <View style={styles.homeHeroOverlay}>
-                <Text style={styles.heroBadge}>{t('مواصل الذهبية · ضمان الموعد وسرعة التوصيل', 'MAWASIL GOLD · ON-TIME GUARANTEE')}</Text>
+                <Text style={[styles.heroBadge, { color: c.goldBright }]}>{t('وِصَال | ضمان الموعد وسرعة التوصيل', 'WESAL · ON-TIME GUARANTEE')}</Text>
                 <Text style={styles.homeHeroTitle}>
                   {t('مطاعم، تموينات، وصيدليات معتمدة لباب بيتك', 'Restaurants, Groceries & Pharmacies to Your Door')}
                 </Text>
               </View>
             </View>
 
-            {/* Search & Filters */}
-            <View style={styles.searchCard}>
+            <View style={[styles.searchCard, { backgroundColor: c.card, borderColor: c.border }]}>
               <TextInput
                 value={searchQ}
                 onChangeText={setSearchQ}
                 placeholder={t('ابحث عن مطعم، وجبة، صيدلية أو تموينات...', 'Search restaurants, dishes, pharmacy...')}
-                placeholderTextColor="#9CA3AF"
-                style={styles.searchInput}
+                placeholderTextColor="#8E94A0"
+                style={[styles.searchInput, { backgroundColor: c.cardAlt, color: c.ink }]}
               />
 
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catChipsRow}>
@@ -866,20 +1032,19 @@ export function CustomerWorkspace({
                   { id: 'grocery', ar: 'التموينات', en: 'Groceries' },
                   { id: 'pharmacy', ar: 'الصيدليات', en: 'Pharmacies' },
                   { id: 'retail', ar: 'التجزئة والبن', en: 'Coffee & Retail' },
-                ].map((c) => (
+                ].map((cat) => (
                   <Pressable
-                    key={c.id}
-                    onPress={() => setActiveType(c.id)}
-                    style={[styles.chip, activeType === c.id && styles.chipActive]}
+                    key={cat.id}
+                    onPress={() => setActiveType(cat.id)}
+                    style={[styles.chip, { backgroundColor: c.cardAlt, borderColor: c.border }, activeType === cat.id && { backgroundColor: c.obsidian, borderColor: c.obsidian }]}
                   >
-                    <Text style={[styles.chipText, activeType === c.id && styles.chipTextActive]}>
-                      {isAr ? c.ar : c.en}
+                    <Text style={[styles.chipText, { color: activeType === cat.id ? c.goldBright : c.ink }]}>
+                      {isAr ? cat.ar : cat.en}
                     </Text>
                   </Pressable>
                 ))}
               </ScrollView>
 
-              {/* Keeta Smart Quick Filters */}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catChipsRow}>
                 {(
                   [
@@ -893,9 +1058,9 @@ export function CustomerWorkspace({
                   <Pressable
                     key={s.id}
                     onPress={() => setSortMode(s.id)}
-                    style={[styles.zoneChip, sortMode === s.id && styles.zoneChipActive]}
+                    style={[styles.zoneChip, { backgroundColor: c.card, borderColor: c.borderStrong }, sortMode === s.id && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                   >
-                    <Text style={[styles.zoneChipText, sortMode === s.id && styles.zoneChipTextActive]}>
+                    <Text style={[styles.zoneChipText, { color: sortMode === s.id ? c.ink : c.muted }]}>
                       {isAr ? s.ar : s.en}
                     </Text>
                   </Pressable>
@@ -906,9 +1071,9 @@ export function CustomerWorkspace({
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catChipsRow}>
                   <Pressable
                     onPress={() => setSelectedZoneId(null)}
-                    style={[styles.zoneChip, selectedZoneId === null && styles.zoneChipActive]}
+                    style={[styles.zoneChip, { backgroundColor: c.card, borderColor: c.borderStrong }, selectedZoneId === null && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                   >
-                    <Text style={[styles.zoneChipText, selectedZoneId === null && styles.zoneChipTextActive]}>
+                    <Text style={[styles.zoneChipText, { color: selectedZoneId === null ? c.ink : c.muted }]}>
                       {t('كل المدن', 'All Cities')}
                     </Text>
                   </Pressable>
@@ -916,9 +1081,9 @@ export function CustomerWorkspace({
                     <Pressable
                       key={z.id}
                       onPress={() => setSelectedZoneId(z.id)}
-                      style={[styles.zoneChip, selectedZoneId === z.id && styles.zoneChipActive]}
+                      style={[styles.zoneChip, { backgroundColor: c.card, borderColor: c.borderStrong }, selectedZoneId === z.id && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                     >
-                      <Text style={[styles.zoneChipText, selectedZoneId === z.id && styles.zoneChipTextActive]}>
+                      <Text style={[styles.zoneChipText, { color: selectedZoneId === z.id ? c.ink : c.muted }]}>
                         {z.city}
                       </Text>
                     </Pressable>
@@ -927,7 +1092,6 @@ export function CustomerWorkspace({
               ) : null}
             </View>
 
-            {/* Active Promos / Coupons */}
             {coupons.length > 0 || promos.length > 0 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
                 {coupons.map((cp) => (
@@ -938,9 +1102,9 @@ export function CustomerWorkspace({
                       setAppliedCoupon(cp.code);
                       setBannerSuccess(t(`تم تفعيل كود الخصم ${cp.code} وتطبيقه على السلة`, `Coupon ${cp.code} activated in Cart`));
                     }}
-                    style={styles.couponCard}
+                    style={[styles.couponCard, { backgroundColor: c.obsidian, borderColor: c.gold }]}
                   >
-                    <Text style={styles.couponCode}>{cp.code}</Text>
+                    <Text style={[styles.couponCode, { color: c.goldBright }]}>{cp.code}</Text>
                     <Text style={styles.couponDesc}>
                       {cp.discountType === 'PERCENT' ? `${cp.discountValue}%` : formatYER(cp.discountValue, lang)} {t('خصم · اضغط للتطبيق', 'OFF · Tap to apply')}
                     </Text>
@@ -949,51 +1113,58 @@ export function CustomerWorkspace({
               </ScrollView>
             ) : null}
 
-            {/* Store Grid */}
-            <Text style={styles.sectionHeading}>
+            <Text style={[styles.sectionHeading, { color: c.ink }]}>
               {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
             </Text>
 
             {displayedStores.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('لا توجد متاجر مطابقة للبحث الحالي.', 'No stores match the current filter.')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد متاجر مطابقة للبحث الحالي.', 'No stores match the current filter.')}</Text>
               </View>
             ) : (
               <View style={styles.listGap}>
                 {displayedStores.map((store) => {
                   const isFav = favorites.some((f) => f.id === store.id);
-                  const etaMin = Math.max(15, Number(store.prepTimeMins || 20));
+                  const etaMin = Math.max(15, Number(store.estimatedTotalMins ?? store.prepTimeMins ?? 20));
+                  const busyLabel =
+                    store.busynessStatus === 'PEAK'
+                      ? t('ضغط طلبات مرتفع', 'Peak Load')
+                      : store.busynessStatus === 'BUSY'
+                        ? t('مزدحم', 'Busy')
+                        : t('عادي', 'Normal');
+                  const busyColor = store.busynessStatus === 'PEAK' ? c.danger : store.busynessStatus === 'BUSY' ? c.warning : c.success;
                   return (
-                    <Pressable key={store.id} onPress={() => openStore(store.slug)} style={styles.storeCard}>
+                    <Pressable key={store.id} onPress={() => openStore(store.slug)} style={[styles.storeCard, { backgroundColor: c.card, borderColor: c.border }]}>
                       <View style={styles.storeImgWrap}>
                         <Image source={resolveCatalogImage(store.imageUrl, store.type)} style={styles.storeCardImg} />
                         <Pressable onPress={() => toggleFavorite(store.id)} style={styles.favFloat}>
-                          <Text style={[styles.favFloatText, isFav && { color: COLORS.danger }]}>{isFav ? '♥' : '♡'}</Text>
+                          <Text style={[styles.favFloatText, isFav && { color: c.danger }]}>{isFav ? '♥' : '♡'}</Text>
                         </Pressable>
-                        <View style={styles.etaBadge}>
-                          <Text style={styles.etaBadgeText}>
-                            ⚡ {etaMin}-{etaMin + 12} {t('د · ضمان الموعد', 'm · On-Time')}
+                        <View style={[styles.etaBadge, { borderColor: c.gold }]}>
+                          <Text style={[styles.etaBadgeText, { color: c.goldBright }]}>
+                            ⚡ {etaMin}-{etaMin + 10} {t('د', 'm')}
                           </Text>
                         </View>
                       </View>
                       <View style={styles.storeCardBody}>
                         <View style={styles.storeMetaRow}>
-                          <Text style={styles.cityTag}>{store.city}</Text>
-                          <Text style={styles.ratingTag}>★ {store.ratingAvg}</Text>
-                          <Text style={[styles.openTag, (!store.isOpen || store.isTemporarilyClosed) && { color: COLORS.danger }]}>
+                          <Text style={[styles.cityTag, { color: c.muted }]}>{store.city}</Text>
+                          <Text style={[styles.ratingTag, { color: c.goldTextOnBg }]}>★ {store.ratingAvg}</Text>
+                          <Text style={[styles.openTag, { color: store.isOpen && !store.isTemporarilyClosed ? c.success : c.danger }]}>
                             {store.isOpen && !store.isTemporarilyClosed ? t('مفتوح الآن', 'Open') : t('مغلق', 'Closed')}
                           </Text>
+                          <Text style={[styles.busyTag, { color: busyColor }]}>• {busyLabel}</Text>
                         </View>
-                        <Text style={styles.storeCardTitle}>{isAr ? store.nameAr : store.nameEn}</Text>
-                        <Text style={styles.descText} numberOfLines={2}>
+                        <Text style={[styles.storeCardTitle, { color: c.ink }]}>{isAr ? store.nameAr : store.nameEn}</Text>
+                        <Text style={[styles.descText, { color: c.muted }]} numberOfLines={2}>
                           {isAr ? store.descriptionAr : store.descriptionEn}
                         </Text>
-                        <View style={styles.storeFooter}>
-                          <Text style={styles.feeLabel}>
+                        <View style={[styles.storeFooter, { borderTopColor: c.cardAlt }]}>
+                          <Text style={[styles.feeLabel, { color: c.muted }]}>
                             {t('التوصيل', 'Fee')}: {formatYER(store.deliveryFee, lang)} · {t('أدنى طلب', 'Min')}: {formatYER(store.minOrderAmount, lang)}
                           </Text>
-                          <View style={styles.browsePill}>
-                            <Text style={styles.browsePillText}>{t('تصفح القائمة', 'Menu')}</Text>
+                          <View style={[styles.browsePill, { backgroundColor: c.obsidian }]}>
+                            <Text style={[styles.browsePillText, { color: c.goldBright }]}>{t('تصفح القائمة', 'Menu')}</Text>
                           </View>
                         </View>
                       </View>
@@ -1006,55 +1177,59 @@ export function CustomerWorkspace({
         ) : tab === 'cart' ? (
           /* CART & CHECKOUT */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Text style={styles.sectionHeading}>{t('سلة المشتريات وإتمام الطلب', 'Cart & Checkout')}</Text>
+            <Text style={[styles.sectionHeading, { color: c.ink }]}>{t('سلة المشتريات وإتمام الطلب', 'Cart & Checkout')}</Text>
             {cart.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('سلة المشتريات فارغة حالياً.', 'Your shopping cart is empty.')}</Text>
-                <Pressable onPress={() => setTab('home')} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('استعراض المطاعم والمتاجر', 'Browse Stores')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('سلة المشتريات فارغة حالياً.', 'Your shopping cart is empty.')}</Text>
+                <Pressable onPress={() => setTab('home')} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('استعراض المطاعم والمتاجر', 'Browse Stores')}</Text>
                 </Pressable>
               </View>
             ) : (
               <View style={styles.listGap}>
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>
                     {t('الطلب من:', 'Ordering from:')} {isAr ? cart[0].store.nameAr : cart[0].store.nameEn}
                   </Text>
                   {cart.map((line, idx) => (
-                    <View key={`${line.product.id}-${idx}`} style={styles.cartRow}>
+                    <View key={`${line.product.id}-${idx}`} style={[styles.cartRow, { borderBottomColor: c.cardAlt }]}>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.productName}>{isAr ? line.product.nameAr : line.product.nameEn}</Text>
-                        <Text style={styles.mutedText}>{formatYER(line.product.price, lang)}</Text>
+                        <Text style={[styles.productName, { color: c.ink }]}>{isAr ? line.product.nameAr : line.product.nameEn}</Text>
+                        <Text style={[styles.mutedText, { color: c.muted }]}>{formatYER(line.product.price, lang)}</Text>
                       </View>
                       <View style={styles.qtyRow}>
-                        <Pressable onPress={() => updateCartQty(idx, -1)} style={styles.qtyBtn}>
-                          <Text style={styles.qtyBtnText}>−</Text>
+                        <Pressable onPress={() => updateCartQty(idx, -1)} style={[styles.qtyBtn, { backgroundColor: c.cardAlt }]}>
+                          <Text style={[styles.qtyBtnText, { color: c.ink }]}>−</Text>
                         </Pressable>
-                        <Text style={styles.qtyVal}>{line.quantity}</Text>
-                        <Pressable onPress={() => updateCartQty(idx, 1)} style={styles.qtyBtn}>
-                          <Text style={styles.qtyBtnText}>+</Text>
+                        <Text style={[styles.qtyVal, { color: c.ink }]}>{line.quantity}</Text>
+                        <Pressable onPress={() => updateCartQty(idx, 1)} style={[styles.qtyBtn, { backgroundColor: c.cardAlt }]}>
+                          <Text style={[styles.qtyBtnText, { color: c.ink }]}>+</Text>
                         </Pressable>
                       </View>
                     </View>
                   ))}
                 </View>
 
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>{t('عنوان التوصيل', 'Delivery Address')}</Text>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>{t('عنوان التوصيل', 'Delivery Address')}</Text>
                   {addresses.map((addr) => (
                     <Pressable
                       key={addr.id}
                       onPress={() => setSelectedAddressId(addr.id)}
-                      style={[styles.addrOption, selectedAddressId === addr.id && styles.addrOptionActive]}
+                      style={[
+                        styles.addrOption,
+                        { borderColor: c.border, backgroundColor: c.cardAlt },
+                        selectedAddressId === addr.id && { borderColor: c.gold, backgroundColor: c.goldSoft },
+                      ]}
                     >
-                      <Text style={styles.addrTitle}>
+                      <Text style={[styles.addrTitle, { color: c.ink }]}>
                         {addr.label} — {addr.city} / {addr.district}
                       </Text>
-                      <Text style={styles.mutedText}>{addr.street}</Text>
+                      <Text style={[styles.mutedText, { color: c.muted }]}>{addr.street}</Text>
                     </Pressable>
                   ))}
                   <Pressable onPress={() => setSelectedAddressId(null)} style={styles.linkBtn}>
-                    <Text style={styles.linkGold}>+ {t('إدخال عنوان جديد أو تحديد موقعي GPS', 'Use custom address or current GPS')}</Text>
+                    <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>+ {t('إدخال عنوان جديد أو تحديد موقعي', 'Use custom address or current GPS')}</Text>
                   </Pressable>
                   {!selectedAddressId ? (
                     <View style={styles.listGap}>
@@ -1062,22 +1237,25 @@ export function CustomerWorkspace({
                         value={inlineAddr.city}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, city: v })}
                         placeholder={t('المدينة', 'City')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <TextInput
                         value={inlineAddr.district}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, district: v })}
                         placeholder={t('الحي', 'District')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <TextInput
                         value={inlineAddr.street}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, street: v })}
                         placeholder={t('الشارع / أقرب معلم', 'Street / Landmark')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
-                      <Pressable onPress={useCurrentGpsForAddress} style={styles.secondaryBtn}>
-                        <Text style={styles.secondaryBtnText}>
+                      <Pressable onPress={useCurrentGpsForAddress} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                        <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
                           {t(`التقاط إحداثياتي الحالية (${inlineAddr.lat.toFixed(4)}, ${inlineAddr.lng.toFixed(4)})`, `Capture GPS (${inlineAddr.lat.toFixed(4)}, ${inlineAddr.lng.toFixed(4)})`)}
                         </Text>
                       </Pressable>
@@ -1085,22 +1263,22 @@ export function CustomerWorkspace({
                   ) : null}
                 </View>
 
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>{t('الدفع وكود الخصم', 'Payment & Promo Code')}</Text>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>{t('الدفع وكود الخصم', 'Payment & Promo Code')}</Text>
                   <View style={styles.payRow}>
                     <Pressable
                       onPress={() => setPaymentMethod('COD')}
-                      style={[styles.payChip, paymentMethod === 'COD' && styles.payChipActive]}
+                      style={[styles.payChip, { borderColor: c.borderStrong }, paymentMethod === 'COD' && { backgroundColor: c.obsidian, borderColor: c.obsidian }]}
                     >
-                      <Text style={[styles.payChipText, paymentMethod === 'COD' && styles.payChipTextActive]}>
+                      <Text style={[styles.payChipText, { color: paymentMethod === 'COD' ? c.goldBright : c.ink }]}>
                         {t('الدفع عند الاستلام', 'Cash on Delivery')}
                       </Text>
                     </Pressable>
                     <Pressable
                       onPress={() => setPaymentMethod('WALLET')}
-                      style={[styles.payChip, paymentMethod === 'WALLET' && styles.payChipActive]}
+                      style={[styles.payChip, { borderColor: c.borderStrong }, paymentMethod === 'WALLET' && { backgroundColor: c.obsidian, borderColor: c.obsidian }]}
                     >
-                      <Text style={[styles.payChipText, paymentMethod === 'WALLET' && styles.payChipTextActive]}>
+                      <Text style={[styles.payChipText, { color: paymentMethod === 'WALLET' ? c.goldBright : c.ink }]}>
                         {t('المحفظة', 'Wallet')} ({formatYER(wallet?.balance ?? 0, lang)})
                       </Text>
                     </Pressable>
@@ -1109,25 +1287,25 @@ export function CustomerWorkspace({
                   <View style={styles.payRow}>
                     <Pressable
                       onPress={() => setDeliveryPref('HAND_TO_ME')}
-                      style={[styles.zoneChip, deliveryPref === 'HAND_TO_ME' && styles.zoneChipActive, { flex: 1, alignItems: 'center' }]}
+                      style={[styles.zoneChip, { borderColor: c.borderStrong, flex: 1, alignItems: 'center' }, deliveryPref === 'HAND_TO_ME' && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                     >
-                      <Text style={[styles.zoneChipText, deliveryPref === 'HAND_TO_ME' && styles.zoneChipTextActive]}>
+                      <Text style={[styles.zoneChipText, { color: deliveryPref === 'HAND_TO_ME' ? c.ink : c.muted }]}>
                         {t('تسليم باليد', 'Hand to Me')}
                       </Text>
                     </Pressable>
                     <Pressable
                       onPress={() => setDeliveryPref('LEAVE_AT_DOOR')}
-                      style={[styles.zoneChip, deliveryPref === 'LEAVE_AT_DOOR' && styles.zoneChipActive, { flex: 1, alignItems: 'center' }]}
+                      style={[styles.zoneChip, { borderColor: c.borderStrong, flex: 1, alignItems: 'center' }, deliveryPref === 'LEAVE_AT_DOOR' && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                     >
-                      <Text style={[styles.zoneChipText, deliveryPref === 'LEAVE_AT_DOOR' && styles.zoneChipTextActive]}>
+                      <Text style={[styles.zoneChipText, { color: deliveryPref === 'LEAVE_AT_DOOR' ? c.ink : c.muted }]}>
                         {t('اتركه عند الباب', 'Leave at Door')}
                       </Text>
                     </Pressable>
                     <Pressable
                       onPress={() => setNoCutlery((v) => !v)}
-                      style={[styles.zoneChip, noCutlery && styles.zoneChipActive]}
+                      style={[styles.zoneChip, { borderColor: c.borderStrong }, noCutlery && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                     >
-                      <Text style={[styles.zoneChipText, noCutlery && styles.zoneChipTextActive]}>
+                      <Text style={[styles.zoneChipText, { color: noCutlery ? c.ink : c.muted }]}>
                         {t('بدون أدوات', 'No Cutlery')}
                       </Text>
                     </Pressable>
@@ -1138,22 +1316,23 @@ export function CustomerWorkspace({
                       value={couponInput}
                       onChangeText={setCouponInput}
                       autoCapitalize="characters"
-                      placeholder={t('كود الخصم (مثل MAWASIL15)', 'Coupon code (e.g. MAWASIL15)')}
-                      style={[styles.input, { flex: 1 }]}
+                      placeholder={t('كود الخصم (مثل WESAL15)', 'Coupon code (e.g. WESAL15)')}
+                      placeholderTextColor="#8E94A0"
+                      style={[styles.input, { flex: 1, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                     />
                     <Pressable
                       onPress={() => {
                         setAppliedCoupon(couponInput.trim().toUpperCase());
                       }}
-                      style={styles.secondaryBtn}
+                      style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}
                     >
-                      <Text style={styles.secondaryBtnText}>{t('تطبيق الكود', 'Apply')}</Text>
+                      <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('تطبيق الكود', 'Apply')}</Text>
                     </Pressable>
                   </View>
                   {quoteData?.pricing?.couponError ? (
-                    <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '700' }}>{quoteData.pricing.couponError}</Text>
+                    <Text style={{ color: c.danger, fontSize: 12, fontWeight: '700' }}>{quoteData.pricing.couponError}</Text>
                   ) : quoteData?.pricing?.couponApplied ? (
-                    <Text style={{ color: COLORS.success, fontSize: 12, fontWeight: '700' }}>
+                    <Text style={{ color: c.success, fontSize: 12, fontWeight: '700' }}>
                       ✓ {t(`تم تطبيق الكود وخصم ${formatYER(cartSummary.discount, lang)}`, `Coupon applied (-${formatYER(cartSummary.discount, lang)})`)}
                     </Text>
                   ) : null}
@@ -1162,38 +1341,39 @@ export function CustomerWorkspace({
                     value={orderNotes}
                     onChangeText={setOrderNotes}
                     placeholder={t('ملاحظات للمطعم أو المندوب', 'Delivery notes (optional)')}
-                    style={styles.input}
+                    placeholderTextColor="#8E94A0"
+                    style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                   />
 
-                  <View style={styles.summaryBlock}>
+                  <View style={[styles.summaryBlock, { borderTopColor: c.border }]}>
                     <View style={styles.summaryRow}>
-                      <Text style={styles.mutedText}>{t('المجموع الفرعي', 'Subtotal')}</Text>
-                      <Text style={styles.priceText}>{formatYER(cartSummary.subtotal, lang)}</Text>
+                      <Text style={[styles.mutedText, { color: c.muted }]}>{t('المجموع الفرعي', 'Subtotal')}</Text>
+                      <Text style={[styles.priceText, { color: c.ink }]}>{formatYER(cartSummary.subtotal, lang)}</Text>
                     </View>
                     <View style={styles.summaryRow}>
-                      <Text style={styles.mutedText}>
+                      <Text style={[styles.mutedText, { color: c.muted }]}>
                         {t('رسوم التوصيل', 'Delivery Fee')}
-                        {cartSummary.distanceKm ? ` (${cartSummary.distanceKm.toFixed(1)} كم)` : ''}
+                        {cartSummary.distanceKm ? ` (${cartSummary.distanceKm.toFixed(1)} ${t('كم', 'km')})` : ''}
                       </Text>
-                      <Text style={styles.priceText}>{formatYER(cartSummary.deliveryFee, lang)}</Text>
+                      <Text style={[styles.priceText, { color: c.ink }]}>{formatYER(cartSummary.deliveryFee, lang)}</Text>
                     </View>
                     {cartSummary.discount > 0 ? (
                       <View style={styles.summaryRow}>
-                        <Text style={{ color: COLORS.success, fontSize: 12, fontWeight: '700' }}>{t('الخصم الفوري', 'Promo Discount')}</Text>
-                        <Text style={{ color: COLORS.success, fontSize: 13, fontWeight: '800' }}>−{formatYER(cartSummary.discount, lang)}</Text>
+                        <Text style={{ color: c.success, fontSize: 12, fontWeight: '700' }}>{t('الخصم الفوري', 'Promo Discount')}</Text>
+                        <Text style={{ color: c.success, fontSize: 13, fontWeight: '800' }}>−{formatYER(cartSummary.discount, lang)}</Text>
                       </View>
                     ) : null}
                     <View style={styles.summaryRow}>
-                      <Text style={styles.cardTitle}>{t('الإجمالي النهائي', 'Final Total')}</Text>
-                      <Text style={styles.totalGold}>{formatYER(cartSummary.total, lang)}</Text>
+                      <Text style={[styles.cardTitle, { color: c.ink }]}>{t('الإجمالي النهائي', 'Final Total')}</Text>
+                      <Text style={[styles.totalGold, { color: c.goldTextOnBg }]}>{formatYER(cartSummary.total, lang)}</Text>
                     </View>
                   </View>
 
-                  <Pressable onPress={placeOrder} disabled={placingOrder} style={styles.primaryBtn}>
+                  <Pressable onPress={placeOrder} disabled={placingOrder} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
                     {placingOrder ? (
-                      <ActivityIndicator color={COLORS.obsidian} />
+                      <ActivityIndicator color={c.obsidian} />
                     ) : (
-                      <Text style={styles.primaryBtnText}>
+                      <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>
                         {user ? t('تأكيد وإرسال الطلب الآن', 'Confirm & Place Order') : t('سجل دخولك لإتمام الطلب', 'Sign In to Checkout')}
                       </Text>
                     )}
@@ -1209,17 +1389,17 @@ export function CustomerWorkspace({
             contentContainerStyle={styles.scrollPad}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refreshAll(); }} />}
           >
-            <Text style={styles.sectionHeading}>{t('طلباتي وتتبع التوصيل', 'My Orders & Live Tracking')}</Text>
+            <Text style={[styles.sectionHeading, { color: c.ink }]}>{t('طلباتي وتتبع التوصيل', 'My Orders & Live Tracking')}</Text>
             {!user ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('سجل الدخول لمتابعة طلباتك المباشرة ورمز التسليم.', 'Sign in to view active orders and OTP codes.')}</Text>
-                <Pressable onPress={() => setShowAuthModal(true)} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('تسجيل الدخول / حساب جديد', 'Sign In / Register')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('سجل الدخول لمتابعة طلباتك المباشرة ورمز التسليم.', 'Sign in to view active orders and OTP codes.')}</Text>
+                <Pressable onPress={() => setShowAuthModal(true)} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('تسجيل الدخول / حساب جديد', 'Sign In / Register')}</Text>
                 </Pressable>
               </View>
             ) : orders.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('لا توجد طلبات حتى الآن.', 'No orders placed yet.')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد طلبات حتى الآن.', 'No orders placed yet.')}</Text>
               </View>
             ) : (
               <View style={styles.listGap}>
@@ -1234,16 +1414,18 @@ export function CustomerWorkspace({
                           ? 4
                           : 0;
                   return (
-                    <Pressable key={ord.id} onPress={() => openOrderDetails(ord)} style={styles.card}>
+                    <Pressable key={ord.id} onPress={() => openOrderDetails(ord)} style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
                       <View style={styles.orderHeader}>
-                        <Text style={styles.orderNum}>#{ord.orderNumber}</Text>
-                        <Text style={styles.statusBadge}>{isAr ? STATUS_AR[ord.status] || ord.status : ord.status}</Text>
+                        <Text style={[styles.orderNum, { color: c.ink }]}>#{ord.orderNumber}</Text>
+                        <Text style={[styles.statusBadge, { color: c.goldTextOnBg, backgroundColor: c.goldSoft }]}>
+                          {isAr ? STATUS_AR[ord.status] || ord.status : ord.status}
+                        </Text>
                       </View>
-                      <Text style={styles.cardTitle}>
-                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('متجر مواصل', 'MAWASIL Store')}
+                      <Text style={[styles.cardTitle, { color: c.ink }]}>
+                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('متجر وِصَال', 'WESAL Store')}
                       </Text>
                       {stepIdx > 0 ? (
-                        <View style={styles.stepperRow}>
+                        <View style={[styles.stepperRow, { backgroundColor: c.cardAlt }]}>
                           {[
                             t('تأكيد', 'Confirmed'),
                             t('تحضير', 'Prep'),
@@ -1253,26 +1435,26 @@ export function CustomerWorkspace({
                             const filled = idx + 1 <= stepIdx;
                             return (
                               <View key={lbl} style={styles.stepItem}>
-                                <View style={[styles.stepDot, filled && styles.stepDotFilled]} />
-                                <Text style={[styles.stepText, filled && styles.stepTextFilled]}>{lbl}</Text>
+                                <View style={[styles.stepDot, { backgroundColor: filled ? c.gold : c.borderStrong }]} />
+                                <Text style={[styles.stepText, { color: filled ? c.ink : c.muted }]}>{lbl}</Text>
                               </View>
                             );
                           })}
                         </View>
                       ) : null}
-                      <Text style={styles.mutedText}>
+                      <Text style={[styles.mutedText, { color: c.muted }]}>
                         {formatYER(ord.totalAmount, lang)} · {ord.paymentMethod}
                       </Text>
                       {ord.deliveryOtpCode && ord.status !== 'DELIVERED' && ord.status !== 'CANCELLED' ? (
-                        <View style={styles.otpBox}>
-                          <Text style={styles.otpLabel}>{t('رمز تأكيد التسليم للمندوب:', 'Delivery Verification OTP:')}</Text>
-                          <Text style={styles.otpValue}>{ord.deliveryOtpCode}</Text>
+                        <View style={[styles.otpBox, { backgroundColor: c.goldSoft, borderColor: c.gold }]}>
+                          <Text style={[styles.otpLabel, { color: c.ink }]}>{t('رمز تأكيد التسليم للمندوب:', 'Delivery Verification OTP:')}</Text>
+                          <Text style={[styles.otpValue, { color: c.obsidian }]}>{ord.deliveryOtpCode}</Text>
                         </View>
                       ) : null}
-                      <View style={styles.storeFooter}>
-                        <Text style={styles.linkGold}>{t('التفاصيل والتتبع ←', 'Details & Track →')}</Text>
-                        <Pressable onPress={() => handleReorder(ord.id)} style={styles.browsePill}>
-                          <Text style={styles.browsePillText}>{t('إعادة الطلب ↻', 'Reorder ↻')}</Text>
+                      <View style={[styles.storeFooter, { borderTopColor: c.cardAlt }]}>
+                        <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>{t('التفاصيل والتتبع ←', 'Details & Track →')}</Text>
+                        <Pressable onPress={() => handleReorder(ord.id)} style={[styles.browsePill, { backgroundColor: c.obsidian }]}>
+                          <Text style={[styles.browsePillText, { color: c.goldBright }]}>{t('إعادة الطلب ↻', 'Reorder ↻')}</Text>
                         </Pressable>
                       </View>
                     </Pressable>
@@ -1284,30 +1466,30 @@ export function CustomerWorkspace({
         ) : tab === 'favorites' ? (
           /* FAVORITES TAB */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Text style={styles.sectionHeading}>{t('المتاجر المفضلة', 'Favorite Stores')}</Text>
+            <Text style={[styles.sectionHeading, { color: c.ink }]}>{t('المتاجر المفضلة', 'Favorite Stores')}</Text>
             {!user ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('سجل الدخول لحفظ متاجرك ومطاعمك المفضلة.', 'Sign in to save favorite stores.')}</Text>
-                <Pressable onPress={() => setShowAuthModal(true)} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('تسجيل الدخول', 'Sign In')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('سجل الدخول لحفظ متاجرك ومطاعمك المفضلة.', 'Sign in to save favorite stores.')}</Text>
+                <Pressable onPress={() => setShowAuthModal(true)} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('تسجيل الدخول', 'Sign In')}</Text>
                 </Pressable>
               </View>
             ) : favorites.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('لم تضف أي متجر إلى المفضلة بعد.', 'No favorite stores added yet.')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لم تضف أي متجر إلى المفضلة بعد.', 'No favorite stores added yet.')}</Text>
               </View>
             ) : (
               <View style={styles.listGap}>
                 {favorites.map((st) => (
-                  <Pressable key={st.id} onPress={() => openStore(st.slug)} style={styles.productCard}>
+                  <Pressable key={st.id} onPress={() => openStore(st.slug)} style={[styles.productCard, { backgroundColor: c.card, borderColor: c.border }]}>
                     <Image source={resolveCatalogImage(st.imageUrl, st.type)} style={styles.productImg} />
                     <View style={styles.productInfo}>
-                      <Text style={styles.productName}>{isAr ? st.nameAr : st.nameEn}</Text>
-                      <Text style={styles.mutedText}>
+                      <Text style={[styles.productName, { color: c.ink }]}>{isAr ? st.nameAr : st.nameEn}</Text>
+                      <Text style={[styles.mutedText, { color: c.muted }]}>
                         {st.city} · ★ {st.ratingAvg}
                       </Text>
                       <Pressable onPress={() => toggleFavorite(st.id)} style={{ marginTop: 6 }}>
-                        <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '700' }}>
+                        <Text style={{ color: c.danger, fontSize: 12, fontWeight: '700' }}>
                           {t('إزالة من المفضلة', 'Remove')}
                         </Text>
                       </Pressable>
@@ -1320,22 +1502,22 @@ export function CustomerWorkspace({
         ) : (
           /* ACCOUNT & WALLET & BIOMETRICS & TICKETS */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Text style={styles.sectionHeading}>{t('حسابي والمحفظة والأمان', 'Account, Wallet & Security')}</Text>
+            <Text style={[styles.sectionHeading, { color: c.ink }]}>{t('حسابي والمحفظة والأمان', 'Account, Wallet & Security')}</Text>
             {!user ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.mutedText}>{t('سجل الدخول للوصول للمحفظة والعناوين والبصمة وتذاكر الدعم.', 'Sign in to manage wallet, addresses, biometrics & support.')}</Text>
-                <Pressable onPress={() => setShowAuthModal(true)} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('دخول / إنشاء حساب عميل', 'Sign In / Register Customer')}</Text>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('سجل الدخول للوصول للمحفظة والعناوين والبصمة وتذاكر الدعم.', 'Sign in to manage wallet, addresses, biometrics & support.')}</Text>
+                <Pressable onPress={() => setShowAuthModal(true)} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('دخول / إنشاء حساب عميل', 'Sign In / Register Customer')}</Text>
                 </Pressable>
               </View>
             ) : (
               <View style={styles.listGap}>
-                <View style={styles.card}>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
                   <View style={styles.orderHeader}>
                     <View>
-                      <Text style={styles.cardTitle}>{user.fullName}</Text>
-                      <Text style={styles.mutedText}>{user.email}</Text>
-                      {user.phone ? <Text style={styles.mutedText}>{user.phone}</Text> : null}
+                      <Text style={[styles.cardTitle, { color: c.ink }]}>{user.fullName}</Text>
+                      <Text style={[styles.mutedText, { color: c.muted }]}>{user.email}</Text>
+                      {user.phone ? <Text style={[styles.mutedText, { color: c.muted }]}>{user.phone}</Text> : null}
                     </View>
                     <Pressable
                       onPress={() => {
@@ -1343,7 +1525,7 @@ export function CustomerWorkspace({
                         setEditingProfile((v) => !v);
                       }}
                     >
-                      <Text style={styles.linkGold}>{editingProfile ? t('إلغاء', 'Cancel') : t('تعديل', 'Edit')}</Text>
+                      <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>{editingProfile ? t('إلغاء', 'Cancel') : t('تعديل', 'Edit')}</Text>
                     </Pressable>
                   </View>
                   {editingProfile ? (
@@ -1352,25 +1534,26 @@ export function CustomerWorkspace({
                         value={profileForm.fullName}
                         onChangeText={(v) => setProfileForm({ ...profileForm, fullName: v })}
                         placeholder={t('الاسم الكامل', 'Full Name')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <TextInput
                         value={profileForm.phone}
                         onChangeText={(v) => setProfileForm({ ...profileForm, phone: v })}
                         placeholder={t('رقم الجوال', 'Phone')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
-                      <Pressable onPress={saveProfileEdits} style={styles.primaryBtn}>
-                        <Text style={styles.primaryBtnText}>{t('حفظ التعديلات', 'Save Profile')}</Text>
+                      <Pressable onPress={saveProfileEdits} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                        <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('حفظ التعديلات بالتحقق الآمن', 'Verify & Save Profile')}</Text>
                       </Pressable>
                     </View>
                   ) : null}
                 </View>
 
-                {/* Wallet */}
-                <View style={styles.walletCard}>
-                  <Text style={styles.walletLabel}>{t('رصيد محفظة مواصل', 'MAWASIL Wallet Balance')}</Text>
-                  <Text style={styles.walletBalance}>{formatYER(wallet?.balance ?? 0, lang)}</Text>
+                <View style={[styles.walletCard, { backgroundColor: c.obsidian }]}>
+                  <Text style={styles.walletLabel}>{t('رصيد محفظة وِصَال', 'WESAL Wallet Balance')}</Text>
+                  <Text style={[styles.walletBalance, { color: c.goldBright }]}>{formatYER(wallet?.balance ?? 0, lang)}</Text>
                   {walletTxs.slice(0, 3).map((tx) => (
                     <Text key={tx.id} style={styles.walletTx}>
                       {tx.type}: {formatYER(tx.amount, lang)} — {tx.note}
@@ -1378,27 +1561,25 @@ export function CustomerWorkspace({
                   ))}
                 </View>
 
-                {/* Biometric Lock */}
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>{t('أمان البصمة وحفظ الدخول', 'Biometric Security Lock')}</Text>
-                  <Text style={styles.mutedText}>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>{t('أمان البصمة وحفظ الدخول', 'Biometric Security Lock')}</Text>
+                  <Text style={[styles.mutedText, { color: c.muted }]}>
                     {bioAvail?.enrolledCred
                       ? t('البصمة مفعّلة لهذا الجهاز لتسجيل الدخول الفوري واستعادة كلمة المرور.', 'Fingerprint / Face ID is active on this device.')
                       : t('فعّل البصمة للدخول السريع دون إعادة كتابة كلمة المرور.', 'Enable Fingerprint / Face ID for instant sign-in.')}
                   </Text>
-                  <Pressable onPress={handleToggleBiometric} style={styles.secondaryBtn}>
-                    <Text style={styles.secondaryBtnText}>
+                  <Pressable onPress={handleToggleBiometric} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                    <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
                       {bioAvail?.enrolledCred ? t('إلغاء ربط البصمة', 'Disable Biometrics') : t('تفعيل الدخول بالبصمة الآن', 'Enable Biometrics Now')}
                     </Text>
                   </Pressable>
                 </View>
 
-                {/* Saved Addresses */}
-                <View style={styles.card}>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
                   <View style={styles.orderHeader}>
-                    <Text style={styles.cardTitle}>{t('عناوين التوصيل المحفوظة', 'Saved Addresses')} ({addresses.length})</Text>
+                    <Text style={[styles.cardTitle, { color: c.ink }]}>{t('عناوين التوصيل المحفوظة', 'Saved Addresses')} ({addresses.length})</Text>
                     <Pressable onPress={() => setAddrFormVisible((v) => !v)}>
-                      <Text style={styles.linkGold}>+ {t('جديد', 'Add')}</Text>
+                      <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>+ {t('جديد', 'Add')}</Text>
                     </Pressable>
                   </View>
                   {addrFormVisible ? (
@@ -1407,93 +1588,107 @@ export function CustomerWorkspace({
                         value={inlineAddr.label}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, label: v })}
                         placeholder={t('الاسم (المنزل / العمل)', 'Label (Home / Office)')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <TextInput
                         value={inlineAddr.city}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, city: v })}
                         placeholder={t('المدينة', 'City')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <TextInput
                         value={inlineAddr.district}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, district: v })}
                         placeholder={t('الحي', 'District')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <TextInput
                         value={inlineAddr.street}
                         onChangeText={(v) => setInlineAddr({ ...inlineAddr, street: v })}
                         placeholder={t('الشارع', 'Street')}
-                        style={styles.input}
+                        placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
-                      <Pressable onPress={useCurrentGpsForAddress} style={styles.secondaryBtn}>
-                        <Text style={styles.secondaryBtnText}>{t('تحديث إحداثيات GPS الحالية', 'Update GPS Coordinates')}</Text>
+                      <Pressable onPress={useCurrentGpsForAddress} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                        <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('تحديث إحداثيات GPS الحالية', 'Update GPS Coordinates')}</Text>
                       </Pressable>
-                      <Pressable onPress={saveNewAddress} style={styles.primaryBtn}>
-                        <Text style={styles.primaryBtnText}>{t('حفظ العنوان', 'Save Address')}</Text>
+                      <Pressable onPress={saveNewAddress} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                        <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('حفظ العنوان', 'Save Address')}</Text>
                       </Pressable>
                     </View>
                   ) : null}
                   {addresses.map((a) => (
-                    <View key={a.id} style={[styles.addrOption, selectedAddressId === a.id && styles.addrOptionActive]}>
+                    <View
+                      key={a.id}
+                      style={[
+                        styles.addrOption,
+                        { borderColor: c.border, backgroundColor: c.cardAlt },
+                        selectedAddressId === a.id && { borderColor: c.gold, backgroundColor: c.goldSoft },
+                      ]}
+                    >
                       <View style={styles.orderHeader}>
                         <Pressable onPress={() => setSelectedAddressId(a.id)} style={{ flex: 1 }}>
-                          <Text style={styles.addrTitle}>{a.label} — {a.city}</Text>
-                          <Text style={styles.mutedText}>{a.district} / {a.street}</Text>
+                          <Text style={[styles.addrTitle, { color: c.ink }]}>{a.label} — {a.city}</Text>
+                          <Text style={[styles.mutedText, { color: c.muted }]}>{a.district} / {a.street}</Text>
                         </Pressable>
                         <Pressable onPress={() => deleteAddress(a.id)}>
-                          <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '700' }}>{t('حذف', 'Remove')}</Text>
+                          <Text style={{ color: c.danger, fontSize: 12, fontWeight: '700' }}>{t('حذف', 'Remove')}</Text>
                         </Pressable>
                       </View>
                     </View>
                   ))}
                 </View>
 
-                {/* Support Tickets */}
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>{t('الدعم الفني والتذاكر', 'Customer Support Tickets')}</Text>
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>{t('الدعم الفني والتواصل المباشر', 'Technical Support & Contact')}</Text>
+                  <Text style={[styles.mutedText, { color: c.muted, lineHeight: 19 }]}>
+                    {isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}
+                  </Text>
+                  <View style={styles.payRow}>
+                    <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})} style={[styles.payChip, { borderColor: c.gold }]}>
+                      <Text style={[styles.payChipText, { color: c.ink }]}>📞 {SUPPORT_PHONE}</Text>
+                    </Pressable>
+                    <Pressable onPress={() => Linking.openURL(SUPPORT_WHATSAPP).catch(() => {})} style={[styles.payChip, { borderColor: c.success }]}>
+                      <Text style={[styles.payChipText, { color: c.success }]}>{t('واتساب الدعم', 'WhatsApp')}</Text>
+                    </Pressable>
+                  </View>
+
+                  {ticketForm.orderId ? (
+                    <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
+                      {t(`مرتبطة بالطلب رقم #${ticketForm.orderId}`, `Linked to Order #${ticketForm.orderId}`)}
+                    </Text>
+                  ) : null}
                   <TextInput
                     value={ticketForm.subject}
                     onChangeText={(v) => setTicketForm({ ...ticketForm, subject: v })}
                     placeholder={t('موضوع التذكرة', 'Subject')}
-                    style={styles.input}
+                    placeholderTextColor="#8E94A0"
+                    style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                   />
                   <TextInput
                     value={ticketForm.message}
                     onChangeText={(v) => setTicketForm({ ...ticketForm, message: v })}
                     placeholder={t('اكتب تفاصيل استفسارك هنا...', 'Describe your issue or inquiry...')}
+                    placeholderTextColor="#8E94A0"
                     multiline
-                    style={[styles.input, { minHeight: 70 }]}
+                    style={[styles.input, { minHeight: 70, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                   />
-                  <Pressable onPress={submitSupportTicket} style={styles.secondaryBtn}>
-                    <Text style={styles.secondaryBtnText}>{t('إرسال تذكرة دعم', 'Submit Support Ticket')}</Text>
+                  <Pressable onPress={submitSupportTicket} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                    <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إرسال تذكرة دعم', 'Submit Support Ticket')}</Text>
                   </Pressable>
                   {tickets.slice(0, 3).map((tk) => (
-                    <View key={tk.id} style={styles.ticketRow}>
-                      <Text style={styles.addrTitle}>#{tk.id} {tk.subject} ({tk.status})</Text>
-                      {tk.adminReply ? <Text style={styles.okBannerText}>{t('رد الدعم:', 'Reply:')} {tk.adminReply}</Text> : null}
+                    <View key={tk.id} style={[styles.ticketRow, { borderTopColor: c.cardAlt }]}>
+                      <Text style={[styles.addrTitle, { color: c.ink }]}>#{tk.id} {tk.subject} ({tk.status})</Text>
+                      {tk.adminReply ? <Text style={[styles.okBannerText, { color: c.success }]}>{t('رد الدعم:', 'Reply:')} {tk.adminReply}</Text> : null}
                     </View>
                   ))}
                 </View>
 
-                {/* Notifications */}
-                {notifications.length > 0 ? (
-                  <View style={styles.card}>
-                    <Text style={styles.cardTitle}>{t('أحدث الإشعارات', 'Recent Notifications')}</Text>
-                    {notifications.slice(0, 5).map((n) => (
-                      <Pressable key={n.id} onPress={() => markNotifRead(n.id)} style={styles.ticketRow}>
-                        <Text style={[styles.addrTitle, !n.isRead && { color: COLORS.gold }]}>
-                          {!n.isRead ? '● ' : ''}{isAr ? n.titleAr : n.titleEn}
-                        </Text>
-                        <Text style={styles.mutedText}>{isAr ? n.bodyAr : n.bodyEn}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                ) : null}
-
-                <Pressable onPress={onLogout} style={styles.logoutBtn}>
-                  <Text style={styles.logoutBtnText}>{t('تسجيل الخروج من الحساب', 'Sign Out')}</Text>
+                <Pressable onPress={onLogout} style={[styles.logoutBtn, { backgroundColor: c.dangerBg }]}>
+                  <Text style={[styles.logoutBtnText, { color: c.danger }]}>{t('تسجيل الخروج من الحساب', 'Sign Out')}</Text>
                 </Pressable>
               </View>
             )}
@@ -1502,10 +1697,10 @@ export function CustomerWorkspace({
       </View>
 
       {/* Bottom Tab Navigation */}
-      <View style={styles.tabBar}>
+      <View style={[styles.tabBar, { backgroundColor: c.tabBg, borderTopColor: c.border }]}>
         {(
           [
-            { key: 'home', ar: 'الرئيسية', en: 'Stores' },
+            { key: 'home', ar: 'الرئيسية', en: 'Home' },
             { key: 'cart', ar: `السلة (${totalCartCount})`, en: `Cart (${totalCartCount})` },
             { key: 'orders', ar: 'طلباتي', en: 'Orders' },
             { key: 'favorites', ar: 'المفضلة', en: 'Saved' },
@@ -1520,9 +1715,9 @@ export function CustomerWorkspace({
                 setSelectedStoreSlug(null);
                 setTab(item.key);
               }}
-              style={[styles.tabBtn, active && styles.tabBtnActive]}
+              style={[styles.tabBtn, active && { backgroundColor: c.obsidian }]}
             >
-              <Text style={[styles.tabBtnText, active && styles.tabBtnTextActive]}>
+              <Text style={[styles.tabBtnText, { color: active ? c.goldBright : c.muted }]}>
                 {isAr ? item.ar : item.en}
               </Text>
             </Pressable>
@@ -1530,17 +1725,148 @@ export function CustomerWorkspace({
         })}
       </View>
 
-      {/* Product Options & Quantity Modal */}
-      <Modal visible={Boolean(optionProduct)} transparent animationType="slide">
+      {/* Side Drawer Modal (closes smoothly on backdrop tap) */}
+      <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
+        <View style={styles.drawerRoot}>
+          <Pressable style={styles.drawerBackdrop} onPress={() => setDrawerOpen(false)} />
+          <View style={[styles.drawerPanel, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Text style={[styles.cardTitle, { color: c.goldTextOnBg }]}>{t('وِصَال للعملاء | القائمة السريعة', 'WESAL · Quick Menu')}</Text>
+            <Pressable onPress={() => { onToggleTheme(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
+              <Text style={[styles.addrTitle, { color: c.ink }]}>
+                {themeMode === 'dark' ? t('☀️ التبديل للوضع النهاري المريح', '☀️ Switch to Light Mode') : t('🌙 التبديل للوضع الليلي المريح', '🌙 Switch to Dark Mode')}
+              </Text>
+            </Pressable>
+            <Pressable onPress={() => { onToggleLang(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
+              <Text style={[styles.addrTitle, { color: c.ink }]}>🌐 {isAr ? 'English Interface' : 'الواجهة العربية'}</Text>
+            </Pressable>
+            <Pressable onPress={() => { setTab('orders'); setSelectedStoreSlug(null); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
+              <Text style={[styles.addrTitle, { color: c.ink }]}>📦 {t('طلباتي وتتبع التوصيل', 'My Orders')}</Text>
+            </Pressable>
+            <Pressable onPress={() => { setTab('account'); setSelectedStoreSlug(null); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
+              <Text style={[styles.addrTitle, { color: c.ink }]}>🛡 {t('حسابي، الأمان والدعم الفني', 'Account & Support')}</Text>
+            </Pressable>
+            <View style={[styles.drawerSupportBox, { backgroundColor: c.cardAlt, borderColor: c.border }]}>
+              <Text style={[styles.mutedText, { color: c.muted }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
+              <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})}>
+                <Text style={{ color: c.goldTextOnBg, fontWeight: '800', fontSize: 13 }}>📞 {SUPPORT_PHONE}</Text>
+              </Pressable>
+            </View>
+            <Pressable onPress={() => setDrawerOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق القائمة', 'Close Menu')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Notifications Modal */}
+      <Modal visible={notifModalOpen} transparent animationType="slide" onRequestClose={() => setNotifModalOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <Text style={styles.cardTitle}>{isAr ? optionProduct?.nameAr : optionProduct?.nameEn}</Text>
-            <Text style={styles.mutedText}>
+          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
+            <Text style={[styles.cardTitle, { color: c.ink }]}>{t('مركز الإشعارات', 'Notifications')} ({notifications.length})</Text>
+            <ScrollView style={{ maxHeight: 300 }}>
+              {notifications.length === 0 ? (
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No notifications yet.')}</Text>
+              ) : (
+                notifications.slice(0, 15).map((n) => (
+                  <Pressable key={n.id} onPress={() => markNotifRead(n.id)} style={[styles.ticketRow, { borderTopColor: c.cardAlt }]}>
+                    <Text style={[styles.addrTitle, { color: !n.isRead ? c.goldTextOnBg : c.ink }]}>
+                      {!n.isRead ? '● ' : ''}{isAr ? n.titleAr : n.titleEn}
+                    </Text>
+                    <Text style={[styles.mutedText, { color: c.muted }]}>{isAr ? n.bodyAr : n.bodyEn}</Text>
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+            <Pressable onPress={() => setNotifModalOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق', 'Close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Pre-Checkout Reorder Warning / Diff Modal */}
+      <Modal visible={Boolean(reorderPreview)} transparent animationType="fade" onRequestClose={() => setReorderPreview(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
+            <Text style={[styles.cardTitle, { color: c.warning }]}>{t('تنبيه قبل إعادة تعبئة السلة', 'Notice Before Reordering')}</Text>
+            {reorderPreview && !reorderPreview.storeOpen ? (
+              <Text style={{ color: c.danger, fontWeight: '700', fontSize: 13 }}>
+                • {t('المتجر مغلق حالياً ولا يستقبل طلبات فورية.', 'Store is currently closed.')}
+              </Text>
+            ) : null}
+            {reorderPreview?.priceChanges?.length ? (
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.label, { color: c.ink }]}>{t('تغيرات في الأسعار الحالية:', 'Price changes detected:')}</Text>
+                {reorderPreview.priceChanges.map((pc) => (
+                  <Text key={pc.productId} style={[styles.mutedText, { color: c.muted }]}>
+                    • {isAr ? pc.nameAr : pc.nameEn}: {formatYER(pc.oldPrice, lang)} ← {formatYER(pc.newPrice, lang)}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            {reorderPreview?.unavailableItems?.length ? (
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.label, { color: c.danger }]}>{t('أصناف غير متوفرة تم استبعادها:', 'Unavailable items excluded:')}</Text>
+                {reorderPreview.unavailableItems.map((un) => (
+                  <Text key={un.productId} style={{ color: c.danger, fontSize: 12 }}>
+                    • {isAr ? un.nameAr : un.nameEn}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            <View style={styles.payRow}>
+              <Pressable onPress={() => setReorderPreview(null)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              {reorderPreview && reorderPreview.cartItems.length > 0 ? (
+                <Pressable onPress={() => applyReorderToCart(reorderPreview)} style={[styles.primaryBtn, { flex: 1, backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('موافقة وإضافة المتوفر للسلة', 'Accept & Fill Cart')}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Password Fallback Verification Modal for Sensitive Profile Edits */}
+      <Modal visible={profileVerifyOpen} transparent animationType="fade" onRequestClose={() => setProfileVerifyOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
+            <Text style={[styles.cardTitle, { color: c.ink }]}>{t('تأكيد أمني لحفظ التعديلات', 'Security Confirmation Required')}</Text>
+            <Text style={[styles.mutedText, { color: c.muted }]}>
+              {t('أدخل كلمة المرور الحالية لتأكيد تعديل اسمك أو رقم جوالك.', 'Enter your current password to authorize profile updates.')}
+            </Text>
+            <TextInput
+              value={profileVerifyPass}
+              onChangeText={setProfileVerifyPass}
+              secureTextEntry
+              placeholder="••••••••"
+              placeholderTextColor="#8E94A0"
+              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+            />
+            <View style={styles.payRow}>
+              <Pressable onPress={() => { setProfileVerifyOpen(false); setProfileVerifyPass(''); }} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable onPress={confirmProfileWithPassword} style={[styles.primaryBtn, { flex: 1, backgroundColor: c.gold }]}>
+                <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('تأكيد وحفظ', 'Confirm & Save')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Product Options & Quantity Modal */}
+      <Modal visible={Boolean(optionProduct)} transparent animationType="slide" onRequestClose={() => setOptionProduct(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
+            <Text style={[styles.cardTitle, { color: c.ink }]}>{isAr ? optionProduct?.nameAr : optionProduct?.nameEn}</Text>
+            <Text style={[styles.mutedText, { color: c.muted }]}>
               {optionProduct ? (isAr ? optionProduct.descriptionAr : optionProduct.descriptionEn) : ''}
             </Text>
             {(optionProduct?.optionsJson?.length ?? 0) > 0 ? (
               <>
-                <Text style={styles.label}>{t('اختر الإضافات الاختيارية:', 'Select optional add-ons:')}</Text>
+                <Text style={[styles.label, { color: c.ink }]}>{t('اختر الإضافات الاختيارية:', 'Select optional add-ons:')}</Text>
                 {(optionProduct?.optionsJson ?? []).map((opt) => {
                   const checked = optionSelections.includes(opt.id);
                   return (
@@ -1551,24 +1877,24 @@ export function CustomerWorkspace({
                           prev.includes(opt.id) ? prev.filter((id) => id !== opt.id) : [...prev, opt.id],
                         )
                       }
-                      style={[styles.addrOption, checked && styles.addrOptionActive]}
+                      style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt }, checked && { borderColor: c.gold, backgroundColor: c.goldSoft }]}
                     >
-                      <Text style={styles.addrTitle}>{isAr ? opt.nameAr : opt.nameEn}</Text>
-                      <Text style={styles.priceText}>+{formatYER(opt.priceDelta, lang)}</Text>
+                      <Text style={[styles.addrTitle, { color: c.ink }]}>{isAr ? opt.nameAr : opt.nameEn}</Text>
+                      <Text style={[styles.priceText, { color: c.ink }]}>+{formatYER(opt.priceDelta, lang)}</Text>
                     </Pressable>
                   );
                 })}
               </>
             ) : null}
             <View style={styles.summaryRow}>
-              <Text style={styles.label}>{t('الكمية المطلوبة:', 'Quantity:')}</Text>
+              <Text style={[styles.label, { color: c.ink }]}>{t('الكمية المطلوبة:', 'Quantity:')}</Text>
               <View style={styles.qtyRow}>
-                <Pressable onPress={() => setOptionQty((q) => Math.max(1, q - 1))} style={styles.qtyBtn}>
-                  <Text style={styles.qtyBtnText}>−</Text>
+                <Pressable onPress={() => setOptionQty((q) => Math.max(1, q - 1))} style={[styles.qtyBtn, { backgroundColor: c.cardAlt }]}>
+                  <Text style={[styles.qtyBtnText, { color: c.ink }]}>−</Text>
                 </Pressable>
-                <Text style={styles.qtyVal}>{optionQty}</Text>
-                <Pressable onPress={() => setOptionQty((q) => q + 1)} style={styles.qtyBtn}>
-                  <Text style={styles.qtyBtnText}>+</Text>
+                <Text style={[styles.qtyVal, { color: c.ink }]}>{optionQty}</Text>
+                <Pressable onPress={() => setOptionQty((q) => q + 1)} style={[styles.qtyBtn, { backgroundColor: c.cardAlt }]}>
+                  <Text style={[styles.qtyBtnText, { color: c.ink }]}>+</Text>
                 </Pressable>
               </View>
             </View>
@@ -1576,11 +1902,12 @@ export function CustomerWorkspace({
               value={optionNote}
               onChangeText={setOptionNote}
               placeholder={t('ملاحظات خاصة لهذا الصنف (مثال: بدون بصل)', 'Item instructions (optional)')}
-              style={styles.input}
+              placeholderTextColor="#8E94A0"
+              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
             />
             <View style={styles.payRow}>
-              <Pressable onPress={() => setOptionProduct(null)} style={styles.secondaryBtn}>
-                <Text style={styles.secondaryBtnText}>{t('إلغاء', 'Cancel')}</Text>
+              <Pressable onPress={() => setOptionProduct(null)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إلغاء', 'Cancel')}</Text>
               </Pressable>
               <Pressable
                 onPress={() => {
@@ -1589,9 +1916,9 @@ export function CustomerWorkspace({
                   }
                   setOptionProduct(null);
                 }}
-                style={[styles.primaryBtn, { flex: 1 }]}
+                style={[styles.primaryBtn, { flex: 1, backgroundColor: c.gold }]}
               >
-                <Text style={styles.primaryBtnText}>{t(`إضافة (${optionQty}) للسلة`, `Add (${optionQty}) to Cart`)}</Text>
+                <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t(`إضافة (${optionQty}) للسلة`, `Add (${optionQty}) to Cart`)}</Text>
               </Pressable>
             </View>
           </View>
@@ -1599,21 +1926,21 @@ export function CustomerWorkspace({
       </Modal>
 
       {/* Order Detail, Live Tracking & Chat Modal */}
-      <Modal visible={Boolean(activeOrderModal)} transparent animationType="slide">
+      <Modal visible={Boolean(activeOrderModal)} transparent animationType="slide" onRequestClose={() => setActiveOrderModal(null)}>
         <View style={styles.modalBackdrop}>
-          <ScrollView style={styles.modalSheetScroll} contentContainerStyle={{ gap: 10 }}>
-            <Text style={styles.cardTitle}>
+          <ScrollView style={[styles.modalSheetScroll, { backgroundColor: c.card }]} contentContainerStyle={{ gap: 10 }}>
+            <Text style={[styles.cardTitle, { color: c.ink }]}>
               {t('تفاصيل الطلب', 'Order')} #{activeOrderModal?.orderNumber}
             </Text>
-            <Text style={styles.statusBadge}>
+            <Text style={[styles.statusBadge, { color: c.goldTextOnBg, backgroundColor: c.goldSoft }]}>
               {isAr ? STATUS_AR[activeOrderModal?.status || ''] || activeOrderModal?.status : activeOrderModal?.status}
             </Text>
             {activeOrderModal?.driver ? (
-              <View style={styles.addrOption}>
-                <Text style={styles.addrTitle}>
+              <View style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt }]}>
+                <Text style={[styles.addrTitle, { color: c.ink }]}>
                   {t('المندوب:', 'Courier:')} {activeOrderModal.driver.fullName} · {activeOrderModal.driver.phone}
                 </Text>
-                <Text style={styles.mutedText}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>
                   {activeOrderModal.driver.vehicleType} ({activeOrderModal.driver.plateNumber})
                   {activeOrderModal.driver.currentLat !== null
                     ? ` · GPS (${activeOrderModal.driver.currentLat?.toFixed(4)}, ${activeOrderModal.driver.currentLng?.toFixed(4)})`
@@ -1622,15 +1949,15 @@ export function CustomerWorkspace({
               </View>
             ) : null}
 
-            <Text style={styles.label}>{t('محادثة الطلب المباشرة', 'Order Chat')}</Text>
-            <View style={styles.chatBox}>
+            <Text style={[styles.label, { color: c.ink }]}>{t('محادثة الطلب المباشرة', 'Order Chat')}</Text>
+            <View style={[styles.chatBox, { backgroundColor: c.cardAlt }]}>
               {orderMessages.length === 0 ? (
-                <Text style={styles.mutedText}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
               ) : (
                 orderMessages.map((m) => (
-                  <View key={m.id} style={styles.chatBubble}>
-                    <Text style={styles.chatSender}>{m.senderName}</Text>
-                    <Text style={styles.chatMsg}>{m.message}</Text>
+                  <View key={m.id} style={[styles.chatBubble, { backgroundColor: c.card, borderColor: c.border }]}>
+                    <Text style={[styles.chatSender, { color: c.goldTextOnBg }]}>{m.senderName}</Text>
+                    <Text style={[styles.chatMsg, { color: c.ink }]}>{m.message}</Text>
                   </View>
                 ))
               )}
@@ -1640,30 +1967,37 @@ export function CustomerWorkspace({
                 value={chatText}
                 onChangeText={setChatText}
                 placeholder={t('أرسل رسالة للمندوب أو المتجر...', 'Message courier or store...')}
-                style={[styles.input, { flex: 1 }]}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { flex: 1, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
               />
-              <Pressable onPress={sendOrderChat} style={styles.addBtn}>
-                <Text style={styles.addBtnText}>{t('إرسال', 'Send')}</Text>
+              <Pressable onPress={sendOrderChat} style={[styles.addBtn, { backgroundColor: c.gold }]}>
+                <Text style={[styles.addBtnText, { color: c.obsidian }]}>{t('إرسال', 'Send')}</Text>
               </Pressable>
             </View>
 
+            {activeOrderModal ? (
+              <Pressable onPress={() => openOrderSupportTicket(activeOrderModal)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('فتح تذكرة دعم مرتبطة بهذا الطلب', 'Open Order Support Ticket')}</Text>
+              </Pressable>
+            ) : null}
+
             {activeOrderModal?.status === 'PENDING' ? (
-              <Pressable onPress={() => activeOrderModal && cancelOrder(activeOrderModal.id)} style={styles.logoutBtn}>
-                <Text style={styles.logoutBtnText}>{t('إلغاء الطلب', 'Cancel Order')}</Text>
+              <Pressable onPress={() => activeOrderModal && cancelOrder(activeOrderModal.id)} style={[styles.logoutBtn, { backgroundColor: c.dangerBg }]}>
+                <Text style={[styles.logoutBtnText, { color: c.danger }]}>{t('إلغاء الطلب', 'Cancel Order')}</Text>
               </Pressable>
             ) : null}
 
             {activeOrderModal?.status === 'DELIVERED' ? (
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>{t('تقييم التجربة (من 1 إلى 5)', 'Rate Your Order')}</Text>
+              <View style={[styles.card, { backgroundColor: c.cardAlt, borderColor: c.border }]}>
+                <Text style={[styles.cardTitle, { color: c.ink }]}>{t('تقييم التجربة (من 1 إلى 5)', 'Rate Your Order')}</Text>
                 <View style={styles.payRow}>
                   {[1, 2, 3, 4, 5].map((n) => (
                     <Pressable
                       key={n}
                       onPress={() => setReviewRating(n)}
-                      style={[styles.chip, reviewRating === n && styles.chipActive]}
+                      style={[styles.chip, { backgroundColor: c.card, borderColor: c.border }, reviewRating === n && { backgroundColor: c.obsidian, borderColor: c.obsidian }]}
                     >
-                      <Text style={[styles.chipText, reviewRating === n && styles.chipTextActive]}>{n} ★</Text>
+                      <Text style={[styles.chipText, { color: reviewRating === n ? c.goldBright : c.ink }]}>{n} ★</Text>
                     </Pressable>
                   ))}
                 </View>
@@ -1671,26 +2005,29 @@ export function CustomerWorkspace({
                   value={reviewComment}
                   onChangeText={setReviewComment}
                   placeholder={t('تعليقك على الجودة وسرعة التوصيل', 'Optional feedback...')}
-                  style={styles.input}
+                  placeholderTextColor="#8E94A0"
+                  style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                 />
-                <Pressable onPress={() => submitReview(activeOrderModal.id)} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('إرسال التقييم', 'Submit Rating')}</Text>
+                <Pressable onPress={() => submitReview(activeOrderModal.id)} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إرسال التقييم', 'Submit Rating')}</Text>
                 </Pressable>
               </View>
             ) : null}
 
-            <Pressable onPress={() => setActiveOrderModal(null)} style={styles.secondaryBtn}>
-              <Text style={styles.secondaryBtnText}>{t('إغلاق', 'Close')}</Text>
+            <Pressable onPress={() => setActiveOrderModal(null)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق', 'Close')}</Text>
             </Pressable>
           </ScrollView>
         </View>
       </Modal>
 
       {/* Sign-In Modal for Guests */}
-      <Modal visible={showAuthModal} animationType="slide">
+      <Modal visible={showAuthModal} animationType="slide" onRequestClose={() => setShowAuthModal(false)}>
         <View style={{ flex: 1 }}>
           <AuthGate
             lang={lang}
+            themeMode={themeMode}
+            onToggleTheme={onToggleTheme}
             onToggleLang={onToggleLang}
             onAuthenticated={(u) => {
               setShowAuthModal(false);
@@ -1705,9 +2042,9 @@ export function CustomerWorkspace({
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.obsidian },
+  safeArea: { flex: 1 },
   header: {
-    backgroundColor: COLORS.obsidian,
+    backgroundColor: '#14171F',
     paddingHorizontal: 16,
     paddingTop: Platform.OS === 'android' ? 8 : 4,
     paddingBottom: 12,
@@ -1715,78 +2052,62 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
-    borderBottomColor: '#23262F',
+    borderBottomColor: '#232836',
   },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerPillBtn: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 10,
-    backgroundColor: '#191B20',
+    backgroundColor: '#1D222D',
     borderWidth: 1,
     borderColor: '#374151',
   },
-  headerPillText: { color: COLORS.white, fontSize: 12, fontWeight: '700' },
+  headerPillText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   cartHeaderBtn: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 10,
-    backgroundColor: COLORS.gold,
   },
-  cartHeaderText: { color: COLORS.obsidian, fontSize: 12, fontWeight: '800' },
-  headerBrand: { color: COLORS.goldBright, fontSize: 15, fontWeight: '800' },
-  headerSub: { color: '#A8A29E', fontSize: 11 },
-  errBanner: { backgroundColor: COLORS.dangerBg, padding: 10, borderBottomWidth: 1, borderBottomColor: '#FCA5A5' },
-  errBannerText: { color: COLORS.danger, fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  okBanner: { backgroundColor: COLORS.successBg, padding: 10, borderBottomWidth: 1, borderBottomColor: '#86EFAC' },
-  okBannerText: { color: COLORS.success, fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  body: { flex: 1, backgroundColor: COLORS.surfaceLight },
+  cartHeaderText: { fontSize: 12, fontWeight: '800' },
+  headerBrand: { fontSize: 15, fontWeight: '800' },
+  headerSub: { color: '#A3A8B4', fontSize: 11 },
+  offlineBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1 },
+  offlineBarText: { fontSize: 11, fontWeight: '700', flex: 1 },
+  miniSyncBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  errBanner: { padding: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(185,28,28,0.25)' },
+  errBannerText: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  okBanner: { padding: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(21,128,61,0.25)' },
+  okBannerText: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  body: { flex: 1 },
   centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   scroll: { flex: 1 },
-  scrollPad: { padding: 14, paddingBottom: 28, gap: 14 },
-  homeHero: { borderRadius: 18, overflow: 'hidden', height: 150, backgroundColor: COLORS.obsidian },
+  scrollPad: { padding: 14, paddingBottom: 30, gap: 14 },
+  homeHero: { borderRadius: 18, overflow: 'hidden', height: 150, backgroundColor: '#14171F' },
   homeHeroImg: { width: '100%', height: '100%', opacity: 0.55 },
   homeHeroOverlay: {
     position: 'absolute',
     inset: 0,
     padding: 16,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(13,14,17,0.42)',
+    backgroundColor: 'rgba(20,23,31,0.44)',
   },
-  heroBadge: { color: COLORS.goldBright, fontSize: 11, fontWeight: '800' },
-  homeHeroTitle: { color: COLORS.white, fontSize: 18, fontWeight: '800', marginTop: 4 },
-  searchCard: { backgroundColor: COLORS.white, borderRadius: 16, padding: 12, gap: 10, borderWidth: 1, borderColor: COLORS.borderLight },
-  searchInput: {
-    backgroundColor: '#F5F5F4',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: COLORS.ink,
-  },
+  heroBadge: { fontSize: 11, fontWeight: '800' },
+  homeHeroTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginTop: 4 },
+  searchCard: { borderRadius: 16, padding: 12, gap: 10, borderWidth: 1 },
+  searchInput: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14, borderWidth: 1, borderColor: 'transparent' },
   catChipsRow: { gap: 8, paddingVertical: 2 },
-  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: '#F5F5F4', borderWidth: 1, borderColor: COLORS.borderLight },
-  chipActive: { backgroundColor: COLORS.obsidian, borderColor: COLORS.obsidian },
-  chipText: { color: COLORS.ink, fontSize: 12, fontWeight: '700' },
-  chipTextActive: { color: COLORS.goldBright },
-  zoneChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderMuted },
-  zoneChipActive: { borderColor: COLORS.gold, backgroundColor: COLORS.goldSoft },
-  zoneChipText: { color: COLORS.muted, fontSize: 12, fontWeight: '600' },
-  zoneChipTextActive: { color: COLORS.obsidian, fontWeight: '800' },
-  couponCard: {
-    backgroundColor: COLORS.obsidian,
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: COLORS.gold,
-  },
-  couponCode: { color: COLORS.goldBright, fontSize: 15, fontWeight: '800' },
-  couponDesc: { color: '#E7E5E4', fontSize: 11, marginTop: 2 },
-  sectionHeading: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
+  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
+  chipText: { fontSize: 12, fontWeight: '700' },
+  zoneChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, borderWidth: 1 },
+  zoneChipText: { fontSize: 12, fontWeight: '600' },
+  couponCard: { borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1 },
+  couponCode: { fontSize: 15, fontWeight: '800' },
+  couponDesc: { color: '#E5E2DC', fontSize: 11, marginTop: 2 },
+  sectionHeading: { fontSize: 16, fontWeight: '800' },
   listGap: { gap: 12 },
-  storeCard: { backgroundColor: COLORS.white, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: COLORS.borderLight },
-  storeImgWrap: { height: 160, backgroundColor: '#E7E5E4' },
+  storeCard: { borderRadius: 16, overflow: 'hidden', borderWidth: 1 },
+  storeImgWrap: { height: 160, backgroundColor: '#2D3445' },
   storeCardImg: { width: '100%', height: '100%' },
   favFloat: {
     position: 'absolute',
@@ -1799,132 +2120,116 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  favFloatText: { fontSize: 18, color: COLORS.ink },
+  favFloatText: { fontSize: 18, color: '#17191E' },
   storeCardBody: { padding: 14, gap: 6 },
-  storeMetaRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
-  cityTag: { color: COLORS.muted, fontSize: 11, fontWeight: '700' },
-  ratingTag: { color: COLORS.gold, fontSize: 12, fontWeight: '800' },
-  openTag: { color: COLORS.success, fontSize: 11, fontWeight: '700' },
-  storeCardTitle: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
-  descText: { color: COLORS.muted, fontSize: 12, lineHeight: 18 },
-  storeFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F5F5F4' },
-  feeLabel: { color: COLORS.muted, fontSize: 12, fontWeight: '600' },
-  browsePill: { backgroundColor: COLORS.obsidian, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 10 },
-  browsePillText: { color: COLORS.goldBright, fontSize: 12, fontWeight: '700' },
-  backBtn: { alignSelf: 'flex-start', paddingVertical: 6, paddingHorizontal: 12, backgroundColor: COLORS.white, borderRadius: 10, borderWidth: 1, borderColor: COLORS.borderLight },
-  backBtnText: { color: COLORS.ink, fontWeight: '700', fontSize: 12 },
-  storeHero: { backgroundColor: COLORS.white, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: COLORS.borderLight },
+  storeMetaRow: { flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+  cityTag: { fontSize: 11, fontWeight: '700' },
+  ratingTag: { fontSize: 12, fontWeight: '800' },
+  openTag: { fontSize: 11, fontWeight: '700' },
+  busyTag: { fontSize: 11, fontWeight: '700' },
+  storeCardTitle: { fontSize: 16, fontWeight: '800' },
+  descText: { fontSize: 12, lineHeight: 18 },
+  storeFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6, paddingTop: 8, borderTopWidth: 1 },
+  feeLabel: { fontSize: 12, fontWeight: '600', flex: 1 },
+  browsePill: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 10 },
+  browsePillText: { fontSize: 12, fontWeight: '700' },
+  backBtn: { alignSelf: 'flex-start', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1 },
+  backBtnText: { fontWeight: '700', fontSize: 12 },
+  storeHero: { borderRadius: 16, overflow: 'hidden', borderWidth: 1 },
   storeHeroImg: { width: '100%', height: 180 },
   storeHeroMeta: { padding: 14, gap: 6 },
-  storeTitle: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },
-  productCard: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.white,
-    borderRadius: 14,
-    padding: 10,
-    gap: 12,
-    borderWidth: 1,
-    borderColor: COLORS.borderLight,
-  },
-  productImg: { width: 88, height: 88, borderRadius: 12, backgroundColor: '#F5F5F4' },
+  storeTitle: { fontSize: 18, fontWeight: '800' },
+  productCard: { flexDirection: 'row', borderRadius: 14, padding: 10, gap: 12, borderWidth: 1 },
+  productImg: { width: 88, height: 88, borderRadius: 12, backgroundColor: '#2D3445' },
   productInfo: { flex: 1, justifyContent: 'space-between', gap: 4 },
-  productName: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
-  productDesc: { color: COLORS.muted, fontSize: 12 },
-  ingredientsText: { color: '#78716C', fontSize: 11 },
+  productName: { fontSize: 14, fontWeight: '800' },
+  discountPill: { fontSize: 10, fontWeight: '800', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  productDesc: { fontSize: 12 },
+  ingredientsText: { fontSize: 11 },
   productBottom: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
-  priceText: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
-  addBtn: { backgroundColor: COLORS.gold, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9 },
-  addBtnText: { color: COLORS.obsidian, fontSize: 12, fontWeight: '800' },
-  card: { backgroundColor: COLORS.white, borderRadius: 16, padding: 14, gap: 10, borderWidth: 1, borderColor: COLORS.borderLight },
-  cardTitle: { color: COLORS.ink, fontSize: 15, fontWeight: '800' },
-  emptyCard: { backgroundColor: COLORS.white, borderRadius: 16, padding: 24, alignItems: 'center', gap: 12, borderWidth: 1, borderColor: COLORS.borderLight },
-  mutedText: { color: COLORS.muted, fontSize: 12 },
-  cartRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F5F5F4' },
+  priceText: { fontSize: 13, fontWeight: '800' },
+  addBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9 },
+  addBtnText: { fontSize: 12, fontWeight: '800' },
+  card: { borderRadius: 16, padding: 14, gap: 10, borderWidth: 1 },
+  cardTitle: { fontSize: 15, fontWeight: '800' },
+  emptyCard: { borderRadius: 16, padding: 24, alignItems: 'center', gap: 12, borderWidth: 1 },
+  mutedText: { fontSize: 12 },
+  cartRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: 1 },
   qtyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  qtyBtn: { width: 28, height: 28, borderRadius: 8, backgroundColor: '#F5F5F4', alignItems: 'center', justifyContent: 'center' },
-  qtyBtnText: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
-  qtyVal: { color: COLORS.ink, fontSize: 14, fontWeight: '800', minWidth: 18, textAlign: 'center' },
-  addrOption: { padding: 10, borderRadius: 12, borderWidth: 1, borderColor: COLORS.borderLight, backgroundColor: '#FAFAF9', gap: 2 },
-  addrOptionActive: { borderColor: COLORS.gold, backgroundColor: '#FFFBEB' },
-  addrTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '700' },
+  qtyBtn: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  qtyBtnText: { fontSize: 16, fontWeight: '800' },
+  qtyVal: { fontSize: 14, fontWeight: '800', minWidth: 18, textAlign: 'center' },
+  addrOption: { padding: 10, borderRadius: 12, borderWidth: 1, gap: 2 },
+  addrTitle: { fontSize: 13, fontWeight: '700' },
   linkBtn: { paddingVertical: 4 },
-  linkGold: { color: COLORS.gold, fontSize: 12, fontWeight: '800' },
-  input: { backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.borderMuted, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, color: COLORS.ink },
+  linkGold: { fontSize: 12, fontWeight: '800' },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
   payRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  payChip: { flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: COLORS.borderMuted, alignItems: 'center' },
-  payChipActive: { backgroundColor: COLORS.obsidian, borderColor: COLORS.obsidian },
-  payChipText: { color: COLORS.ink, fontSize: 12, fontWeight: '700' },
-  payChipTextActive: { color: COLORS.goldBright },
-  summaryBlock: { gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: COLORS.borderLight },
+  payChip: { flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 1, alignItems: 'center' },
+  payChipText: { fontSize: 12, fontWeight: '700' },
+  summaryBlock: { gap: 6, paddingTop: 8, borderTopWidth: 1 },
   summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  totalGold: { color: COLORS.gold, fontSize: 16, fontWeight: '800' },
-  primaryBtn: { backgroundColor: COLORS.gold, borderRadius: 12, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center' },
-  primaryBtnText: { color: COLORS.obsidian, fontSize: 14, fontWeight: '800' },
-  secondaryBtn: { backgroundColor: COLORS.obsidian, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, alignItems: 'center' },
-  secondaryBtnText: { color: COLORS.goldBright, fontSize: 12, fontWeight: '700' },
-  orderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  orderNum: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
-  statusBadge: { color: COLORS.gold, fontSize: 12, fontWeight: '800', backgroundColor: '#FFFBEB', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, alignSelf: 'flex-start' },
-  otpBox: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', borderRadius: 10, padding: 10 },
-  otpLabel: { color: COLORS.ink, fontSize: 12, fontWeight: '700' },
-  otpValue: { color: COLORS.obsidian, fontSize: 18, fontWeight: '900', letterSpacing: 3 },
-  walletCard: { backgroundColor: COLORS.obsidian, borderRadius: 16, padding: 16, gap: 6 },
-  walletLabel: { color: '#A8A29E', fontSize: 12 },
-  walletBalance: { color: COLORS.goldBright, fontSize: 24, fontWeight: '900' },
-  walletTx: { color: '#E7E5E4', fontSize: 11 },
-  ticketRow: { paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#F5F5F4', gap: 2 },
-  logoutBtn: { backgroundColor: COLORS.dangerBg, borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: '#FCA5A5' },
-  logoutBtnText: { color: COLORS.danger, fontSize: 13, fontWeight: '800' },
+  totalGold: { fontSize: 16, fontWeight: '800' },
+  primaryBtn: { borderRadius: 12, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center' },
+  primaryBtnText: { fontSize: 14, fontWeight: '800' },
+  secondaryBtn: { borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, alignItems: 'center' },
+  secondaryBtnText: { fontSize: 12, fontWeight: '700' },
+  orderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  orderNum: { fontSize: 14, fontWeight: '800' },
+  statusBadge: { fontSize: 12, fontWeight: '800', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, alignSelf: 'flex-start' },
+  otpBox: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderWidth: 1, borderRadius: 10, padding: 10 },
+  otpLabel: { fontSize: 12, fontWeight: '700' },
+  otpValue: { fontSize: 18, fontWeight: '900', letterSpacing: 3 },
+  walletCard: { borderRadius: 16, padding: 16, gap: 6 },
+  walletLabel: { color: '#A3A8B4', fontSize: 12 },
+  walletBalance: { fontSize: 24, fontWeight: '900' },
+  walletTx: { color: '#E5E2DC', fontSize: 11 },
+  ticketRow: { paddingVertical: 6, borderTopWidth: 1, gap: 2 },
+  logoutBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(185,28,28,0.35)' },
+  logoutBtnText: { fontSize: 13, fontWeight: '800' },
   tabBar: {
     flexDirection: 'row',
-    backgroundColor: COLORS.white,
     borderTopWidth: 1,
-    borderTopColor: COLORS.borderLight,
-    paddingVertical: 6,
+    paddingTop: 6,
+    paddingBottom: Platform.OS === 'android' ? 10 : 6,
     paddingHorizontal: 6,
     gap: 4,
   },
   tabBtn: { flex: 1, paddingVertical: 9, borderRadius: 10, alignItems: 'center' },
-  tabBtnActive: { backgroundColor: COLORS.obsidian },
-  tabBtnText: { color: COLORS.muted, fontSize: 11, fontWeight: '700' },
-  tabBtnTextActive: { color: COLORS.goldBright },
+  tabBtnText: { fontSize: 11, fontWeight: '700' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
-  modalSheet: { backgroundColor: COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 },
-  modalSheetScroll: { backgroundColor: COLORS.white, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, maxHeight: '85%' },
-  label: { color: COLORS.ink, fontSize: 13, fontWeight: '800', marginTop: 4 },
-  chatBox: { backgroundColor: '#F5F5F4', borderRadius: 12, padding: 10, gap: 8, minHeight: 80 },
-  chatBubble: { backgroundColor: COLORS.white, borderRadius: 10, padding: 8, borderWidth: 1, borderColor: COLORS.borderLight },
-  chatSender: { color: COLORS.gold, fontSize: 11, fontWeight: '800' },
-  chatMsg: { color: COLORS.ink, fontSize: 13 },
+  modalSheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 },
+  modalSheetScroll: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, maxHeight: '85%' },
+  label: { fontSize: 13, fontWeight: '800', marginTop: 4 },
+  chatBox: { borderRadius: 12, padding: 10, gap: 8, minHeight: 80 },
+  chatBubble: { borderRadius: 10, padding: 8, borderWidth: 1 },
+  chatSender: { fontSize: 11, fontWeight: '800' },
+  chatMsg: { fontSize: 13 },
   addrQuickBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: COLORS.white,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: COLORS.borderLight,
     gap: 8,
   },
-  addrQuickText: { flex: 1, color: COLORS.ink, fontSize: 12, fontWeight: '700' },
+  addrQuickText: { flex: 1, fontSize: 12, fontWeight: '700' },
   etaBadge: {
     position: 'absolute',
     bottom: 10,
     left: 10,
-    backgroundColor: 'rgba(13,14,17,0.88)',
+    backgroundColor: 'rgba(20,23,31,0.88)',
     borderRadius: 9,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: COLORS.gold,
   },
-  etaBadgeText: { color: COLORS.goldBright, fontSize: 11, fontWeight: '800' },
-  comparePrice: { color: COLORS.muted, fontSize: 11, textDecorationLine: 'line-through', marginTop: 1 },
+  etaBadgeText: { fontSize: 11, fontWeight: '800' },
+  comparePrice: { fontSize: 11, textDecorationLine: 'line-through', marginTop: 1 },
   stickyCartBar: {
     marginTop: 8,
-    backgroundColor: COLORS.obsidian,
     borderRadius: 14,
     paddingHorizontal: 16,
     paddingVertical: 13,
@@ -1932,31 +2237,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderWidth: 1,
-    borderColor: COLORS.gold,
   },
   stickyCartCount: {
-    backgroundColor: COLORS.gold,
-    color: COLORS.obsidian,
     fontWeight: '900',
     fontSize: 13,
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 8,
   },
-  stickyCartLabel: { color: COLORS.white, fontWeight: '800', fontSize: 14 },
-  stickyCartTotal: { color: COLORS.goldBright, fontWeight: '900', fontSize: 14 },
+  stickyCartLabel: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  stickyCartTotal: { fontWeight: '900', fontSize: 14 },
   stepperRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 8,
     paddingHorizontal: 4,
-    backgroundColor: '#FAFAF9',
     borderRadius: 10,
   },
   stepItem: { alignItems: 'center', gap: 4, flex: 1 },
-  stepDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#D6D3D1' },
-  stepDotFilled: { backgroundColor: COLORS.gold },
-  stepText: { fontSize: 10, color: COLORS.muted, fontWeight: '600' },
-  stepTextFilled: { color: COLORS.obsidian, fontWeight: '800' },
+  stepDot: { width: 10, height: 10, borderRadius: 5 },
+  stepText: { fontSize: 10, fontWeight: '700' },
+  drawerRoot: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.52)' },
+  drawerBackdrop: { flex: 1 },
+  drawerPanel: { width: '78%', maxWidth: 320, padding: 18, paddingTop: 48, gap: 12, borderLeftWidth: 1, justifyContent: 'flex-start' },
+  drawerItem: { paddingVertical: 12, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1 },
+  drawerSupportBox: { padding: 12, borderRadius: 12, borderWidth: 1, gap: 8, marginTop: 6 },
 });

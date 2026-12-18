@@ -1,6 +1,6 @@
 {
-  "name": "mawasil-desktop",
-  "version": "2.1.0",
+  "name": "wesal-desktop",
+  "version": "2.4.0",
   "main": "dist-electron/main.js",
   "scripts": {
     "build:electron": "tsc -p tsconfig.electron.json",

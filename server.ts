@@ -27,13 +27,14 @@ async function startServer() {
       origin.startsWith('http://127.0.0.1:') ||
       origin === 'capacitor://localhost' ||
       origin.startsWith('file://') ||
+      /^https:\/\/[a-z0-9-]+\.(run\.app|ai\.studio)$/i.test(origin) ||
       /^https:\/\/ais-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin);
 
     if (isAllowed) {
       res.setHeader('Access-Control-Allow-Origin', origin || '*');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Idempotency-Key');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -42,7 +43,7 @@ async function startServer() {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
-  app.use('/api', rateLimit(240, 60_000), createApiRouter());
+  app.use('/api', rateLimit(300, 60_000), createApiRouter());
 
   wsHub.attach(server);
 
@@ -54,18 +55,18 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { maxAge: '7d' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   server.listen(port, '0.0.0.0', () => {
-    console.log(`MAWASIL central server listening on http://0.0.0.0:${port}`);
+    console.log(`WESAL central server listening on http://0.0.0.0:${port}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start MAWASIL server:', err);
+  console.error('Failed to start WESAL server:', err);
   process.exit(1);
 });

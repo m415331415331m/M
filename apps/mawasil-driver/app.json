@@ -1,37 +1,37 @@
 {
   "expo": {
-    "name": "MAWASIL Driver",
-    "slug": "mawasil-driver",
-    "version": "2.2.0",
+    "name": "وِصَال للمندوب | WESAL Driver",
+    "slug": "wesal-driver",
+    "version": "2.4.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
-    "scheme": "mawasildriver",
+    "userInterfaceStyle": "automatic",
+    "scheme": "wesaldriver",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0D0E11"
+      "backgroundColor": "#14171F"
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.mawasil.driver",
-      "buildNumber": "4",
+      "bundleIdentifier": "com.wesal.driver",
+      "buildNumber": "5",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "مطلوب لتحديد موقع المندوب وتوجيه الطلبات القريبة في تطبيق مواصل للمندوبين.",
+        "NSLocationWhenInUseUsageDescription": "مطلوب لتحديد موقع المندوب وتوجيه الطلبات القريبة في تطبيق وِصَال للمندوبين.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "مطلوب لتتبع مسار التوصيل في الخلفية وإبلاغ العميل بوصول الطلب لحظياً.",
-        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع واستعادة كلمة المرور باستخدام بصمة الوجه أو الإصبع.",
-        "NSCameraUsageDescription": "لتصوير إثبات التسليم ووثائق التوثيق المطلوبة.",
+        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع وتأكيد تعديلات الحساب باستخدام بصمة الوجه أو الإصبع.",
+        "NSCameraUsageDescription": "لتصوير إثبات الاستلام والتسليم ووثائق التوثيق المطلوبة.",
         "NSPhotoLibraryUsageDescription": "لاختيار صور الهوية ورخصة القيادة وإثباتات التسليم.",
         "UIBackgroundModes": ["location", "fetch"],
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.mawasil.driver",
-      "versionCode": 4,
+      "package": "com.wesal.driver",
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0D0E11"
+        "backgroundColor": "#14171F"
       },
       "permissions": [
         "ACCESS_COARSE_LOCATION",
@@ -55,13 +55,13 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "اسمح لتطبيق مواصل للمندوبين باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
+          "faceIDPermission": "اسمح لتطبيق وِصَال للمندوبين باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
         }
       ],
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "اسمح لتطبيق مواصل للمندوبين بالوصول الدائم للموقع لتتبع رحلة التوصيل.",
+          "locationAlwaysAndWhenInUsePermission": "اسمح لتطبيق وِصَال للمندوبين بالوصول الدائم للموقع لتتبع رحلة التوصيل.",
           "isIosBackgroundLocationEnabled": true,
           "isAndroidBackgroundLocationEnabled": true
         }

@@ -4,7 +4,8 @@ import { Platform } from 'react-native';
 import { apiRequest, setCachedUser, setStoredToken } from '../api/client';
 import type { AuthUser } from '../types';
 
-const BIO_CRED_KEY = 'mawasil_driver_biometric_cred_v1';
+const BIO_CRED_KEY = 'wesal_driver_biometric_cred_v1';
+const LEGACY_BIO_CRED_KEY = 'mawasil_driver_biometric_cred_v1';
 
 export interface BiometricAvailability {
   hardwareSupported: boolean;
@@ -35,14 +36,14 @@ async function readStoredBioCred(): Promise<BiometricAvailability['enrolledCred'
   try {
     const store = await getSecureStore();
     if (store) {
-      const raw = await store.getItemAsync(BIO_CRED_KEY);
+      const raw = (await store.getItemAsync(BIO_CRED_KEY)) || (await store.getItemAsync(LEGACY_BIO_CRED_KEY));
       if (raw) return JSON.parse(raw);
     }
   } catch {
     // fallback
   }
   try {
-    const raw = await AsyncStorage.getItem(BIO_CRED_KEY);
+    const raw = (await AsyncStorage.getItem(BIO_CRED_KEY)) || (await AsyncStorage.getItem(LEGACY_BIO_CRED_KEY));
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -54,15 +55,23 @@ async function writeStoredBioCred(cred: BiometricAvailability['enrolledCred']): 
   try {
     const store = await getSecureStore();
     if (store) {
-      if (val) await store.setItemAsync(BIO_CRED_KEY, val);
-      else await store.deleteItemAsync(BIO_CRED_KEY);
+      if (val) {
+        await store.setItemAsync(BIO_CRED_KEY, val);
+      } else {
+        await store.deleteItemAsync(BIO_CRED_KEY);
+        await store.deleteItemAsync(LEGACY_BIO_CRED_KEY);
+      }
     }
   } catch {
     // fallback
   }
   try {
-    if (val) await AsyncStorage.setItem(BIO_CRED_KEY, val);
-    else await AsyncStorage.removeItem(BIO_CRED_KEY);
+    if (val) {
+      await AsyncStorage.setItem(BIO_CRED_KEY, val);
+    } else {
+      await AsyncStorage.removeItem(BIO_CRED_KEY);
+      await AsyncStorage.removeItem(LEGACY_BIO_CRED_KEY);
+    }
   } catch {
     // ignore
   }
@@ -107,7 +116,7 @@ export async function enrollDeviceBiometrics(userEmail: string): Promise<{ ok: b
   if (!avail.hardwareSupported || !avail.isEnrolled) {
     throw new Error('البصمة غير مفعّلة على هذا الجهاز. يرجى تسجيل البصمة في إعدادات الهاتف أولاً.');
   }
-  const verified = await authenticateWithDeviceBiometrics('تأكيد بصمتك لتفعيل الدخول السريع في تطبيق المندوب');
+  const verified = await authenticateWithDeviceBiometrics('تأكيد بصمتك لتفعيل الدخول السريع في تطبيق وِصَال للمندوبين');
   if (!verified) {
     throw new Error('تم إلغاء التحقق بالبصمة.');
   }
@@ -143,7 +152,7 @@ export async function signInWithDeviceBiometrics(): Promise<AuthUser> {
   if (!cred) {
     throw new Error('لم يتم ربط البصمة بحساب المندوب بعد.');
   }
-  const verified = await authenticateWithDeviceBiometrics('سجّل الدخول ببصمتك إلى تطبيق مواصل للمندوبين');
+  const verified = await authenticateWithDeviceBiometrics('سجّل الدخول ببصمتك إلى تطبيق وِصَال للمندوبين');
   if (!verified) {
     throw new Error('لم يتم التحقق من البصمة.');
   }

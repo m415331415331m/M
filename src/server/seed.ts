@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   categories,
@@ -81,9 +81,9 @@ async function runIdempotentSeed(): Promise<void> {
 
     // 1. Standard RBAC roles
     const roleSeed = [
-      { code: 'CUSTOMER', nameAr: 'عميل', nameEn: 'Customer', description: 'Customer ordering via Web or MAWASIL Customer App' },
-      { code: 'DRIVER', nameAr: 'مندوب توصيل', nameEn: 'Driver', description: 'Field driver operating MAWASIL Driver App' },
-      { code: 'MERCHANT', nameAr: 'تاجر', nameEn: 'Merchant', description: 'Store owner operating MAWASIL Desktop console' },
+      { code: 'CUSTOMER', nameAr: 'عميل', nameEn: 'Customer', description: 'Customer ordering via Web or WESAL Customer App' },
+      { code: 'DRIVER', nameAr: 'مندوب توصيل', nameEn: 'Driver', description: 'Field driver operating WESAL Driver App' },
+      { code: 'MERCHANT', nameAr: 'تاجر', nameEn: 'Merchant', description: 'Store owner operating WESAL Desktop console' },
       { code: 'MERCHANT_STAFF', nameAr: 'موظف متجر', nameEn: 'Merchant Staff', description: 'Store operations staff member' },
       { code: 'ADMIN', nameAr: 'مشرف عمليات', nameEn: 'Operations Admin', description: 'Platform operations administrator' },
       { code: 'SUPER_ADMIN', nameAr: 'المدير العام', nameEn: 'Super Admin', description: 'Full platform governance & system administration' },
@@ -289,16 +289,18 @@ async function runIdempotentSeed(): Promise<void> {
       .values({
         key: 'company_profile',
         valueJson: {
-          brandNameAr: 'منظومة مواصل للتوصيل والتجارة',
-          brandNameEn: 'MAWASIL Delivery & Commerce Ecosystem',
+          brandNameAr: 'وِصَال للتوصيل والتجارة الذكية | WESAL',
+          brandNameEn: 'WESAL Delivery & Commerce Ecosystem',
           missionAr: 'تمكين المتاجر والمطاعم والصيدليات والمناديب ببنية تشغيلية موحدة وعادلة.',
           missionEn: 'Empowering merchants, pharmacies, and independent drivers with unified operations.',
           visionAr: 'بنية لوجستية رقمية موثوقة تخدم المدن والمحافظات اليمنية وتدعم التوسع الإقليمي.',
           visionEn: 'Reliable digital logistics infrastructure built for Yemen and adaptable across regions.',
-          officialEmail: '',
-          officialPhone: '',
-          hqAddressAr: '',
-          hqAddressEn: '',
+          officialEmail: 'support@wesal.ye',
+          officialPhone: '+967 771 540 727',
+          developerAttributionAr: 'أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري.',
+          developerAttributionEn: 'Built by Maamari Tech Software for Eng. Mahmoud Al-Maamari.',
+          hqAddressAr: 'صنعاء — الجمهورية اليمنية',
+          hqAddressEn: 'Sanaa, Yemen',
           commercialReg: '',
           careersOpeningsAr: 'لا توجد شواغر منشورة حالياً — يمكن التواصل عبر صفحة التوظيف لحفظ ملفك.',
           careersOpeningsEn: 'No published openings at this moment — submit your application via Careers.',
@@ -320,50 +322,50 @@ async function runIdempotentSeed(): Promise<void> {
 
     const defaultVersionsPayload = {
       customerAndroid: {
-        version: '2.2.0',
-        buildCode: 4,
+        version: '2.4.0',
+        buildCode: 5,
         minRequired: '2.0.0',
-        packageId: 'com.mawasil.customer',
+        packageId: 'com.wesal.customer',
         downloadUrl: DEFAULT_CUSTOMER_APK_URL,
         apkUrl: DEFAULT_CUSTOMER_APK_URL,
-        releaseNotes: 'Standalone Customer Android APK with Face/Fingerprint unlock, 30-day saved login & live tracking',
+        releaseNotes: 'Standalone WESAL Customer Android APK with Face/Fingerprint unlock, light/dark mode & live tracking',
       },
       customerIos: {
-        version: '2.2.0',
-        buildNumber: 4,
-        bundleIdentifier: 'com.mawasil.customer',
+        version: '2.4.0',
+        buildNumber: 5,
+        bundleIdentifier: 'com.wesal.customer',
         downloadUrl: DEFAULT_CUSTOMER_IOS_URL,
         ipaUrl: DEFAULT_CUSTOMER_IOS_URL,
-        releaseNotes: 'Standalone Customer Apple iOS IPA with Face ID / Touch ID lock & 30-day session',
+        releaseNotes: 'Standalone WESAL Customer Apple iOS IPA with Face ID / Touch ID lock & 30-day session',
       },
       driverAndroid: {
-        version: '2.2.0',
-        buildCode: 4,
+        version: '2.4.0',
+        buildCode: 5,
         minRequired: '2.0.0',
-        packageId: 'com.mawasil.driver',
+        packageId: 'com.wesal.driver',
         downloadUrl: DEFAULT_DRIVER_APK_URL,
         apkUrl: DEFAULT_DRIVER_APK_URL,
-        releaseNotes: 'Standalone Driver Android APK with dispatch radar, background GPS, KYC & OTP delivery',
+        releaseNotes: 'Standalone WESAL Driver Android APK with dispatch radar, live GPS freshness & proof delivery',
       },
       driverIos: {
-        version: '2.2.0',
-        buildNumber: 4,
-        bundleIdentifier: 'com.mawasil.driver',
+        version: '2.4.0',
+        buildNumber: 5,
+        bundleIdentifier: 'com.wesal.driver',
         downloadUrl: DEFAULT_DRIVER_IOS_URL,
         ipaUrl: DEFAULT_DRIVER_IOS_URL,
-        releaseNotes: 'Standalone Driver Apple iOS IPA with Face ID lock, route GPS & earnings wallet',
+        releaseNotes: 'Standalone WESAL Driver Apple iOS IPA with Face ID lock, route GPS & earnings wallet',
       },
       desktopWindows: {
-        version: '2.2.0',
-        build: 4,
+        version: '2.4.0',
+        build: 5,
         channel: 'stable',
-        packageId: 'com.mawasil.desktop',
+        packageId: 'com.wesal.desktop',
         downloadUrl: DEFAULT_DESKTOP_EXE_URL,
         installerUrl: DEFAULT_DESKTOP_EXE_URL,
-        releaseNotes: 'Unified Merchant + KDS + Operations Admin + SysAdmin desktop console',
+        releaseNotes: 'WESAL Desktop — Unified Merchant + KDS + Operations Admin + SysAdmin console',
       },
-      webPortal: { version: '2.2.0', releaseNotes: 'Customer & Corporate Public Web Storefront' },
-      centralApi: { version: '2.2.0', schema: 'v2-enterprise' },
+      webPortal: { version: '2.4.0', releaseNotes: 'WESAL Customer & Corporate Public Web Storefront' },
+      centralApi: { version: '2.4.0', schema: 'v2.4-wesal' },
     };
 
     await tx
@@ -381,18 +383,11 @@ async function runIdempotentSeed(): Promise<void> {
       .limit(1);
     if (existingVersions?.valueJson && typeof existingVersions.valueJson === 'object') {
       const current = existingVersions.valueJson as Record<string, any>;
-      if (!current.customerAndroid || !current.driverAndroid || !current.customerIos || !current.driverIos) {
+      if (!current.customerAndroid || current.customerAndroid.packageId !== 'com.wesal.customer') {
         await tx
           .update(platformSettings)
           .set({
-            valueJson: {
-              ...defaultVersionsPayload,
-              desktopWindows: {
-                ...defaultVersionsPayload.desktopWindows,
-                ...(current.desktopWindows || current.windowsDesktop || {}),
-                packageId: 'com.mawasil.desktop',
-              },
-            },
+            valueJson: defaultVersionsPayload,
           })
           .where(eq(platformSettings.key, 'app_versions'));
       }
@@ -977,6 +972,16 @@ async function runIdempotentSeed(): Promise<void> {
       .insert(coupons)
       .values([
         {
+          code: 'WESAL15',
+          discountType: 'PERCENT',
+          discountValue: '15.00',
+          minOrderAmount: '2000.00',
+          maxDiscount: '3000.00',
+          usageLimit: 500,
+          expiresAt: nextYearExpiresAt,
+          isActive: true,
+        },
+        {
           code: 'MAWASIL15',
           discountType: 'PERCENT',
           discountValue: '15.00',
@@ -1003,10 +1008,10 @@ async function runIdempotentSeed(): Promise<void> {
     if ((promoCount[0]?.value ?? 0) === 0) {
       await tx.insert(promotions).values([
         {
-          titleAr: 'خصم 15% على طلبات المطاعم والمتاجر المعتمدة',
-          titleEn: '15% Off Verified Restaurants & Markets',
-          subtitleAr: 'استخدم الكود MAWASIL15 عند إتمام الطلب بحد أقصى 3,000 ر.ي',
-          subtitleEn: 'Apply code MAWASIL15 at checkout (up to 3,000 YER)',
+          titleAr: 'خصم 15% على طلبات المطاعم والمتاجر المعتمدة في وِصَال',
+          titleEn: '15% Off Verified WESAL Restaurants & Markets',
+          subtitleAr: 'استخدم الكود WESAL15 عند إتمام الطلب بحد أقصى 3,000 ر.ي',
+          subtitleEn: 'Apply code WESAL15 at checkout (up to 3,000 YER)',
           bannerUrl: '/assets/catalog/yemeni-cuisine.jpg',
           isActive: true,
         },

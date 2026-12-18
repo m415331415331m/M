@@ -1,6 +1,6 @@
 {
-  "name": "mawasil-driver",
-  "version": "2.2.0",
+  "name": "wesal-driver",
+  "version": "2.4.0",
   "main": "index.ts",
   "private": true,
   "scripts": {

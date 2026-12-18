@@ -109,6 +109,9 @@ export interface StoreDto {
   minOrderAmount: string;
   deliveryFee: string;
   prepTimeMins: number;
+  activeOrdersCount?: number;
+  busynessStatus?: 'NORMAL' | 'BUSY' | 'VERY_BUSY';
+  estimatedTotalMins?: number;
   isOpen: boolean;
   ratingAvg: string;
 }
@@ -137,6 +140,8 @@ export interface ProductDto {
   allergens?: string;
   price: string;
   compareAtPrice: string | null;
+  oneTimeDiscountPercent?: number | null;
+  oneTimeDiscountLocked?: boolean;
   imageUrl: string;
   optionsJson: ProductOptionDto[];
   availableFrom?: string;

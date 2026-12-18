@@ -1,5 +1,5 @@
-appId: com.mawasil.desktop
-productName: MAWASIL GOLD
+appId: com.wesal.desktop
+productName: WESAL Desktop
 directories:
   output: release
 files:
@@ -13,11 +13,16 @@ win:
       arch:
         - x64
   icon: assets/icon.ico
-  artifactName: MAWASIL-Desktop-Setup.exe
+  artifactName: WESAL-Desktop-Setup.exe
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: MAWASIL GOLD Desktop
+  shortcutName: WESAL Desktop
+  installerLanguages:
+    - "1033"
+    - "1025"
+  displayLanguageSelector: true
+  language: "1025"

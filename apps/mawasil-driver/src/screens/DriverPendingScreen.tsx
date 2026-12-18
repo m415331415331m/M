@@ -1,15 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { apiRequest } from '../api/client';
-import { COLORS } from '../theme';
+import {
+  SUPPORT_ATTRIBUTION_AR,
+  SUPPORT_ATTRIBUTION_EN,
+  SUPPORT_PHONE,
+  SUPPORT_TEL,
+  getThemeColors,
+  type ThemeMode,
+} from '../theme';
 import type { AuthUser, DriverDocumentItem, DriverProfile } from '../types';
 
 interface DriverPendingScreenProps {
   user: AuthUser;
   driver: DriverProfile;
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
+  onToggleTheme: () => void;
   onToggleLang: () => void;
   onRefreshProfile: () => Promise<void>;
   onLogout: () => Promise<void>;
@@ -19,12 +28,15 @@ export function DriverPendingScreen({
   user,
   driver,
   lang,
+  themeMode,
+  onToggleTheme,
   onToggleLang,
   onRefreshProfile,
   onLogout,
 }: DriverPendingScreenProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
+  const c = getThemeColors(themeMode);
 
   const [docs, setDocs] = useState<DriverDocumentItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
@@ -86,42 +98,49 @@ export function DriverPendingScreen({
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
       <View style={styles.header}>
-        <Pressable onPress={onToggleLang} style={styles.pillBtn}>
-          <Text style={styles.pillBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
-        </Pressable>
+        <View style={styles.headerControls}>
+          <Pressable onPress={onToggleLang} style={styles.pillBtn}>
+            <Text style={styles.pillBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
+          </Pressable>
+          <Pressable onPress={onToggleTheme} style={styles.pillBtn}>
+            <Text style={styles.pillBtnText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
+          </Pressable>
+        </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.brand}>MAWASIL DRIVER · KYC</Text>
+          <Text style={[styles.brand, { color: c.goldBright }]}>{t('وِصَال للمندوب | التوثيق', 'WESAL DRIVER · KYC')}</Text>
           <Text style={styles.sub}>{user.fullName}</Text>
         </View>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-        <View style={styles.statusCard}>
-          <Text style={styles.statusTag}>
+      <ScrollView style={[styles.scroll, { backgroundColor: c.bg }]} contentContainerStyle={styles.scrollPad}>
+        <View style={[styles.statusCard, { backgroundColor: c.panel, borderColor: c.gold }]}>
+          <Text style={[styles.statusTag, { color: driver.verificationStatus === 'REJECTED' ? c.danger : c.warning }]}>
             {driver.verificationStatus === 'REJECTED'
               ? t('مرفوض — يرجى إعادة رفع الوثائق', 'KYC Rejected — Please re-upload')
-              : t('قيد المراجعة والاعتماد من الإدارة', 'Pending Admin Verification')}
+              : driver.verificationStatus === 'NEEDS_INFO'
+                ? t('مطلوب استكمال أو تعديل بعض الوثائق', 'More Info / Updated Documents Needed')
+                : t('قيد المراجعة والاعتماد من الإدارة', 'Pending Admin Verification')}
           </Text>
-          <Text style={styles.title}>{t('توثيق حساب الكابتن الميداني', 'Driver Fleet Onboarding Verification')}</Text>
-          <Text style={styles.desc}>
+          <Text style={[styles.title, { color: c.ink }]}>{t('توثيق حساب الكابتن الميداني', 'Driver Fleet Onboarding Verification')}</Text>
+          <Text style={[styles.desc, { color: c.muted }]}>
             {t(
               'بعد رفع صور الهوية الوطنية ورخصة القيادة واستمارة المركبة واعتمادها من مركز العمليات، ستفتح لك شاشة استقبال الطلبات مباشرة.',
               'Upload your National ID, Driver License, and Vehicle Registration. Dispatch Radar unlocks immediately once approved by Operations.',
             )}
           </Text>
-          <Text style={styles.meta}>
+          <Text style={[styles.meta, { color: c.goldTextOnBg }]}>
             {driver.vehicleType} · {driver.plateNumber || '—'}
           </Text>
         </View>
 
-        {err ? <Text style={styles.errText}>{err}</Text> : null}
-        {msg ? <Text style={styles.okText}>{msg}</Text> : null}
+        {err ? <Text style={[styles.errText, { color: c.danger, backgroundColor: c.dangerBg }]}>{err}</Text> : null}
+        {msg ? <Text style={[styles.okText, { color: c.success, backgroundColor: c.successBg }]}>{msg}</Text> : null}
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>{t('وثائق التوثيق المطلوبة (KYC)', 'Required Verification Documents')}</Text>
+        <View style={[styles.card, { backgroundColor: c.panel, borderColor: c.border }]}>
+          <Text style={[styles.cardTitle, { color: c.ink }]}>{t('وثائق التوثيق المطلوبة (KYC)', 'Required Verification Documents')}</Text>
           {(
             [
               { type: 'NATIONAL_ID', ar: 'صورة الهوية الوطنية', en: 'National ID Photo' },
@@ -131,36 +150,47 @@ export function DriverPendingScreen({
           ).map((item) => {
             const uploaded = docs.find((d) => d.docType === item.type);
             return (
-              <View key={item.type} style={styles.docRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.docLabel}>{isAr ? item.ar : item.en}</Text>
-                  <Text style={styles.sub}>
+              <View key={item.type} style={[styles.docRow, { borderTopColor: c.border }]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[styles.docLabel, { color: c.ink }]}>{isAr ? item.ar : item.en}</Text>
+                  <Text style={[styles.subDark, { color: c.muted }]}>
                     {uploaded ? `${t('الحالة:', 'Status:')} ${uploaded.status}` : t('لم يتم الرفع بعد', 'Not uploaded yet')}
                   </Text>
+                  {uploaded?.reviewNote ? (
+                    <Text style={{ color: c.warning, fontSize: 11 }}>{t('ملاحظة الإدارة:', 'Note:')} {uploaded.reviewNote}</Text>
+                  ) : null}
                 </View>
                 <Pressable
                   onPress={() => pickAndUpload(item.type)}
                   disabled={uploadingType === item.type}
-                  style={styles.goldBtn}
+                  style={[styles.goldBtn, { backgroundColor: c.gold }]}
                 >
                   {uploadingType === item.type ? (
-                    <ActivityIndicator color={COLORS.obsidian} />
+                    <ActivityIndicator color={c.obsidian} />
                   ) : (
-                    <Text style={styles.goldBtnText}>{uploaded ? t('تحديث', 'Replace') : t('رفع الآن', 'Upload')}</Text>
+                    <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{uploaded ? t('تحديث', 'Replace') : t('رفع الآن', 'Upload')}</Text>
                   )}
                 </Pressable>
               </View>
             );
           })}
-          {loadingDocs ? <ActivityIndicator color={COLORS.gold} /> : null}
+          {loadingDocs ? <ActivityIndicator color={c.gold} /> : null}
         </View>
 
-        <Pressable onPress={onRefreshProfile} style={styles.refreshBtn}>
-          <Text style={styles.refreshBtnText}>{t('تحديث حالة الاعتماد الآن', 'Check Approval Status Now')}</Text>
+        <View style={[styles.card, { backgroundColor: c.panel, borderColor: c.border }]}>
+          <Text style={[styles.cardTitle, { color: c.goldTextOnBg }]}>{t('دعم الكباتن والتواصل المباشر', 'Fleet Support Contact')}</Text>
+          <Text style={[styles.subDark, { color: c.muted }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
+          <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})} style={[styles.callBtn, { borderColor: c.gold }]}>
+            <Text style={{ color: c.ink, fontSize: 12, fontWeight: '700' }}>📞 {SUPPORT_PHONE}</Text>
+          </Pressable>
+        </View>
+
+        <Pressable onPress={onRefreshProfile} style={[styles.refreshBtn, { backgroundColor: c.gold }]}>
+          <Text style={[styles.refreshBtnText, { color: c.obsidian }]}>{t('تحديث حالة الاعتماد الآن', 'Check Approval Status Now')}</Text>
         </Pressable>
 
-        <Pressable onPress={onLogout} style={styles.logoutBtn}>
-          <Text style={styles.logoutBtnText}>{t('تسجيل الخروج', 'Sign Out')}</Text>
+        <Pressable onPress={onLogout} style={[styles.logoutBtn, { backgroundColor: c.dangerBg }]}>
+          <Text style={[styles.logoutBtnText, { color: c.danger }]}>{t('تسجيل الخروج', 'Sign Out')}</Text>
         </Pressable>
       </ScrollView>
     </SafeAreaView>
@@ -168,8 +198,9 @@ export function DriverPendingScreen({
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.obsidian },
+  safeArea: { flex: 1 },
   header: {
+    backgroundColor: '#14171F',
     paddingHorizontal: 16,
     paddingTop: Platform.OS === 'android' ? 8 : 4,
     paddingBottom: 12,
@@ -177,29 +208,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderDark,
+    borderBottomColor: '#232836',
   },
-  pillBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, backgroundColor: COLORS.panel, borderWidth: 1, borderColor: COLORS.borderDark },
-  pillBtnText: { color: COLORS.ink, fontSize: 12, fontWeight: '700' },
-  brand: { color: COLORS.goldBright, fontSize: 15, fontWeight: '800' },
-  sub: { color: COLORS.muted, fontSize: 11 },
-  scroll: { flex: 1, backgroundColor: COLORS.charcoal },
+  headerControls: { flexDirection: 'row', gap: 8 },
+  pillBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, backgroundColor: '#1D222D', borderWidth: 1, borderColor: '#374151' },
+  pillBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  brand: { fontSize: 15, fontWeight: '800' },
+  sub: { color: '#A3A8B4', fontSize: 11 },
+  subDark: { fontSize: 12 },
+  scroll: { flex: 1 },
   scrollPad: { padding: 16, gap: 14 },
-  statusCard: { backgroundColor: COLORS.panel, borderRadius: 18, padding: 16, borderWidth: 1, borderColor: COLORS.gold, gap: 8 },
-  statusTag: { color: COLORS.warning, fontSize: 12, fontWeight: '800' },
-  title: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },
-  desc: { color: '#D6D3D1', fontSize: 13, lineHeight: 20 },
-  meta: { color: COLORS.goldBright, fontSize: 12, fontWeight: '700' },
-  errText: { color: COLORS.danger, backgroundColor: COLORS.dangerBg, padding: 12, borderRadius: 12, fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  okText: { color: COLORS.success, backgroundColor: COLORS.successBg, padding: 12, borderRadius: 12, fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  card: { backgroundColor: COLORS.panel, borderRadius: 16, padding: 14, borderWidth: 1, borderColor: COLORS.borderDark, gap: 10 },
-  cardTitle: { color: COLORS.ink, fontSize: 15, fontWeight: '800' },
-  docRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: COLORS.borderDark },
-  docLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '700' },
-  goldBtn: { backgroundColor: COLORS.gold, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10 },
-  goldBtnText: { color: COLORS.obsidian, fontSize: 12, fontWeight: '800' },
-  refreshBtn: { backgroundColor: COLORS.gold, borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
-  refreshBtnText: { color: COLORS.obsidian, fontSize: 14, fontWeight: '800' },
-  logoutBtn: { backgroundColor: COLORS.dangerBg, borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(248,113,113,0.4)' },
-  logoutBtnText: { color: COLORS.danger, fontSize: 13, fontWeight: '800' },
+  statusCard: { borderRadius: 18, padding: 16, borderWidth: 1, gap: 8 },
+  statusTag: { fontSize: 12, fontWeight: '800' },
+  title: { fontSize: 18, fontWeight: '800' },
+  desc: { fontSize: 13, lineHeight: 20 },
+  meta: { fontSize: 12, fontWeight: '700' },
+  errText: { padding: 12, borderRadius: 12, fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  okText: { padding: 12, borderRadius: 12, fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  card: { borderRadius: 16, padding: 14, borderWidth: 1, gap: 10 },
+  cardTitle: { fontSize: 15, fontWeight: '800' },
+  docRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderTopWidth: 1 },
+  docLabel: { fontSize: 13, fontWeight: '700' },
+  goldBtn: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10 },
+  goldBtnText: { fontSize: 12, fontWeight: '800' },
+  callBtn: { borderRadius: 10, borderWidth: 1, paddingVertical: 9, alignItems: 'center' },
+  refreshBtn: { borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
+  refreshBtnText: { fontSize: 14, fontWeight: '800' },
+  logoutBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(248,113,113,0.4)' },
+  logoutBtnText: { fontSize: 13, fontWeight: '800' },
 });
