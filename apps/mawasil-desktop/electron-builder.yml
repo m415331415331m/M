@@ -1,5 +1,10 @@
 appId: com.wesal.desktop
 productName: WESAL Desktop
+compression: maximum
+asar: true
+electronLanguages:
+  - ar
+  - en-US
 directories:
   output: release
 files:

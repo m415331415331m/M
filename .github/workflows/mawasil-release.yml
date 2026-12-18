@@ -151,6 +151,8 @@ jobs:
               "android.enableProguardInReleaseBuilds=true",
               "android.enableShrinkResourcesInReleaseBuilds=true",
               "android.enableR8.fullMode=true",
+              "android.enablePngCrunchInReleaseBuilds=true",
+              "reactNativeArchitectures=armeabi-v7a,arm64-v8a",
               "org.gradle.daemon=false"
             ];
             for (const prop of extraProps) {
@@ -303,7 +305,7 @@ jobs:
             cp "$(find "$RUNNER_TEMP/export-customer" -name "*.ipa" | head -n 1)" WESAL-Customer-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
-            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build
             APP_PATH=$(find "$RUNNER_TEMP/ios-customer-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
             test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-cust/Payload"
@@ -379,6 +381,8 @@ jobs:
               "android.enableProguardInReleaseBuilds=true",
               "android.enableShrinkResourcesInReleaseBuilds=true",
               "android.enableR8.fullMode=true",
+              "android.enablePngCrunchInReleaseBuilds=true",
+              "reactNativeArchitectures=armeabi-v7a,arm64-v8a",
               "org.gradle.daemon=false"
             ];
             for (const prop of extraProps) {
@@ -531,7 +535,7 @@ jobs:
             cp "$(find "$RUNNER_TEMP/export-driver" -name "*.ipa" | head -n 1)" WESAL-Driver-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
-            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build
             APP_PATH=$(find "$RUNNER_TEMP/ios-driver-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
             test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-drv/Payload"
