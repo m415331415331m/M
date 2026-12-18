@@ -343,7 +343,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex items-center justify-center">
-        <p className="text-sm">{t('جاري تحميل بوابة التاجر...', 'Loading MAWASIL MERCHANT...')}</p>
+        <p className="text-sm">{t('جاري تحميل بوابة التاجر...', 'Loading WESAL MERCHANT...')}</p>
       </div>
     );
   }
@@ -352,7 +352,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     return (
       <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">{t('مواصل للتجار', 'MAWASIL MERCHANT')}</span>
+          <span className="text-xl font-bold text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</span>
           <div className="flex items-center gap-4 text-xs">
             <a href="/" className="text-stone-300 hover:text-white">
               {t('موقع العملاء', 'Customer Website')}
@@ -475,12 +475,12 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
               className="underline cursor-pointer"
             >
-              {authMode === 'login' ? t('انضم كتاجر جديد في مواصل', 'New merchant? Register your store') : t('لديك متجر مسجل؟ سجل الدخول', 'Already registered? Sign in')}
+              {authMode === 'login' ? t('انضم كتاجر جديد في وِصَال', 'New merchant? Register your store') : t('لديك متجر مسجل؟ سجل الدخول', 'Already registered? Sign in')}
             </button>
           </div>
         </main>
 
-        <footer className="text-center text-xs text-stone-500">MAWASIL MERCHANT · Standalone Partner Portal</footer>
+        <footer className="text-center text-xs text-stone-500">WESAL MERCHANT · Standalone Partner Portal</footer>
       </div>
     );
   }
@@ -501,7 +501,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0 print:hidden">
         <div className="space-y-6">
           <div>
-            <div className="text-lg font-bold text-[#D4AF37]">{t('مواصل للتجار', 'MAWASIL MERCHANT')}</div>
+            <div className="text-lg font-bold text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</div>
             <div className="text-xs text-stone-400 mt-1">{user.fullName}</div>
           </div>
 

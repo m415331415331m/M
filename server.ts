@@ -3,7 +3,6 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './src/server/routes.ts';
 import { rateLimit } from './src/server/rateLimit.ts';
 import { wsHub } from './src/server/wsHub.ts';
@@ -18,11 +17,19 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   app.use('/api', (req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY');
     const origin = req.headers.origin;
     const isAllowed =
       !origin ||
-      origin === 'null' ||
       origin.startsWith('http://localhost:') ||
       origin.startsWith('http://127.0.0.1:') ||
       origin === 'capacitor://localhost' ||
@@ -34,7 +41,10 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin || '*');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Idempotency-Key');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, Idempotency-Key, X-Idempotency-Key',
+      );
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -43,11 +53,17 @@ async function startServer() {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
-  app.use('/api', rateLimit(300, 60_000), createApiRouter());
+  const authLimiter = rateLimit(40, 60_000, 'auth');
+  app.use('/api/auth/login', authLimiter);
+  app.use('/api/auth/register', authLimiter);
+  app.use('/api/auth/forgot-password', authLimiter);
+  app.use('/api/auth/biometric/login', authLimiter);
+  app.use('/api', rateLimit(300, 60_000, 'api'), createApiRouter());
 
   wsHub.attach(server);
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: process.env.DISABLE_HMR !== 'true' },
       appType: 'spa',

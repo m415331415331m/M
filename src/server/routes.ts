@@ -1469,7 +1469,11 @@ export function createApiRouter() {
       items?: Array<{ productId: number; quantity: number; selectedOptionIds?: string[] }>;
     };
 
-    const idempotencyKey = String(body.idempotencyKey || req.headers['idempotency-key'] || '').trim().slice(0, 120);
+    const idempotencyKey = String(
+      body.idempotencyKey || req.headers['idempotency-key'] || req.headers['x-idempotency-key'] || '',
+    )
+      .trim()
+      .slice(0, 120);
     if (idempotencyKey) {
       const [existingOrder] = await db
         .select()
@@ -3009,7 +3013,7 @@ export function createApiRouter() {
   );
 
   // ---------------------------------------------------------------------------
-  // 7. DRIVER APP ROUTES (MAWASIL DRIVER)
+  // 7. DRIVER APP ROUTES (WESAL DRIVER)
   // ---------------------------------------------------------------------------
   async function getOrRequireDriver(req: AuthRequest, res: express.Response) {
     const [drv] = await db

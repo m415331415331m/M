@@ -17,7 +17,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
+import { signInWithPopup, GoogleAuthProvider } from '@firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
@@ -135,8 +135,8 @@ export function AdminPortalApp() {
   });
 
   const [companyForm, setCompanyForm] = useState({
-    brandNameAr: 'مواصل',
-    brandNameEn: 'MAWASIL',
+    brandNameAr: 'وِصَال',
+    brandNameEn: 'WESAL',
     taglineAr: '',
     taglineEn: '',
     aboutAr: '',
@@ -291,7 +291,7 @@ export function AdminPortalApp() {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex items-center justify-center">
-        <p className="text-sm">{t('جاري تحميل لوحة الإدارة العليا...', 'Loading MAWASIL ADMIN...')}</p>
+        <p className="text-sm">{t('جاري تحميل لوحة الإدارة العليا...', 'Loading WESAL ADMIN...')}</p>
       </div>
     );
   }
@@ -300,7 +300,7 @@ export function AdminPortalApp() {
     return (
       <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">{t('مواصل للإدارة العليا', 'MAWASIL ADMIN')}</span>
+          <span className="text-xl font-bold text-[#D4AF37]">{t('وِصَال للإدارة العليا', 'WESAL ADMIN')}</span>
           <div className="flex items-center gap-4 text-xs">
             <a href="/" className="text-stone-300 hover:text-white">
               {t('موقع العملاء', 'Customer Storefront')}
@@ -371,7 +371,7 @@ export function AdminPortalApp() {
           </button>
         </main>
 
-        <footer className="text-center text-xs text-stone-500">MAWASIL ADMIN · Enterprise Governance Console</footer>
+        <footer className="text-center text-xs text-stone-500">WESAL ADMIN · Enterprise Governance Console</footer>
       </div>
     );
   }
@@ -427,7 +427,7 @@ export function AdminPortalApp() {
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
               <Shield className="w-5 h-5" />
-              <span>{t('مواصل للإدارة', 'MAWASIL ADMIN')}</span>
+              <span>{t('وِصَال للإدارة', 'WESAL ADMIN')}</span>
             </div>
             <div className="text-xs text-stone-400 mt-1">{user.fullName}</div>
           </div>

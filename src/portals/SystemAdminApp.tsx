@@ -183,7 +183,7 @@ export function SystemAdminApp() {
     return (
       <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">MAWASIL SYSADMIN</span>
+          <span className="text-xl font-bold text-[#D4AF37]">WESAL SYSADMIN</span>
           <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-stone-700 text-xs cursor-pointer">
             {isAr ? 'English' : 'العربية'}
           </button>
@@ -212,7 +212,7 @@ export function SystemAdminApp() {
             </button>
           </form>
         </main>
-        <footer className="text-center text-xs text-stone-500">MAWASIL SYSADMIN · Infrastructure & Security Console</footer>
+        <footer className="text-center text-xs text-stone-500">WESAL SYSADMIN · Infrastructure & Security Console</footer>
       </div>
     );
   }
@@ -233,7 +233,7 @@ export function SystemAdminApp() {
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
               <Server className="w-5 h-5" />
-              <span>MAWASIL SYSADMIN</span>
+              <span>WESAL SYSADMIN</span>
             </div>
             <div className="text-xs text-stone-400 mt-1">{user.email}</div>
           </div>

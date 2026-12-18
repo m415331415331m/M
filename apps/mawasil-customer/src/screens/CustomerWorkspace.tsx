@@ -1725,34 +1725,72 @@ export function CustomerWorkspace({
         })}
       </View>
 
-      {/* Side Drawer Modal (closes smoothly on backdrop tap) */}
+      {/* Side Drawer Modal (RTL opens right, LTR opens left, closes smoothly on backdrop tap) */}
       <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
-        <View style={styles.drawerRoot}>
-          <Pressable style={styles.drawerBackdrop} onPress={() => setDrawerOpen(false)} />
-          <View style={[styles.drawerPanel, { backgroundColor: c.card, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.goldTextOnBg }]}>{t('وِصَال للعملاء | القائمة السريعة', 'WESAL · Quick Menu')}</Text>
-            <Pressable onPress={() => { onToggleTheme(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={[styles.addrTitle, { color: c.ink }]}>
+        <View style={[styles.drawerRoot, { flexDirection: isAr ? 'row' : 'row-reverse' }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('إغلاق القائمة الجانبية', 'Close side drawer')}
+            style={styles.drawerBackdrop}
+            onPress={() => setDrawerOpen(false)}
+          />
+          <View
+            style={[
+              styles.drawerPanel,
+              {
+                backgroundColor: themeMode === 'dark' ? '#0D0E11' : '#14171F',
+                borderColor: 'rgba(212,175,55,0.35)',
+                borderLeftWidth: isAr ? 1 : 0,
+                borderRightWidth: isAr ? 0 : 1,
+              },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: '#D4AF37' }]}>{t('وِصَال للعملاء | القائمة السريعة', 'WESAL · Quick Menu')}</Text>
+            {(
+              [
+                { id: 'home', ar: '🏠 الرئيسية والمتاجر', en: '🏠 Home & Stores' },
+                { id: 'cart', ar: '🛒 السلة وإتمام الطلب', en: '🛒 Cart & Checkout' },
+                { id: 'orders', ar: '📦 طلباتي وتتبع التوصيل', en: '📦 My Orders & Tracking' },
+                { id: 'account', ar: '🛡 حسابي، الأمان والدعم الفني', en: '🛡 Account & Support' },
+              ] as const
+            ).map((item) => {
+              const active = tab === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => {
+                    setTab(item.id);
+                    if (item.id !== 'home') setSelectedStoreSlug(null);
+                    setDrawerOpen(false);
+                  }}
+                  style={[
+                    styles.drawerItem,
+                    {
+                      borderColor: active ? '#D4AF37' : 'rgba(255,255,255,0.12)',
+                      backgroundColor: active ? '#D4AF37' : 'rgba(255,255,255,0.05)',
+                    },
+                  ]}
+                >
+                  <Text style={[styles.addrTitle, { color: active ? '#0D0E11' : '#F3F4F6' }]}>{isAr ? item.ar : item.en}</Text>
+                </Pressable>
+              );
+            })}
+            <Pressable onPress={() => { onToggleTheme(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.05)' }]}>
+              <Text style={[styles.addrTitle, { color: '#F3F4F6' }]}>
                 {themeMode === 'dark' ? t('☀️ التبديل للوضع النهاري المريح', '☀️ Switch to Light Mode') : t('🌙 التبديل للوضع الليلي المريح', '🌙 Switch to Dark Mode')}
               </Text>
             </Pressable>
-            <Pressable onPress={() => { onToggleLang(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={[styles.addrTitle, { color: c.ink }]}>🌐 {isAr ? 'English Interface' : 'الواجهة العربية'}</Text>
+            <Pressable onPress={() => { onToggleLang(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.05)' }]}>
+              <Text style={[styles.addrTitle, { color: '#F3F4F6' }]}>🌐 {isAr ? 'English Interface' : 'الواجهة العربية'}</Text>
             </Pressable>
-            <Pressable onPress={() => { setTab('orders'); setSelectedStoreSlug(null); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={[styles.addrTitle, { color: c.ink }]}>📦 {t('طلباتي وتتبع التوصيل', 'My Orders')}</Text>
-            </Pressable>
-            <Pressable onPress={() => { setTab('account'); setSelectedStoreSlug(null); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={[styles.addrTitle, { color: c.ink }]}>🛡 {t('حسابي، الأمان والدعم الفني', 'Account & Support')}</Text>
-            </Pressable>
-            <View style={[styles.drawerSupportBox, { backgroundColor: c.cardAlt, borderColor: c.border }]}>
-              <Text style={[styles.mutedText, { color: c.muted }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
+            <View style={[styles.drawerSupportBox, { backgroundColor: 'rgba(212,175,55,0.12)', borderColor: 'rgba(212,175,55,0.35)' }]}>
+              <Text style={[styles.mutedText, { color: '#E5E7EB' }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
               <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})}>
-                <Text style={{ color: c.goldTextOnBg, fontWeight: '800', fontSize: 13 }}>📞 {SUPPORT_PHONE}</Text>
+                <Text style={{ color: '#D4AF37', fontWeight: '800', fontSize: 13 }}>📞 {SUPPORT_PHONE}</Text>
               </Pressable>
             </View>
-            <Pressable onPress={() => setDrawerOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
-              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق القائمة', 'Close Menu')}</Text>
+            <Pressable onPress={() => setDrawerOpen(false)} style={[styles.secondaryBtn, { backgroundColor: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.15)', borderWidth: 1 }]}>
+              <Text style={[styles.secondaryBtnText, { color: '#D4AF37' }]}>{t('إغلاق القائمة', 'Close Menu')}</Text>
             </Pressable>
           </View>
         </View>

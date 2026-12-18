@@ -35,11 +35,26 @@ import { getLatestGithubReleaseMeta, mergeAppVersionsWithRelease } from './githu
 import { wsHub } from './wsHub.ts';
 
 function csvEscape(val: unknown): string {
-  const str = String(val ?? '').replace(/\r?\n/g, ' ');
+  let str = String(val ?? '').replace(/\r?\n/g, ' ');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes(',') || str.includes('"')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
+}
+
+function isSafeDocumentUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  if (trimmed.startsWith('/api/uploads/')) return !trimmed.includes('..');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 export async function ensureWalletForUser(userId: number, currencyCode = 'YER') {
@@ -431,6 +446,13 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       res.status(400).json({ error: 'docType and fileUrl are required' });
       return;
     }
+    if (!isSafeDocumentUrl(body.fileUrl)) {
+      res.status(400).json({
+        error: 'Invalid document URL. Only http(s) or /api/uploads/ URLs are allowed.',
+        errorAr: 'رابط الوثيقة غير صالح. يُسمح فقط بروابط http/https أو الملفات المرفوعة عبر النظام.',
+      });
+      return;
+    }
     const [created] = await db
       .insert(documents)
       .values({
@@ -517,7 +539,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       );
       const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="mawasil-merchant-ledger-${scope.store.id}.csv"`);
+      res.setHeader('Content-Disposition', `attachment; filename="wesal-merchant-ledger-${scope.store.id}.csv"`);
       res.send(csv);
       return;
     }
@@ -551,6 +573,13 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     const body = req.body as { docType?: string; fileUrl?: string };
     if (!body.docType?.trim() || !body.fileUrl?.trim()) {
       res.status(400).json({ error: 'docType and fileUrl are required' });
+      return;
+    }
+    if (!isSafeDocumentUrl(body.fileUrl)) {
+      res.status(400).json({
+        error: 'Invalid document URL. Only http(s) or /api/uploads/ URLs are allowed.',
+        errorAr: 'رابط الوثيقة غير صالح. يُسمح فقط بروابط http/https أو الملفات المرفوعة عبر النظام.',
+      });
       return;
     }
     const [created] = await db
@@ -1095,7 +1124,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     );
     const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="mawasil-operations-report.csv"');
+    res.setHeader('Content-Disposition', 'attachment; filename="wesal-operations-report.csv"');
     res.send(csv);
   });
 }

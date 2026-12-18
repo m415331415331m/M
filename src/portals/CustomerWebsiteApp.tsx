@@ -3,11 +3,17 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bell,
+  Building2,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
+  Compass,
   Copy,
   CreditCard,
   Download,
+  Headphones,
   Heart,
   HelpCircle,
   KeyRound,
@@ -18,6 +24,8 @@ import {
   Minus,
   Monitor,
   Moon,
+  PackageCheck,
+  Phone,
   Plus,
   RefreshCw,
   Search,
@@ -31,12 +39,14 @@ import {
   Tag,
   Trash2,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { GoogleAuthProvider, signInWithPopup } from '@firebase/auth';
 import heroDeliveryImg from '../assets/images/hero_mawasil_delivery_1797203239677.jpg';
 import { auth as firebaseAuth } from '../lib/firebase';
-import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
+import { apiRequest, readNetworkProfile, setInMemoryToken, subscribeNetworkStatus, subscribeRealtimeEvents } from '../lib/apiClient';
+import type { NetworkProfile } from '../core/networkResilience';
 import type {
   AddressDto,
   AuthUserDto,
@@ -171,6 +181,14 @@ export function CustomerWebsiteApp() {
     return 'light';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState<boolean>(false);
+  const [networkProfile, setNetworkProfile] = useState<NetworkProfile>(() => readNetworkProfile());
+  const [drawerGroups, setDrawerGroups] = useState<Record<string, boolean>>({
+    explore: true,
+    orders: true,
+    support: false,
+    apps: false,
+  });
   const [view, setView] = useState<CustomerView>(initialRoute.view);
   const [selectedSlug, setSelectedSlug] = useState<string>(initialRoute.slug);
   const [selectedProductId, setSelectedProductId] = useState<number | null>(initialRoute.productId);
@@ -355,6 +373,21 @@ export function CustomerWebsiteApp() {
   }, [themeMode]);
 
   useEffect(() => {
+    return subscribeNetworkStatus(setNetworkProfile);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        setNotifDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
     if (!bannerError && !bannerSuccess) return;
     const timer = setTimeout(() => {
       setBannerError('');
@@ -408,7 +441,9 @@ export function CustomerWebsiteApp() {
 
   const loadSiteConfig = useCallback(async () => {
     try {
-      const cfg = await apiRequest<SiteConfigDto>('/api/public/site-config');
+      const cfg = await apiRequest<SiteConfigDto>('/api/public/site-config', {
+        swrCacheKey: 'site-config',
+      });
       setSiteConfig(cfg);
       if (cfg.deliveryDefaults) {
         setInlineAddress((prev) => ({
@@ -474,10 +509,13 @@ export function CustomerWebsiteApp() {
       if (searchQuery.trim()) params.set('search', searchQuery.trim());
       if (selectedZoneId) params.set('zoneId', String(selectedZoneId));
 
+      const storeCacheKey = `stores:${params.toString() || 'all'}`;
       const [zonesRes, storesRes, offersRes] = await Promise.all([
-        apiRequest<{ zones: DeliveryZoneDto[] }>('/api/public/zones'),
-        apiRequest<{ stores: StoreDto[] }>(`/api/public/stores?${params.toString()}`),
-        apiRequest<{ promotions: PromotionDto[]; coupons: OfferCouponDto[] }>('/api/public/offers').catch(() => ({
+        apiRequest<{ zones: DeliveryZoneDto[] }>('/api/public/zones', { swrCacheKey: 'zones' }),
+        apiRequest<{ stores: StoreDto[] }>(`/api/public/stores?${params.toString()}`, { swrCacheKey: storeCacheKey }),
+        apiRequest<{ promotions: PromotionDto[]; coupons: OfferCouponDto[] }>('/api/public/offers', {
+          swrCacheKey: 'offers',
+        }).catch(() => ({
           promotions: [],
           coupons: [],
         })),
@@ -507,7 +545,7 @@ export function CustomerWebsiteApp() {
         categories: CategoryDto[];
         products: ProductDto[];
         reviews: Array<{ id: number; merchantRating: number; comment: string; createdAt: string }>;
-      }>(`/api/public/stores/${encodeURIComponent(slug)}`);
+      }>(`/api/public/stores/${encodeURIComponent(slug)}`, { swrCacheKey: `store:${slug}` });
       setStoreDetail(data);
       setActiveCategoryId('all');
     } catch (err) {
@@ -595,8 +633,14 @@ export function CustomerWebsiteApp() {
         eventName === 'order:message_created'
       ) {
         if (user) {
-          apiRequest<{ orders: OrderDto[] }>('/api/customer/orders')
-            .then((r) => setOrders(r.orders ?? []))
+          Promise.all([
+            apiRequest<{ orders: OrderDto[] }>('/api/customer/orders'),
+            apiRequest<{ notifications: NotificationDto[] }>('/api/notifications'),
+          ])
+            .then(([ordRes, notifRes]) => {
+              setOrders(ordRes.orders ?? []);
+              setNotifications(notifRes.notifications ?? []);
+            })
             .catch(() => {});
           if (view === 'order-detail' && selectedOrderId) {
             if (!payload.orderId || Number(payload.orderId) === selectedOrderId || eventName === 'driver:location_updated') {
@@ -757,6 +801,7 @@ export function CustomerWebsiteApp() {
 
       const res = await apiRequest<{ order: OrderDto }>('/api/customer/orders', {
         method: 'POST',
+        idempotencyKey,
         body: {
           storeId: cart[0].store.id,
           addressId: useSaved ? Number(selectedAddressId) : undefined,
@@ -1020,7 +1065,7 @@ export function CustomerWebsiteApp() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#14171F] text-[#141519] dark:text-[#FAF9F7] flex flex-col transition-colors">
+    <div className="min-h-screen overflow-x-hidden bg-[#FAF9F7] dark:bg-[#14171F] text-[#141519] dark:text-[#FAF9F7] flex flex-col transition-colors">
       {/* Maintenance Notice */}
       {maintenance?.enabled && (
         <div className="bg-amber-100 dark:bg-amber-950/70 border-b border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 px-4 py-2.5 text-center text-xs font-semibold flex items-center justify-center gap-2">
@@ -1029,15 +1074,30 @@ export function CustomerWebsiteApp() {
         </div>
       )}
 
+      {/* Adaptive Network Banner (shown ONLY when offline or slow connection is detected) */}
+      {(networkProfile.quality === 'offline' || networkProfile.quality === 'slow') && (
+        <div
+          role="status"
+          className={`px-4 py-2 text-center text-xs font-semibold flex items-center justify-center gap-2 border-b ${
+            networkProfile.quality === 'offline'
+              ? 'bg-stone-900 text-amber-200 border-amber-700/60'
+              : 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-100 border-amber-200 dark:border-amber-800'
+          }`}
+        >
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>{isAr ? networkProfile.labelAr : networkProfile.labelEn}</span>
+        </div>
+      )}
+
       {/* 3-Zone Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D0E11]/95 backdrop-blur border-b border-stone-200 dark:border-stone-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label={t('فتح القائمة', 'Open navigation menu')}
-              className="lg:hidden p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -1047,7 +1107,7 @@ export function CustomerWebsiteApp() {
                 e.preventDefault();
                 navigate('/', 'home');
               }}
-              className="text-xl font-bold tracking-tight text-[#0D0E11] dark:text-[#D4AF37] whitespace-nowrap shrink-0"
+              className="text-base sm:text-xl font-bold tracking-tight text-[#0D0E11] dark:text-[#D4AF37] whitespace-nowrap shrink-0"
             >
               {t('وِصَال | WESAL', 'WESAL | وِصَال')}
             </a>
@@ -1082,19 +1142,32 @@ export function CustomerWebsiteApp() {
             )}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setNotifDrawerOpen(true)}
+              aria-label={t('الإشعارات والتنبيهات', 'Notifications & Alerts')}
+              className="relative p-1.5 sm:p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-[#D4AF37] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {notifications.filter((n) => !n.isRead).length > 0 && (
+                <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-[#C59B27] text-[#0D0E11] text-[10px] font-bold flex items-center justify-center font-mono tabular-nums">
+                  {notifications.filter((n) => !n.isRead).length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
               aria-label={themeMode === 'dark' ? t('تفعيل الوضع النهاري', 'Switch to Light Mode') : t('تفعيل الوضع الليلي', 'Switch to Dark Mode')}
-              className="p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-[#D4AF37] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-[#D4AF37] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
             >
               {themeMode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={() => setLang(isAr ? 'en' : 'ar')}
-              className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
+              className="px-2 sm:px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
             >
               {isAr ? 'EN' : 'عربي'}
             </button>
@@ -1108,80 +1181,263 @@ export function CustomerWebsiteApp() {
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#FAF9F7] dark:text-[#0D0E11] text-sm font-semibold hover:bg-[#1E2027] dark:hover:bg-[#D4AF37] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={t(`السلة (${totalCartItems})`, `Cart (${totalCartItems})`)}
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#FAF9F7] dark:text-[#0D0E11] text-xs sm:text-sm font-semibold hover:bg-[#1E2027] dark:hover:bg-[#D4AF37] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ShoppingBag className="w-4 h-4 text-[#D4AF37] dark:text-[#0D0E11]" />
-              <span>{t('السلة', 'Cart')}</span>
+              <span className="hidden sm:inline">{t('السلة', 'Cart')}</span>
               <span className="font-mono tabular-nums text-[#D4AF37] dark:text-[#0D0E11]">({totalCartItems})</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Mobile Navigation Drawer with Backdrop Close */}
+      {/* Modern Gradient Side Drawer with Collapsible Dropdown Groups */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/55 flex"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex"
           onClick={() => setMobileMenuOpen(false)}
         >
-          <div
-            className="w-72 max-w-[85vw] bg-white dark:bg-[#1D202A] h-full p-6 flex flex-col justify-between border-e border-stone-200 dark:border-stone-800 shadow-2xl"
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('القائمة الجانبية', 'Navigation drawer')}
+            className="w-80 max-w-[86vw] h-full bg-gradient-to-b from-[#0D0E11] via-[#151822] to-[#1E1A14] text-[#FAF9F7] flex flex-col justify-between border-e border-[#D4AF37]/25 shadow-2xl overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-stone-200 dark:border-stone-800 pb-3">
-                <span className="font-bold text-base text-[#0D0E11] dark:text-[#D4AF37]">{t('وِصَال | WESAL', 'WESAL')}</span>
+            <div className="p-5 space-y-5">
+              {/* Brand Header */}
+              <div className="flex items-center justify-between border-b border-white/10 pb-4">
+                <div>
+                  <div className="font-bold text-lg text-[#D4AF37] tracking-tight">{t('وِصَال | WESAL', 'WESAL')}</div>
+                  <div className="text-[11px] text-stone-400 mt-0.5">
+                    {user ? user.fullName : t('مرحباً بك في وِصَال للتوصيل', 'Welcome to WESAL Delivery')}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
                   aria-label={t('إغلاق القائمة', 'Close menu')}
-                  className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                  className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-stone-200 cursor-pointer transition-colors"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <div className="flex flex-col gap-1 text-sm">
+
+              {/* Collapsible Dropdown Groups */}
+              <div className="space-y-2.5 text-sm">
                 {[
-                  { path: '/', view: 'home' as CustomerView, ar: 'الرئيسية', en: 'Home' },
-                  { path: '/stores', view: 'stores' as CustomerView, ar: 'المتاجر المعتمدة', en: 'Verified Stores' },
-                  { path: '/categories', view: 'categories' as CustomerView, ar: 'التصنيفات', en: 'Categories' },
-                  { path: '/offers', view: 'offers' as CustomerView, ar: 'العروض والكوبونات', en: 'Offers & Coupons' },
-                  { path: '/orders', view: 'orders' as CustomerView, ar: 'طلباتي والتتبع', en: 'My Orders' },
-                  { path: '/favorites', view: 'favorites' as CustomerView, ar: 'المفضلة', en: 'Favorites' },
-                  { path: '/downloads', view: 'downloads' as CustomerView, ar: 'تطبيقات وِصَال', en: 'WESAL Apps' },
-                  { path: '/support', view: 'support' as CustomerView, ar: 'الدعم الفني', en: 'Support Desk' },
-                  { path: '/contact', view: 'contact' as CustomerView, ar: 'اتصل بنا وفريق الدعم', en: 'Contact & Support' },
-                ].map((item) => (
-                  <button
-                    key={item.path}
-                    type="button"
-                    onClick={() => navigate(item.path, item.view)}
-                    className={`text-start px-3 py-2.5 rounded-lg font-medium cursor-pointer ${
-                      view === item.view
-                        ? 'bg-[#0D0E11] text-[#D4AF37]'
-                        : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
-                    }`}
-                  >
-                    {isAr ? item.ar : item.en}
-                  </button>
-                ))}
-                <a
-                  href="/company"
-                  className="text-start px-3 py-2.5 rounded-lg font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800"
+                  {
+                    id: 'explore',
+                    titleAr: 'التسوق والاستكشاف',
+                    titleEn: 'Explore & Shop',
+                    icon: <Compass className="w-4 h-4 text-[#D4AF37]" />,
+                    items: [
+                      { path: '/', view: 'home' as CustomerView, ar: 'الرئيسية', en: 'Home' },
+                      { path: '/stores', view: 'stores' as CustomerView, ar: 'المتاجر المعتمدة', en: 'Verified Stores' },
+                      { path: '/categories', view: 'categories' as CustomerView, ar: 'التصنيفات', en: 'Categories' },
+                      { path: '/offers', view: 'offers' as CustomerView, ar: 'العروض والكوبونات', en: 'Offers & Coupons' },
+                    ],
+                  },
+                  {
+                    id: 'orders',
+                    titleAr: 'الطلبات والتنبيهات',
+                    titleEn: 'Orders & Alerts',
+                    icon: <PackageCheck className="w-4 h-4 text-[#D4AF37]" />,
+                    items: [
+                      { path: '/orders', view: 'orders' as CustomerView, ar: 'طلباتي والتتبع المباشر', en: 'My Orders & Live Track' },
+                      { path: '/favorites', view: 'favorites' as CustomerView, ar: 'المتاجر المفضلة', en: 'Favorites' },
+                      { path: user ? '/account' : '/login', view: (user ? 'account' : 'login') as CustomerView, ar: user ? 'حسابي والمحفظة' : 'تسجيل الدخول / حساب جديد', en: user ? 'Account & Wallet' : 'Sign In / Register' },
+                    ],
+                  },
+                  {
+                    id: 'support',
+                    titleAr: 'التواصل والدعم الفني',
+                    titleEn: 'Contact & Support',
+                    icon: <Headphones className="w-4 h-4 text-[#D4AF37]" />,
+                    items: [
+                      { path: '/support', view: 'support' as CustomerView, ar: 'مركز المساعدة والتذاكر', en: 'Support Tickets' },
+                      { path: '/contact', view: 'contact' as CustomerView, ar: 'اتصل بنا وفريق الدعم', en: 'Contact Support' },
+                      { path: '/faq', view: 'faq' as CustomerView, ar: 'الأسئلة الشائعة', en: 'FAQ' },
+                    ],
+                  },
+                  {
+                    id: 'apps',
+                    titleAr: 'التطبيقات والشركة',
+                    titleEn: 'Apps & Company',
+                    icon: <Building2 className="w-4 h-4 text-[#D4AF37]" />,
+                    items: [
+                      { path: '/downloads', view: 'downloads' as CustomerView, ar: 'تطبيقات الأندرويد وويندوز', en: 'Android & Desktop Apps' },
+                    ],
+                  },
+                ].map((group) => {
+                  const open = Boolean(drawerGroups[group.id]);
+                  return (
+                    <div key={group.id} className="rounded-xl bg-white/[0.04] border border-white/10 overflow-hidden">
+                      <button
+                        type="button"
+                        aria-expanded={open}
+                        onClick={() => setDrawerGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+                        className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold text-stone-200 hover:bg-white/5 cursor-pointer transition-colors"
+                      >
+                        <span className="flex items-center gap-2">
+                          {group.icon}
+                          <span>{isAr ? group.titleAr : group.titleEn}</span>
+                        </span>
+                        <ChevronDown className={`w-4 h-4 text-stone-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+                      </button>
+                      {open && (
+                        <div className="px-2 pb-2 space-y-1">
+                          {group.items.map((item) => {
+                            const active = view === item.view;
+                            return (
+                              <button
+                                key={item.path}
+                                type="button"
+                                onClick={() => navigate(item.path, item.view)}
+                                className={`w-full text-start px-3 py-2 rounded-lg text-[13px] font-medium flex items-center justify-between cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-gradient-to-r from-[#D4AF37] to-[#B8901F] text-[#0D0E11] font-bold shadow-sm'
+                                    : 'text-stone-200 hover:bg-white/10'
+                                }`}
+                              >
+                                <span>{isAr ? item.ar : item.en}</span>
+                                {active && <Check className="w-4 h-4 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                          {group.id === 'apps' && (
+                            <a
+                              href="/company"
+                              className="block w-full text-start px-3 py-2 rounded-lg text-[13px] font-medium text-stone-200 hover:bg-white/10 transition-colors"
+                            >
+                              {t('البوابة المؤسسية للشركة', 'Corporate Portal')}
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Quick Preferences */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-stone-200 cursor-pointer"
                 >
-                  {t('البوابة المؤسسية للشركة', 'Corporate Portal')}
-                </a>
+                  {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5 text-[#D4AF37]" />}
+                  <span>{themeMode === 'dark' ? t('نهاري', 'Light') : t('ليلي', 'Dark')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang(isAr ? 'en' : 'ar')}
+                  className="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-stone-200 cursor-pointer"
+                >
+                  {isAr ? 'English' : 'العربية'}
+                </button>
               </div>
             </div>
-            <div className="pt-4 border-t border-stone-200 dark:border-stone-800 space-y-2 text-[11px] text-stone-500 dark:text-stone-400">
-              <div className="font-semibold text-stone-700 dark:text-stone-200">
-                {t('فريق الدعم الفني: شركة معمري تيك البرمجيات', 'Support: Maamari Tech Software')}
+
+            {/* Support Footer Card */}
+            <div className="p-4 m-4 mt-0 rounded-xl bg-gradient-to-br from-[#D4AF37]/15 to-transparent border border-[#D4AF37]/30 space-y-2 text-[11px]">
+              <div className="font-semibold text-stone-100">
+                {t('الدعم الفني المباشر — شركة معمري تيك', 'Direct Support · Maamari Tech')}
               </div>
-              <a href="tel:+967771540727" dir="ltr" className="inline-block font-mono text-[#C59B27] font-bold">
-                +967 771 540 727
+              <a
+                href="tel:+967771540727"
+                dir="ltr"
+                className="inline-flex items-center gap-1.5 font-mono text-[#D4AF37] font-bold hover:underline"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                <span>+967 771 540 727</span>
               </a>
             </div>
-          </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Live Notifications & Alerts Slide-Over */}
+      {notifDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex justify-end"
+          onClick={() => setNotifDrawerOpen(false)}
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('مركز الإشعارات والتنبيهات', 'Notifications & Alerts Center')}
+            className="w-80 max-w-[90vw] h-full bg-white dark:bg-[#14171F] text-[#141519] dark:text-[#FAF9F7] border-s border-stone-200 dark:border-stone-800 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 bg-gradient-to-r from-[#0D0E11] to-[#232018] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#D4AF37]" />
+                <span className="font-bold text-sm">{t('مركز الإشعارات والتنبيهات', 'Notifications & Alerts')}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotifDrawerOpen(false)}
+                aria-label={t('إغلاق الإشعارات', 'Close notifications')}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {!user ? (
+                <div className="p-6 text-center space-y-3 rounded-xl bg-stone-50 dark:bg-[#1D202A] border border-stone-200 dark:border-stone-800">
+                  <Bell className="w-8 h-8 text-[#C59B27] mx-auto" />
+                  <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+                    {t('سجّل الدخول لتتبع إشعارات طلباتك وتحديثات المندوب المباشرة.', 'Sign in to view live order alerts and courier updates.')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotifDrawerOpen(false);
+                      navigate('/login', 'login');
+                    }}
+                    className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
+                  >
+                    {t('تسجيل الدخول', 'Sign In')}
+                  </button>
+                </div>
+              ) : notifications.length === 0 ? (
+                <div className="p-6 text-center text-xs text-stone-500 dark:text-stone-400">
+                  {t('لا توجد إشعارات حالياً.', 'No notifications yet.')}
+                </div>
+              ) : (
+                notifications.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={async () => {
+                      if (!n.isRead) {
+                        await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
+                        setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
+                      }
+                    }}
+                    className={`w-full text-start p-3 rounded-xl border transition-colors cursor-pointer space-y-1 ${
+                      n.isRead
+                        ? 'bg-stone-50 dark:bg-[#1D202A]/60 border-stone-200 dark:border-stone-800'
+                        : 'bg-amber-50/80 dark:bg-amber-950/30 border-[#C59B27]/50'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? n.titleAr : n.titleEn}</div>
+                    <div className="text-[11px] text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? n.bodyAr : n.bodyEn}</div>
+                    <div className="text-[10px] text-stone-400 font-mono" dir="ltr">
+                      {new Date(n.createdAt).toLocaleString(isAr ? 'ar-YE' : 'en-US')}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="p-3.5 border-t border-stone-200 dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400">
+              {t('التنبيهات المباشرة تعمل عبر اتصال الخادم الحي. إشعارات الخلفية عند إغلاق التطبيق تتطلب تفعيل مفاتيح FCM/APNs.', 'Live alerts run via active server connection. Closed-app push requires FCM/APNs credentials.')}
+            </div>
+          </aside>
         </div>
       )}
 
@@ -1259,29 +1515,32 @@ export function CustomerWebsiteApp() {
                   }}
                   className="flex flex-col sm:flex-row gap-3 pt-2"
                 >
-                  <div className="relative flex-[1.5] min-w-[200px]">
+                  <div className="relative flex-[1.8] min-w-[230px]">
                     <Search className="w-4 h-4 text-stone-400 absolute top-1/2 -translate-y-1/2 start-3.5" />
                     <input
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={t('ابحث عن متجر أو وجبة أو منتج...', 'Search stores, dishes, pharmacies...')}
+                      placeholder={t('ابحث عن متجر أو وجبة أو منتج...', 'Search stores or dishes...')}
                       className="w-full ps-10 pe-4 py-3 rounded-lg bg-white text-[#141519] text-sm focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                     />
                   </div>
-                  <select
-                    aria-label={t('نطاق التوصيل', 'Delivery Zone')}
-                    value={selectedZoneId}
-                    onChange={(e) => setSelectedZoneId(e.target.value ? Number(e.target.value) : '')}
-                    className="px-3.5 py-3 rounded-lg bg-white text-[#141519] text-sm focus:outline-none focus:ring-2 focus:ring-[#D4AF37] max-w-full sm:max-w-[190px]"
-                  >
-                    <option value="">{t('جميع المدن والنطاقات', 'All Cities & Zones')}</option>
-                    {zones.map((z) => (
-                      <option key={z.id} value={z.id}>
-                        {isAr ? z.nameAr : z.nameEn}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative w-full sm:w-auto sm:max-w-[200px]">
+                    <select
+                      aria-label={t('نطاق التوصيل', 'Delivery Zone')}
+                      value={selectedZoneId}
+                      onChange={(e) => setSelectedZoneId(e.target.value ? Number(e.target.value) : '')}
+                      className="w-full appearance-none ps-3.5 pe-9 py-3 rounded-lg bg-white text-[#141519] text-sm focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                    >
+                      <option value="">{t('جميع المدن والنطاقات', 'All Cities & Zones')}</option>
+                      {zones.map((z) => (
+                        <option key={z.id} value={z.id}>
+                          {isAr ? z.nameAr : z.nameEn}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-stone-500 pointer-events-none absolute top-1/2 -translate-y-1/2 end-3" />
+                  </div>
                   <button
                     type="submit"
                     className="px-5 py-3 rounded-lg bg-[#D4AF37] text-[#0D0E11] text-sm font-bold hover:bg-[#C59B27] cursor-pointer whitespace-nowrap"
@@ -1300,22 +1559,25 @@ export function CustomerWebsiteApp() {
               </div>
             </section>
 
-            {/* Active Offers Highlight */}
+            {/* Active Offers Highlight Slider */}
             {(offers.promotions.length > 0 || offers.coupons.length > 0) && (
-              <section className="p-6 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
+              <section className="p-5 sm:p-6 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('العروض وأكواد الخصم الفعالة', 'Active Offers & Coupons')}</h2>
-                  <button type="button" onClick={() => navigate('/offers', 'offers')} className="text-xs font-bold text-[#C59B27] cursor-pointer">
+                  <button type="button" onClick={() => navigate('/offers', 'offers')} className="text-xs font-bold text-[#C59B27] hover:underline cursor-pointer">
                     {t('عرض الكل', 'View All')}
                   </button>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="flex md:grid md:grid-cols-3 gap-4 overflow-x-auto pb-1 snap-x snap-mandatory">
                   {offers.coupons.slice(0, 3).map((c) => (
-                    <div key={c.id} className="p-4 rounded-xl bg-stone-50 dark:bg-[#14171F] border border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="font-mono font-bold text-sm text-[#0D0E11]">{c.code}</div>
+                    <div
+                      key={c.id}
+                      className="min-w-[260px] md:min-w-0 snap-start p-4 rounded-xl bg-gradient-to-br from-stone-50 via-white to-amber-50/70 dark:from-[#151822] dark:via-[#191C26] dark:to-[#241F14] border border-stone-200 dark:border-[#D4AF37]/25 flex items-center justify-between gap-3 transition-shadow hover:shadow-md"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-mono font-bold text-sm text-[#0D0E11] dark:text-[#D4AF37]">{c.code}</div>
                         <div className="text-xs text-stone-600 dark:text-stone-300">
-                          {c.discountType === 'PERCENT' ? `${c.discountValue}%` : formatMoney(c.discountValue)} {t('خصم', 'off')}
+                          {c.discountType === 'PERCENT' ? `${Number(c.discountValue)}%` : formatMoney(c.discountValue)} {t('خصم', 'off')}
                         </div>
                       </div>
                       <button
@@ -1324,7 +1586,7 @@ export function CustomerWebsiteApp() {
                           setCouponInput(c.code);
                           setBannerSuccess(t(`تم تطبيق الكود ${c.code} على السلة`, `Coupon ${c.code} applied to cart`));
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-semibold cursor-pointer"
+                        className="px-3.5 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#0D0E11] text-xs font-bold hover:opacity-90 cursor-pointer shrink-0"
                       >
                         {t('تطبيق', 'Apply')}
                       </button>
@@ -1336,21 +1598,23 @@ export function CustomerWebsiteApp() {
 
             {/* Verified Stores Section */}
             <section className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-stone-200 pb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-stone-200 dark:border-stone-800 pb-4">
                 <div>
                   <h2 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('المتاجر المعتمدة', 'Verified Partner Stores')}</h2>
-                  <p className="text-sm text-stone-500 mt-1">
+                  <p className="text-sm text-stone-500 dark:text-stone-400 mt-1">
                     {t('تُعرض المتاجر هنا فور تسجيلها واعتمادها من الإدارة فقط.', 'Only verified and approved stores appear here.')}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-100 rounded-lg self-start">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-100 dark:bg-[#1D202A] rounded-lg self-start border border-stone-200/70 dark:border-stone-800">
                   {typeTabs.map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveType(tab.id)}
                       className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        activeType === tab.id ? 'bg-white text-[#0D0E11] shadow-sm' : 'text-stone-600 hover:text-[#0D0E11]'
+                        activeType === tab.id
+                          ? 'bg-white dark:bg-[#0D0E11] text-[#0D0E11] dark:text-[#D4AF37] shadow-sm'
+                          : 'text-stone-600 dark:text-stone-300 hover:text-[#0D0E11] dark:hover:text-white'
                       }`}
                     >
                       {isAr ? tab.ar : tab.en}
@@ -1362,14 +1626,14 @@ export function CustomerWebsiteApp() {
               {loadingStores ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                   {[1, 2, 3].map((n) => (
-                    <div key={n} className="h-72 rounded-xl bg-stone-200/70 animate-pulse" />
+                    <div key={n} className="h-72 rounded-xl bg-stone-200/70 dark:bg-stone-800/60 animate-pulse" />
                   ))}
                 </div>
               ) : stores.length === 0 ? (
                 <div className="p-12 text-center bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
                   <Store className="w-10 h-10 text-[#C59B27] mx-auto" />
                   <h3 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('لا توجد متاجر معتمدة متاحة حالياً', 'No Approved Stores Available Yet')}</h3>
-                  <p className="text-sm text-stone-600 dark:text-stone-300 dark:text-stone-300 max-w-md mx-auto">
+                  <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mx-auto">
                     {t(
                       'قاعدة البيانات خالية من المتاجر الوهمية. يمكن للتجار التسجيل عبر برنامج WESAL Desktop المستقل واعتمادهم من الإدارة ليظهروا هنا فوراً.',
                       'No fabricated stores exist. Real merchants onboard via the WESAL Desktop Console and appear immediately once approved by Admin.',
@@ -3248,7 +3512,7 @@ export function CustomerWebsiteApp() {
                         )}
                       </div>
                       <h2 className="font-bold text-base text-[#0D0E11] dark:text-[#FAF9F7]">{appItem.title}</h2>
-                      <p className="text-xs text-stone-600 dark:text-stone-300 dark:text-stone-300 leading-relaxed">{appItem.desc}</p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{appItem.desc}</p>
                       <p className="text-[11px] text-stone-500 dark:text-stone-400 leading-relaxed">{appItem.hint}</p>
                       <div className="text-xs font-mono text-stone-500 dark:text-stone-400">{appItem.pkg}</div>
                       <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700 dark:text-stone-300">
@@ -3256,7 +3520,7 @@ export function CustomerWebsiteApp() {
                           {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.4.0'}</span>
                         </span>
                         {sizeMb && (
-                          <span className="font-mono text-stone-500 dark:text-stone-400">· {sizeMb}</span>
+                          <span dir="ltr" className="font-mono text-stone-500 dark:text-stone-400">· {sizeMb}</span>
                         )}
                       </div>
                     </div>

@@ -681,21 +681,59 @@ export function DriverWorkspace({
                 <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد مهام توصيل جارية حالياً.', 'No active deliveries assigned right now.')}</Text>
               </View>
             ) : (
-              activeOrders.map((ord) => (
+              activeOrders.map((ord) => {
+                const steps = [
+                  { key: 'COURIER_ASSIGNED', ar: 'إسناد', en: 'Assigned' },
+                  { key: 'PICKED_UP', ar: 'استلام + صورة', en: 'Picked Up' },
+                  { key: 'ON_THE_WAY', ar: 'في الطريق', en: 'En Route' },
+                  { key: 'DELIVERED', ar: 'تسليم + OTP', en: 'Delivered' },
+                ];
+                const activeIdx = Math.max(0, steps.findIndex((s) => s.key === ord.status));
+                return (
                 <View key={ord.id} style={[styles.offerCard, { backgroundColor: c.panel, borderColor: c.gold }]}>
                   <View style={styles.rowBetween}>
                     <Text style={[styles.offerTitle, { color: c.goldTextOnBg }]}>#{ord.orderNumber}</Text>
                     <Text style={[styles.badgeGold, { backgroundColor: c.obsidian, color: c.goldBright }]}>{ord.status}</Text>
                   </View>
+                  <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', gap: 6, marginVertical: 4 }}>
+                    {steps.map((st, idx) => {
+                      const done = idx <= activeIdx;
+                      return (
+                        <View
+                          key={st.key}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 5,
+                            paddingHorizontal: 4,
+                            borderRadius: 8,
+                            alignItems: 'center',
+                            backgroundColor: done ? c.obsidian : c.panelAlt,
+                            borderWidth: 1,
+                            borderColor: done ? c.goldBright : c.border,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: done ? c.goldBright : c.muted }}>
+                            {isAr ? st.ar : st.en}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
                   <Text style={[styles.subText, { color: c.muted }]}>
-                    {t('من:', 'Store:')} {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : '—'}
+                    {t('من (الاستلام):', 'Pickup Store:')} {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : '—'}
                   </Text>
                   <Text style={[styles.subText, { color: c.muted }]}>
-                    {t('إلى:', 'Customer:')} {ord.deliveryAddressText}
+                    {t('إلى (مكان التسليم):', 'Dropoff Location:')} {ord.deliveryAddressText}
                   </Text>
                   <Text style={[styles.earnBadge, { color: c.success }]}>
-                    {t('التحصيل:', 'Total:')} {formatYER(ord.totalAmount, lang)} ({ord.paymentMethod}) · {t('عمولتك:', 'Fee:')}{' '}
+                    {t('التحصيل:', 'Total:')} {formatYER(ord.totalAmount, lang)} ({ord.paymentMethod}) · {t('أرباحك:', 'Earning:')}{' '}
                     {formatYER(ord.driverEarning, lang)}
+                  </Text>
+                  <Text style={[styles.subText, { color: c.muted }]}>
+                    {t(
+                      'توثيق المهمة: صورة استلام من المتجر + صورة تسليم ورمز OTP عند العميل.',
+                      'Proof required: Store pickup photo + Customer dropoff photo & OTP.',
+                    )}
                   </Text>
 
                   <View style={styles.actionsGrid}>
@@ -740,7 +778,7 @@ export function DriverWorkspace({
                       </Pressable>
                     ) : null}
                     <Pressable
-                      onPress={() => openExternalMap(ord.deliveryLat, ord.deliveryLat ? ord.deliveryLng : 44.2066, t('موقع العميل', 'Customer'))}
+                      onPress={() => openExternalMap(Number.isFinite(ord.deliveryLat) ? ord.deliveryLat : 15.3694, Number.isFinite(ord.deliveryLng) ? ord.deliveryLng : 44.2066, t('موقع العميل', 'Customer'))}
                       style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}
                     >
                       <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('خريطة العميل ↗', 'Dropoff Map ↗')}</Text>
@@ -751,7 +789,8 @@ export function DriverWorkspace({
                     <Text style={[styles.deliverBtnText, { color: c.obsidian }]}>{t('إتمام التسليم (OTP + صورة إثبات)', 'Complete Delivery (OTP + Proof)')}</Text>
                   </Pressable>
                 </View>
-              ))
+                );
+              })
             )}
 
             {historyOrders.length > 0 ? (
@@ -943,34 +982,73 @@ export function DriverWorkspace({
         })}
       </View>
 
-      {/* Side Drawer Modal closing reliably on backdrop tap */}
+      {/* Side Drawer Modal (RTL opens right, LTR opens left, closing reliably on backdrop tap) */}
       <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
-        <View style={styles.drawerRoot}>
-          <Pressable style={styles.drawerBackdrop} onPress={() => setDrawerOpen(false)} />
-          <View style={[styles.drawerPanel, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.goldTextOnBg }]}>{t('وِصَال للمندوب | القائمة السريعة', 'WESAL Driver · Menu')}</Text>
-            <Pressable onPress={() => { onToggleTheme(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={{ color: c.ink, fontWeight: '700', fontSize: 13 }}>
+        <View style={[styles.drawerRoot, { flexDirection: isAr ? 'row' : 'row-reverse' }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('إغلاق القائمة الجانبية', 'Close side drawer')}
+            style={styles.drawerBackdrop}
+            onPress={() => setDrawerOpen(false)}
+          />
+          <View
+            style={[
+              styles.drawerPanel,
+              {
+                backgroundColor: themeMode === 'dark' ? '#0D0E11' : '#14171F',
+                borderColor: 'rgba(212,175,55,0.35)',
+                borderLeftWidth: isAr ? 1 : 0,
+                borderRightWidth: isAr ? 0 : 1,
+              },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: '#D4AF37' }]}>{t('وِصَال للمندوب | القائمة السريعة', 'WESAL Driver · Menu')}</Text>
+            {(
+              [
+                { id: 'radar', ar: '📡 رادار الطلبات المتاحة', en: '📡 Dispatch Radar' },
+                { id: 'tasks', ar: '🚚 مهامي الجارية', en: '🚚 Active Deliveries' },
+                { id: 'earnings', ar: '💰 الأرباح والمحفظة', en: '💰 Earnings & Wallet' },
+                { id: 'account', ar: '🪪 حسابي والتوثيق KYC', en: '🪪 Account & KYC' },
+              ] as const
+            ).map((item) => {
+              const active = tab === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => {
+                    setTab(item.id);
+                    setDrawerOpen(false);
+                  }}
+                  style={[
+                    styles.drawerItem,
+                    {
+                      borderColor: active ? '#D4AF37' : 'rgba(255,255,255,0.12)',
+                      backgroundColor: active ? '#D4AF37' : 'rgba(255,255,255,0.05)',
+                    },
+                  ]}
+                >
+                  <Text style={{ color: active ? '#0D0E11' : '#F3F4F6', fontWeight: '700', fontSize: 13 }}>
+                    {isAr ? item.ar : item.en}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            <Pressable onPress={() => { onToggleTheme(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.05)' }]}>
+              <Text style={{ color: '#F3F4F6', fontWeight: '700', fontSize: 13 }}>
                 {themeMode === 'dark' ? t('☀️ الوضع النهاري', '☀️ Light Mode') : t('🌙 الوضع الليلي', '🌙 Dark Mode')}
               </Text>
             </Pressable>
-            <Pressable onPress={() => { onToggleLang(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={{ color: c.ink, fontWeight: '700', fontSize: 13 }}>🌐 {isAr ? 'English Interface' : 'الواجهة العربية'}</Text>
+            <Pressable onPress={() => { onToggleLang(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.05)' }]}>
+              <Text style={{ color: '#F3F4F6', fontWeight: '700', fontSize: 13 }}>🌐 {isAr ? 'English Interface' : 'الواجهة العربية'}</Text>
             </Pressable>
-            <Pressable onPress={() => { setTab('radar'); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={{ color: c.ink, fontWeight: '700', fontSize: 13 }}>📡 {t('رادار الطلبات', 'Dispatch Radar')}</Text>
-            </Pressable>
-            <Pressable onPress={() => { setTab('tasks'); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: c.border }]}>
-              <Text style={{ color: c.ink, fontWeight: '700', fontSize: 13 }}>🚚 {t('مهامي الجارية', 'Active Deliveries')}</Text>
-            </Pressable>
-            <View style={[styles.drawerSupportBox, { backgroundColor: c.panelAlt, borderColor: c.border }]}>
-              <Text style={[styles.subText, { color: c.muted }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
+            <View style={[styles.drawerSupportBox, { backgroundColor: 'rgba(212,175,55,0.12)', borderColor: 'rgba(212,175,55,0.35)' }]}>
+              <Text style={[styles.subText, { color: '#E5E7EB' }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
               <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})}>
-                <Text style={{ color: c.goldTextOnBg, fontWeight: '800', fontSize: 13 }}>📞 {SUPPORT_PHONE}</Text>
+                <Text style={{ color: '#D4AF37', fontWeight: '800', fontSize: 13 }}>📞 {SUPPORT_PHONE}</Text>
               </Pressable>
             </View>
-            <Pressable onPress={() => setDrawerOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}>
-              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق القائمة', 'Close')}</Text>
+            <Pressable onPress={() => setDrawerOpen(false)} style={[styles.secondaryBtn, { backgroundColor: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.15)' }]}>
+              <Text style={[styles.secondaryBtnText, { color: '#D4AF37' }]}>{t('إغلاق القائمة', 'Close')}</Text>
             </Pressable>
           </View>
         </View>

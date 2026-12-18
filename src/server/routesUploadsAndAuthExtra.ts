@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   auditLogs,
@@ -405,11 +405,18 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         candidates.add(`967${digits}`);
         candidates.add(`0${digits}`);
       }
-      const rows = await db.select().from(users);
-      user = rows.find((u) => {
-        const pDigits = String(u.phone || '').replace(/\D/g, '');
-        return candidates.has(String(u.phone || '').trim()) || candidates.has(pDigits) || candidates.has(`+${pDigits}`);
-      });
+      const candidateList = Array.from(candidates);
+      const digitCandidates = Array.from(
+        new Set(candidateList.map((c) => c.replace(/\D/g, '')).filter((c) => c.length >= 6)),
+      );
+      const whereClause =
+        digitCandidates.length > 0
+          ? or(
+              inArray(users.phone, candidateList),
+              inArray(sql`regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g')`, digitCandidates),
+            )
+          : inArray(users.phone, candidateList);
+      [user] = await db.select().from(users).where(whereClause).limit(1);
     }
     const smtpConfigured = Boolean(process.env['SMTP_HOST']?.trim());
     let hasBiometricDevice = false;
@@ -665,6 +672,7 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       const data = await fs.readFile(targetPath);
       res.setHeader('Content-Type', record?.mimeType || 'application/octet-stream');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.send(data);
     } catch {
