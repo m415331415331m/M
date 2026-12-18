@@ -24,13 +24,13 @@ const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 function resolveDefaultServerUrl(): string {
   if (typeof window !== 'undefined') {
     if (window.location.protocol === 'file:') {
-      return 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+      return 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio';
     }
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       return 'http://localhost:3000';
     }
   }
-  return 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+  return 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio';
 }
 
 interface StoredAuth {

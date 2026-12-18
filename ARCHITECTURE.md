@@ -2,7 +2,7 @@
 
 ## 1. Architectural Principle: 3 Unified Client Applications + 1 Central Backend
 
-MAWASIL GOLD follows a strict **three-client + single-source-of-truth backend** enterprise architecture. Every application authenticates against the same central Express + PostgreSQL + WebSocket server (`https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app` in production, `http://localhost:3000` in local dev) without duplicated databases or mocked business state.
+MAWASIL GOLD follows a strict **three-client + single-source-of-truth backend** enterprise architecture. Every application authenticates against the same central Express + PostgreSQL + WebSocket server (`https://mawasil-ultimate-enterprise-ecosystem.ai.studio` in production, `http://localhost:3000` in local dev) without duplicated databases or mocked business state.
 
 | Client Application | Directory / Artifact | Target Audience & Role Routing | Connection Model |
 | :--- | :--- | :--- | :--- |

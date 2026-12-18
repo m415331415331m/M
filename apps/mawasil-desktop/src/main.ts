@@ -6,7 +6,14 @@ interface DesktopConfig {
   serverUrl: string;
 }
 
-const PROD_SERVER_URL = 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+const PROD_SERVER_URL = 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio';
+const OLD_PREVIEW_PATTERN = /^https:\/\/ais-pre-[a-z0-9-]+\.[a-z0-9-]+\.run\.app\/?$/i;
+
+function normalizeServerUrl(url?: string): string {
+  const clean = (url || '').trim().replace(/\/+$/, '');
+  if (!clean || OLD_PREVIEW_PATTERN.test(clean)) return getDefaultServerUrl();
+  return clean;
+}
 
 function getConfigPath(): string {
   return path.join(app.getPath('userData'), 'wesal-desktop-config.json');
@@ -24,12 +31,12 @@ function readConfig(): DesktopConfig {
   try {
     const raw = fs.readFileSync(getConfigPath(), 'utf8');
     const parsed = JSON.parse(raw) as Partial<DesktopConfig>;
-    return { serverUrl: parsed.serverUrl?.trim() || getDefaultServerUrl() };
+    return { serverUrl: normalizeServerUrl(parsed.serverUrl) };
   } catch {
     try {
       const legacy = fs.readFileSync(getLegacyConfigPath(), 'utf8');
       const parsed = JSON.parse(legacy) as Partial<DesktopConfig>;
-      return { serverUrl: parsed.serverUrl?.trim() || getDefaultServerUrl() };
+      return { serverUrl: normalizeServerUrl(parsed.serverUrl) };
     } catch {
       return { serverUrl: getDefaultServerUrl() };
     }

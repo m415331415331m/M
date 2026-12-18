@@ -2,7 +2,7 @@
 
 **Audit Date:** 2026-12-14  
 **Base URL (Dev):** `http://localhost:3000/api`  
-**Base URL (Production):** `https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app/api`  
+**Base URL (Production):** `https://mawasil-ultimate-enterprise-ecosystem.ai.studio/api`  
 **Database Engine:** Cloud SQL PostgreSQL (Drizzle ORM, 52 live tables)
 
 ---

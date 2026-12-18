@@ -18,7 +18,7 @@ permissions:
 
 env:
   NODE_OPTIONS: '--max-old-space-size=4096'
-  WESAL_DEFAULT_API_URL: 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app'
+  WESAL_DEFAULT_API_URL: 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio'
 
 jobs:
   verify-core-and-web:
