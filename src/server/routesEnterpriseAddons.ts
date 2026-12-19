@@ -32,6 +32,7 @@ import {
 import { requireAuth, requireRole, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
 import { getLatestGithubReleaseMeta, mergeAppVersionsWithRelease } from './githubReleases.ts';
+import { dispatchFcmPushToUsers } from './externalProviders.ts';
 import { wsHub } from './wsHub.ts';
 
 function csvEscape(val: unknown): string {
@@ -373,6 +374,42 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       wallet,
       transactions: txList,
       loyaltyPoints: cust?.loyaltyPoints ?? 0,
+    });
+  });
+
+  router.get('/customer/loyalty', requireAuth, async (req: AuthRequest, res) => {
+    const [cust] = await db.select().from(customers).where(eq(customers.userId, req.authUser!.id)).limit(1);
+    const points = cust?.loyaltyPoints ?? 0;
+    const tier = points >= 500 ? 'PLATINUM' : points >= 200 ? 'GOLD' : points >= 50 ? 'SILVER' : 'BRONZE';
+    const nextTierAt = tier === 'BRONZE' ? 50 : tier === 'SILVER' ? 200 : tier === 'GOLD' ? 500 : null;
+    const deliveredOrders = cust
+      ? await db
+          .select({
+            id: orders.id,
+            orderNumber: orders.orderNumber,
+            totalAmount: orders.totalAmount,
+            updatedAt: orders.updatedAt,
+            createdAt: orders.createdAt,
+          })
+          .from(orders)
+          .where(and(eq(orders.customerId, cust.id), eq(orders.status, 'DELIVERED')))
+          .orderBy(desc(orders.updatedAt))
+          .limit(20)
+      : [];
+
+    res.json({
+      loyaltyPoints: points,
+      tier,
+      nextTierAt,
+      pointsToNextTier: nextTierAt ? Math.max(0, nextTierAt - points) : 0,
+      pointsPerDeliveredOrder: 10,
+      history: deliveredOrders.map((o) => ({
+        orderId: o.id,
+        orderNumber: o.orderNumber,
+        pointsEarned: 10,
+        orderTotal: Number(o.totalAmount),
+        earnedAt: o.updatedAt ?? o.createdAt,
+      })),
     });
   });
 
@@ -821,6 +858,15 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       ipAddress: req.ip ?? '',
     });
 
+    if (updated.ownerUserId) {
+      void dispatchFcmPushToUsers({
+        userIds: [updated.ownerUserId],
+        title: `تحديث التوثيق (${updated.docType})`,
+        body: status === 'APPROVED' ? 'تم اعتماد مستندك بنجاح.' : 'يرجى مراجعة حالة مستند التوثيق.',
+        data: { type: 'KYC', documentId: docId, status },
+      }).catch(() => {});
+    }
+
     wsHub.broadcast(
       'kyc:updated',
       { documentId: docId, entityType: updated.entityType, entityId: updated.entityId, status, entityUpdated },
@@ -880,6 +926,15 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       ipAddress: req.ip ?? '',
     });
 
+    if (updated?.userId) {
+      void dispatchFcmPushToUsers({
+        userIds: [updated.userId],
+        title: `رد على تذكرة الدعم #${updated.id}`,
+        body: body.reply.trim(),
+        data: { type: 'SUPPORT', ticketId: updated.id },
+      }).catch(() => {});
+    }
+
     res.json({ ticket: updated });
   });
 
@@ -907,10 +962,10 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
 
     const [updated] = await db.transaction(async (tx) => {
       const cancellingFromActive =
-        (targetStatus === 'CANCELLED' || targetStatus === 'REJECTED') &&
-        !['CANCELLED', 'REJECTED', 'DELIVERED'].includes(order.status);
+        (targetStatus === 'CANCELLED' || targetStatus === 'REJECTED' || targetStatus === 'FAILED') &&
+        !['CANCELLED', 'REJECTED', 'DELIVERED', 'FAILED', 'REFUND_PENDING', 'REFUNDED'].includes(order.status);
       const shouldRefundWallet =
-        cancellingFromActive &&
+        (cancellingFromActive || targetStatus === 'REFUNDED') &&
         order.paymentMethod === 'WALLET' &&
         order.paymentStatus === 'PAID';
 
@@ -943,21 +998,35 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           const custWallet = await ensureWalletForUser(cust.userId, order.currencyCode);
           const refundAmt = Number(order.totalAmount || 0);
           if (refundAmt > 0) {
-            const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
-            const curBal = Number(freshWallet?.balance ?? custWallet.balance);
-            await tx
-              .update(wallets)
-              .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
-              .where(eq(wallets.id, custWallet.id));
+            const [existingRefundTx] = await tx
+              .select({ id: walletTransactions.id })
+              .from(walletTransactions)
+              .where(
+                and(
+                  eq(walletTransactions.walletId, custWallet.id),
+                  eq(walletTransactions.type, 'CREDIT'),
+                  eq(walletTransactions.referenceType, 'ADMIN_OVERRIDE_REFUND'),
+                  eq(walletTransactions.referenceId, order.orderNumber),
+                ),
+              )
+              .limit(1);
+            if (!existingRefundTx) {
+              const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+              const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+              await tx
+                .update(wallets)
+                .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+                .where(eq(wallets.id, custWallet.id));
 
-            await tx.insert(walletTransactions).values({
-              walletId: custWallet.id,
-              type: 'CREDIT',
-              amount: refundAmt.toFixed(2),
-              referenceType: 'ADMIN_OVERRIDE_REFUND',
-              referenceId: order.orderNumber,
-              note: `استرداد تلقائي لرصيد المحفظة عند إلغاء الطلب إدارياً ${order.orderNumber}`,
-            });
+              await tx.insert(walletTransactions).values({
+                walletId: custWallet.id,
+                type: 'CREDIT',
+                amount: refundAmt.toFixed(2),
+                referenceType: 'ADMIN_OVERRIDE_REFUND',
+                referenceId: order.orderNumber,
+                note: `استرداد تلقائي لرصيد المحفظة عند تحديث الطلب إدارياً إلى ${targetStatus} (${order.orderNumber})`,
+              });
+            }
           }
           await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, orderId));
         }
@@ -975,10 +1044,20 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return rows;
     });
 
+    const [custUserRow] = await db
+      .select({ userId: customers.userId })
+      .from(customers)
+      .where(eq(customers.id, order.customerId))
+      .limit(1);
+
     wsHub.broadcast(
       'order:status_changed',
       { orderId, orderNumber: order.orderNumber, storeId: order.storeId, status: targetStatus },
-      { storeId: order.storeId, driverId: order.driverId },
+      {
+        storeId: order.storeId,
+        driverId: order.driverId,
+        userIds: custUserRow?.userId ? [custUserRow.userId] : [],
+      },
     );
 
     await db.insert(auditLogs).values({

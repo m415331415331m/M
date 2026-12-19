@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { and, eq, inArray } from 'drizzle-orm';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -22,6 +23,7 @@ export interface WsBroadcastEvent {
     | 'kyc:updated'
     | 'maintenance:updated';
   eventId: string;
+  seq: number;
   timestamp: string;
   payload: Record<string, unknown>;
 }
@@ -39,15 +41,35 @@ interface WsClientContext {
   roleCode: string;
   storeIds: number[];
   driverId: number | null;
+  isAlive: boolean;
 }
 
 class WsHub {
   private wss: WebSocketServer | null = null;
   private clients = new Map<WebSocket, WsClientContext>();
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private seqCounter = 0;
 
   attach(server: HttpServer): void {
     if (this.wss) return;
     this.wss = new WebSocketServer({ server, path: '/ws' });
+
+    if (!this.heartbeatTimer) {
+      this.heartbeatTimer = setInterval(() => {
+        for (const [client, ctx] of this.clients.entries()) {
+          if (!ctx.isAlive) {
+            this.clients.delete(client);
+            client.terminate();
+            continue;
+          }
+          ctx.isAlive = false;
+          if (client.readyState === WebSocket.OPEN) {
+            client.ping();
+          }
+        }
+      }, 25_000);
+      this.heartbeatTimer.unref?.();
+    }
 
     this.wss.on('connection', async (socket, req: IncomingMessage) => {
       try {
@@ -107,12 +129,40 @@ class WsHub {
           roleCode: resolved.user.roleCode,
           storeIds,
           driverId,
+          isAlive: true,
         };
         this.clients.set(socket, ctx);
+
+        socket.on('pong', () => {
+          const entry = this.clients.get(socket);
+          if (entry) entry.isAlive = true;
+        });
+
+        socket.on('message', (raw) => {
+          try {
+            const parsed = JSON.parse(raw.toString('utf8')) as { type?: string };
+            const entry = this.clients.get(socket);
+            if (entry) entry.isAlive = true;
+            if (parsed.type === 'ping' && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ event: 'pong', seq: this.seqCounter, timestamp: new Date().toISOString() }));
+            } else if (parsed.type === 'resync' && socket.readyState === WebSocket.OPEN) {
+              socket.send(
+                JSON.stringify({
+                  event: 'resync:ack',
+                  seq: this.seqCounter,
+                  timestamp: new Date().toISOString(),
+                }),
+              );
+            }
+          } catch {
+            // Ignore malformed client control frames
+          }
+        });
 
         socket.send(
           JSON.stringify({
             event: 'connected',
+            seq: this.seqCounter,
             timestamp: new Date().toISOString(),
             userId: ctx.userId,
             roleCode: ctx.roleCode,
@@ -138,11 +188,17 @@ class WsHub {
     return this.clients.size;
   }
 
+  getCurrentSeq(): number {
+    return this.seqCounter;
+  }
+
   broadcast(event: WsBroadcastEvent['event'], payload: Record<string, unknown>, scope?: WsAudienceScope): void {
     if (!this.wss) return;
+    this.seqCounter += 1;
     const message: WsBroadcastEvent = {
       event,
-      eventId: `${event}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      eventId: `${event}-${this.seqCounter}-${crypto.randomUUID().slice(0, 8)}`,
+      seq: this.seqCounter,
       timestamp: new Date().toISOString(),
       payload,
     };

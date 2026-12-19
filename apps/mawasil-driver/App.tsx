@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, I18nManager, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, I18nManager, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
   apiRequest,
+  getCachedDriverProfile,
   getCachedUser,
   getStoredToken,
+  setCachedDriverProfile,
   setCachedUser,
   setOnUnauthorizedHandler,
   setStoredToken,
@@ -26,6 +28,7 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [driver, setDriver] = useState<DriverProfile | null>(null);
+  const [profileLoadError, setProfileLoadError] = useState('');
   const [zones, setZones] = useState<DeliveryZone[]>([]);
   const [sessionEpoch, setSessionEpoch] = useState(1);
 
@@ -36,17 +39,27 @@ export default function App() {
       stopDriverBackgroundLocation().catch(() => {});
       setUser(null);
       setDriver(null);
+      setProfileLoadError('');
       setSessionEpoch((n) => n + 1);
     });
     return () => setOnUnauthorizedHandler(null);
   }, []);
 
   const loadDriverProfile = useCallback(async () => {
+    setProfileLoadError('');
     try {
-      const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/profile');
-      setDriver(res.driver);
-    } catch {
-      setDriver(null);
+      const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/profile', { swr: false, timeoutMs: 6500 });
+      if (res.driver) {
+        setDriver(res.driver);
+        setCachedDriverProfile(JSON.stringify(res.driver)).catch(() => {});
+      }
+    } catch (err) {
+      const cached = await getCachedDriverProfile<DriverProfile>();
+      if (cached) {
+        setDriver(cached);
+      } else {
+        setProfileLoadError((err as Error).message || 'تعذر تحميل ملف المندوب، يرجى المحاولة مجدداً.');
+      }
     }
   }, []);
 
@@ -55,37 +68,53 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [savedTheme, savedLang, token, cached] = await Promise.all([
+        const [savedTheme, savedLang, token, cachedUser, cachedDriver] = await Promise.all([
           AsyncStorage.getItem(THEME_PREF_KEY).catch(() => null),
           AsyncStorage.getItem(LANG_PREF_KEY).catch(() => null),
           getStoredToken(),
           getCachedUser<AuthUser>(),
+          getCachedDriverProfile<DriverProfile>(),
         ]);
         if (mounted) {
           if (savedTheme === 'light' || savedTheme === 'dark') setThemeMode(savedTheme);
           if (savedLang === 'ar' || savedLang === 'en') setLang(savedLang);
-          if (cached && cached.roleCode === 'DRIVER' && token) {
-            setUser(cached);
+          if (cachedUser && cachedUser.roleCode === 'DRIVER' && token) {
+            setUser(cachedUser);
+            if (cachedDriver) setDriver(cachedDriver);
           }
+          // Render immediately without blocking on remote network latency
+          setBooting(false);
         }
+
+        // Background non-blocking session check, profile refresh & zones preload
         if (token) {
-          try {
-            const session = await apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/session');
-            if (session.authenticated && session.user && session.user.roleCode === 'DRIVER') {
-              await setCachedUser(JSON.stringify(session.user));
-              if (mounted) setUser(session.user);
-              await loadDriverProfile();
-            } else {
-              await setStoredToken(null);
-              await setCachedUser(null);
-              if (mounted) setUser(null);
-            }
-          } catch {
-            // keep cached token if offline
-          }
+          apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/session', { timeoutMs: 5000, retries: 0 })
+            .then(async (session) => {
+              if (session.authenticated && session.user && session.user.roleCode === 'DRIVER') {
+                await setCachedUser(JSON.stringify(session.user));
+                if (mounted) setUser(session.user);
+                loadDriverProfile().catch(() => {});
+              } else {
+                await setStoredToken(null);
+                await setCachedUser(null);
+                await setCachedDriverProfile(null);
+                if (mounted) {
+                  setUser(null);
+                  setDriver(null);
+                }
+              }
+            })
+            .catch(() => {
+              if (cachedUser && !cachedDriver) {
+                loadDriverProfile().catch(() => {});
+              }
+            });
         }
-        const zRes = await apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones').catch(() => ({ zones: [] }));
-        if (mounted) setZones(zRes.zones ?? []);
+        apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones')
+          .then((zRes) => {
+            if (mounted && zRes.zones?.length) setZones(zRes.zones);
+          })
+          .catch(() => {});
       } finally {
         if (mounted) setBooting(false);
       }
@@ -126,8 +155,10 @@ export default function App() {
     }
     await setStoredToken(null);
     await setCachedUser(null);
+    await setCachedDriverProfile(null);
     setUser(null);
     setDriver(null);
+    setProfileLoadError('');
     setSessionEpoch((n) => n + 1);
   };
 
@@ -137,7 +168,7 @@ export default function App() {
         <View style={[styles.bootWrap, { backgroundColor: theme.obsidian }]}>
           <ActivityIndicator size="large" color={theme.goldBright} />
           <Text style={[styles.bootText, { color: theme.goldBright }]}>
-            {lang === 'ar' ? 'وِصَال للمندوب | جاري التحميل...' : 'WESAL Driver · Loading...'}
+            {lang === 'ar' ? 'وِصَال للمندوب' : 'WESAL Driver'}
           </Text>
         </View>
       ) : !user ? (
@@ -150,11 +181,31 @@ export default function App() {
           zones={zones}
         />
       ) : !driver ? (
-        <View style={[styles.bootWrap, { backgroundColor: theme.obsidian }]}>
-          <ActivityIndicator size="large" color={theme.goldBright} />
-          <Text style={[styles.bootText, { color: theme.goldBright }]}>
-            {lang === 'ar' ? 'جاري تحميل ملف المندوب...' : 'Loading courier profile...'}
-          </Text>
+        <View style={[styles.bootWrap, { backgroundColor: theme.obsidian, padding: 24 }]}>
+          {profileLoadError ? (
+            <>
+              <Text style={[styles.bootText, { color: theme.danger, textAlign: 'center' }]}>{profileLoadError}</Text>
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                <Pressable onPress={loadDriverProfile} style={[styles.actionBtn, { backgroundColor: theme.gold }]}>
+                  <Text style={{ color: '#101216', fontWeight: '800', fontSize: 13 }}>
+                    {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                  </Text>
+                </Pressable>
+                <Pressable onPress={handleLogout} style={[styles.actionBtn, { borderColor: theme.borderStrong, borderWidth: 1 }]}>
+                  <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 13 }}>
+                    {lang === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}
+                  </Text>
+                </Pressable>
+              </View>
+            </>
+          ) : (
+            <>
+              <ActivityIndicator size="large" color={theme.goldBright} />
+              <Text style={[styles.bootText, { color: theme.goldBright }]}>
+                {lang === 'ar' ? 'جاري فتح مساحة المندوب...' : 'Opening courier workspace...'}
+              </Text>
+            </>
+          )}
         </View>
       ) : driver.verificationStatus !== 'APPROVED' ? (
         <DriverPendingScreen
@@ -176,7 +227,10 @@ export default function App() {
           themeMode={themeMode}
           onToggleTheme={toggleTheme}
           onToggleLang={toggleLang}
-          onDriverUpdated={setDriver}
+          onDriverUpdated={(next) => {
+            setDriver(next);
+            setCachedDriverProfile(JSON.stringify(next)).catch(() => {});
+          }}
           onUserUpdated={setUser}
           onLogout={handleLogout}
         />
@@ -187,5 +241,6 @@ export default function App() {
 
 const styles = StyleSheet.create({
   bootWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
-  bootText: { fontSize: 13, fontWeight: '700' },
+  bootText: { fontSize: 14, fontWeight: '700' },
+  actionBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 12 },
 });

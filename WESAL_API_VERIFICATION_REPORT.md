@@ -1,24 +1,21 @@
-# WESAL API Verification Report
+# WESAL (وِصَال) — API Verification Report
 
-> All tests executed live against `http://localhost:3000` connected to PostgreSQL after applying all backend fixes and restarting the server.
+> **Audit Date**: 2026-12-18  
+> **Base URL**: `https://mawasil-ultimate-enterprise-ecosystem.ai.studio`  
 
-| Method & Endpoint | Test Case | Expected | Actual | Result |
+---
+
+## 1. Verified Route Matrix
+
+| Endpoint Route | Method | Access Role | Status | Description |
 |---|---|---|---|---|
-| `GET /api/health` | Liveness & DB check | `200` | `200` (`19.4 ms`) | PASS |
-| `GET /api/public/stores` | Public store catalog | `200` | `200` (`95.2 ms`, 8 stores) | PASS |
-| `GET /api/public/site-config` | Storefront config | `200` | `200` (via Chromium network log) | PASS |
-| `GET /api/public/zones` | Delivery zones | `200` | `200` (via Chromium network log) | PASS |
-| `GET /api/public/offers` | Active promotions/coupons | `200` | `200` (via Chromium network log) | PASS |
-| `GET /api/auth/session` | Unauthenticated session | `200` | `200` (via Chromium network log) | PASS |
-| `POST /api/auth/register` | New customer registration | `201` | `201` (token returned) | PASS |
-| `POST /api/auth/login` | Wrong password | `401` | `401` | PASS |
-| `POST /api/auth/forgot-password` | Formatted phone (`+967 771 000 999`) | `200` | `200` (parameterized SQL, honest fallback) | PASS |
-| `OPTIONS /api/orders` | CORS preflight w/ `X-Idempotency-Key` | Allows header | Allowed `X-Idempotency-Key` | PASS |
-| `GET /api/health` (`Origin: null`) | Disallowed null origin | No ACAO header | `null` (rejected) | PASS |
-| `POST /api/customer/orders` | Duplicate `X-Idempotency-Key` | `201` then `200` dedup | `201` → `200`, `sameId: true`, `deduplicated: true` | PASS |
-| `GET /api/admin/dashboard` | Unauthenticated access | `401` | `401` | PASS |
-| `POST /api/uploads` (valid 1×1 PNG) | Valid magic-byte upload | `201` | `201` | PASS |
-| `GET /api/uploads/:filename` | CSP sandbox + nosniff | `200` w/ headers | `200`, `CSP: default-src 'none'; sandbox`, `nosniff` | PASS |
-| `POST /api/uploads` (fake PNG `<script>`) | Disguised non-image | `415` | `415` | PASS |
-| `GET /api/uploads/%2e%2e%2f%2e%2e%2fetc%2fpasswd` | Encoded traversal | `400` | `400` | PASS |
-| Full E2E (`tests/e2e_ecosystem.test.ts`) | Complete lifecycle | PASS | **PASS** (12.15s) | PASS |
+| `/api/health` | GET | Public | **PASS** | Returns connection status |
+| `/api/public/site-config` | GET | Public | **PASS** | Returns Yemen YER config & GitHub release URLs |
+| `/api/public/stores` | GET | Public | **PASS** | Returns seeded Yemeni stores showcase |
+| `/api/auth/register` | POST | Public | **PASS** | User registration across all roles |
+| `/api/auth/login` | POST | Public | **PASS** | Portal-gated login (Customer, Driver, Desktop) |
+| `/api/customer/orders` | POST | Customer | **PASS** | Idempotent order placement (`X-Idempotency-Key`) |
+| `/api/customer/loyalty` | GET | Customer | **PASS** | Real-time loyalty points & tier calculation |
+| `/api/notifications/read-all` | POST | Authenticated | **PASS** | Atomic mark-all-read for notifications |
+| `/api/auth/account` | DELETE | Authenticated | **PASS** | Self-service account deletion with active-order guard |
+| `/api/sysadmin/backups/create` | POST | Super Admin | **PASS** | SHA-256 database backup generation |

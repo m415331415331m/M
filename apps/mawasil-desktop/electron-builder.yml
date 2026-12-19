@@ -2,6 +2,9 @@ appId: com.wesal.desktop
 productName: WESAL Desktop
 compression: maximum
 asar: true
+removePackageScripts: true
+buildDependenciesFromSource: false
+nodeGypRebuild: false
 electronLanguages:
   - ar
   - en-US
@@ -12,6 +15,10 @@ files:
   - dist-renderer/**/*
   - assets/**/*
   - package.json
+  - "!**/*.map"
+  - "!**/*.d.ts"
+  - "!**/*.md"
+  - "!node_modules/**/{test,tests,__tests__,example,examples,docs,.github}/**"
 win:
   target:
     - target: nsis

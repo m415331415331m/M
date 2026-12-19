@@ -119,9 +119,11 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Customer Android dependencies
+      - name: Install Customer Android dependencies & prune unused icon fonts
         working-directory: apps/mawasil-customer
-        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+        run: |
+          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
 
       - name: TypeScript & Expo bundle check (Customer Android)
         working-directory: apps/mawasil-customer
@@ -161,6 +163,19 @@ jobs:
               gp = rx.test(gp) ? gp.replace(rx, prop) : gp + "\n" + prop;
             }
             fs.writeFileSync(gpPath, gp + "\n");
+
+            const bgPath = "android/app/build.gradle";
+            let bg = fs.readFileSync(bgPath, "utf8");
+            if (!bg.includes("resourceConfigurations")) {
+              bg = bg.replace(/defaultConfig\s*\{/, "defaultConfig {\n        resourceConfigurations += [\"ar\", \"en\"]");
+            }
+            if (!bg.includes("debugSymbolLevel")) {
+              bg = bg.replace(/buildTypes\s*\{\s*release\s*\{/, "buildTypes {\n        release {\n            ndk {\n                debugSymbolLevel = \"NONE\"\n            }");
+            }
+            if (!bg.includes("DebugProbesKt.bin")) {
+              bg = bg.replace(/android\s*\{/, "android {\n    packagingOptions {\n        resources {\n            excludes += [\"META-INF/*.kotlin_module\", \"META-INF/LICENSE*\", \"META-INF/NOTICE*\", \"DebugProbesKt.bin\"]\n        }\n    }");
+            }
+            fs.writeFileSync(bgPath, bg);
 
             const pgPath = "android/app/proguard-rules.pro";
             let pg = fs.existsSync(pgPath) ? fs.readFileSync(pgPath, "utf8") : "";
@@ -240,9 +255,11 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install Customer iOS dependencies
+      - name: Install Customer iOS dependencies & prune unused icon fonts
         working-directory: apps/mawasil-customer
-        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+        run: |
+          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
 
       - name: TypeScript & Expo iOS JS bundle check (Customer)
         working-directory: apps/mawasil-customer
@@ -252,21 +269,48 @@ jobs:
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           npx tsc --noEmit
-          npx expo export --platform ios
+          npx expo export --platform ios --output-dir dist-ci
 
-      - name: Prebuild Customer iOS Xcode project
+      - name: Prebuild Customer iOS Xcode project & configure Pod signing/Node
         working-directory: apps/mawasil-customer
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
-        run: npx expo prebuild --platform ios --clean --no-install
+        run: |
+          rm -rf dist-ci dist
+          npx expo prebuild --platform ios --clean --no-install
+          echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
+          node -e '
+            const fs = require("fs");
+            const pf = "ios/Podfile";
+            let content = fs.readFileSync(pf, "utf8");
+            const snippet = `
+    installer.pods_project.targets.each do |t|
+      t.build_configurations.each do |bc|
+        bc.build_settings["ENABLE_BITCODE"] = "NO"
+        bc.build_settings["SWIFT_OPTIMIZATION_LEVEL"] = "-Osize"
+        if ENV["IOS_CERTIFICATE_BASE64"].to_s.empty?
+          bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
+          bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
+          bc.build_settings["CODE_SIGN_IDENTITY"] = ""
+          bc.build_settings["EXPANDED_CODE_SIGN_IDENTITY"] = ""
+        end
+      end
+    end
+`;
+            if (!content.includes("CODE_SIGNING_ALLOWED")) {
+              content = content.replace(/post_install do \|installer\|/, "post_install do |installer|" + snippet);
+              fs.writeFileSync(pf, content);
+            }
+          '
 
       - name: Install CocoaPods dependencies (Customer)
         working-directory: apps/mawasil-customer/ios
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
         run: pod install
 
       - name: Build & Package WESAL-Customer-iOS.ipa
@@ -275,6 +319,7 @@ jobs:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
           EXPO_NO_TELEMETRY: '1'
+          EX_DEV_CLIENT_NETWORK_INSPECTOR: 'false'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
@@ -295,17 +340,20 @@ jobs:
             security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
             mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
             echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/wesal-customer.mobileprovision"
-            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -archivePath "$RUNNER_TEMP/customer.xcarchive" archive DEVELOPMENT_TEAM="$IOS_TEAM_ID"
+            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -archivePath "$RUNNER_TEMP/customer.xcarchive" archive DEVELOPMENT_TEAM="$IOS_TEAM_ID" -quiet
             cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict><key>method</key><string>release-testing</string><key>teamID</key><string>${IOS_TEAM_ID}</string></dict></plist>
           EOF
-            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/customer.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-customer"
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/customer.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-customer" -quiet
             cp "$(find "$RUNNER_TEMP/export-customer" -name "*.ipa" | head -n 1)" WESAL-Customer-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
-            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build
+            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/cust-xcodebuild.log" 2>&1; then
+              tail -n 100 "$RUNNER_TEMP/cust-xcodebuild.log"
+              exit 1
+            fi
             APP_PATH=$(find "$RUNNER_TEMP/ios-customer-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
             test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-cust/Payload"
@@ -314,6 +362,7 @@ jobs:
           fi
           test -s WESAL-Customer-iOS.ipa
           IPA_SIZE=$(wc -c < WESAL-Customer-iOS.ipa)
+          echo "WESAL-Customer-iOS.ipa: $IPA_SIZE bytes"
           test "$IPA_SIZE" -lt 262144000
           unzip -tq WESAL-Customer-iOS.ipa
 
@@ -349,9 +398,11 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Driver Android dependencies
+      - name: Install Driver Android dependencies & prune unused icon fonts
         working-directory: apps/mawasil-driver
-        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+        run: |
+          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
 
       - name: TypeScript & Expo bundle check (Driver Android)
         working-directory: apps/mawasil-driver
@@ -391,6 +442,19 @@ jobs:
               gp = rx.test(gp) ? gp.replace(rx, prop) : gp + "\n" + prop;
             }
             fs.writeFileSync(gpPath, gp + "\n");
+
+            const bgPath = "android/app/build.gradle";
+            let bg = fs.readFileSync(bgPath, "utf8");
+            if (!bg.includes("resourceConfigurations")) {
+              bg = bg.replace(/defaultConfig\s*\{/, "defaultConfig {\n        resourceConfigurations += [\"ar\", \"en\"]");
+            }
+            if (!bg.includes("debugSymbolLevel")) {
+              bg = bg.replace(/buildTypes\s*\{\s*release\s*\{/, "buildTypes {\n        release {\n            ndk {\n                debugSymbolLevel = \"NONE\"\n            }");
+            }
+            if (!bg.includes("DebugProbesKt.bin")) {
+              bg = bg.replace(/android\s*\{/, "android {\n    packagingOptions {\n        resources {\n            excludes += [\"META-INF/*.kotlin_module\", \"META-INF/LICENSE*\", \"META-INF/NOTICE*\", \"DebugProbesKt.bin\"]\n        }\n    }");
+            }
+            fs.writeFileSync(bgPath, bg);
 
             const pgPath = "android/app/proguard-rules.pro";
             let pg = fs.existsSync(pgPath) ? fs.readFileSync(pgPath, "utf8") : "";
@@ -470,9 +534,11 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install Driver iOS dependencies
+      - name: Install Driver iOS dependencies & prune unused icon fonts
         working-directory: apps/mawasil-driver
-        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+        run: |
+          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
 
       - name: TypeScript & Expo iOS JS bundle check (Driver)
         working-directory: apps/mawasil-driver
@@ -482,21 +548,48 @@ jobs:
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           npx tsc --noEmit
-          npx expo export --platform ios
+          npx expo export --platform ios --output-dir dist-ci
 
-      - name: Prebuild Driver iOS Xcode project
+      - name: Prebuild Driver iOS Xcode project & configure Pod signing/Node
         working-directory: apps/mawasil-driver
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
-        run: npx expo prebuild --platform ios --clean --no-install
+        run: |
+          rm -rf dist-ci dist
+          npx expo prebuild --platform ios --clean --no-install
+          echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
+          node -e '
+            const fs = require("fs");
+            const pf = "ios/Podfile";
+            let content = fs.readFileSync(pf, "utf8");
+            const snippet = `
+    installer.pods_project.targets.each do |t|
+      t.build_configurations.each do |bc|
+        bc.build_settings["ENABLE_BITCODE"] = "NO"
+        bc.build_settings["SWIFT_OPTIMIZATION_LEVEL"] = "-Osize"
+        if ENV["IOS_CERTIFICATE_BASE64"].to_s.empty?
+          bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
+          bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
+          bc.build_settings["CODE_SIGN_IDENTITY"] = ""
+          bc.build_settings["EXPANDED_CODE_SIGN_IDENTITY"] = ""
+        end
+      end
+    end
+`;
+            if (!content.includes("CODE_SIGNING_ALLOWED")) {
+              content = content.replace(/post_install do \|installer\|/, "post_install do |installer|" + snippet);
+              fs.writeFileSync(pf, content);
+            }
+          '
 
       - name: Install CocoaPods dependencies (Driver)
         working-directory: apps/mawasil-driver/ios
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
         run: pod install
 
       - name: Build & Package WESAL-Driver-iOS.ipa
@@ -505,6 +598,7 @@ jobs:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
           EXPO_NO_TELEMETRY: '1'
+          EX_DEV_CLIENT_NETWORK_INSPECTOR: 'false'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
@@ -525,17 +619,20 @@ jobs:
             security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
             mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
             echo "$IOS_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/wesal-driver.mobileprovision"
-            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -archivePath "$RUNNER_TEMP/driver.xcarchive" archive DEVELOPMENT_TEAM="$IOS_TEAM_ID"
+            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -archivePath "$RUNNER_TEMP/driver.xcarchive" archive DEVELOPMENT_TEAM="$IOS_TEAM_ID" -quiet
             cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict><key>method</key><string>release-testing</string><key>teamID</key><string>${IOS_TEAM_ID}</string></dict></plist>
           EOF
-            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/driver.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-driver"
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/driver.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-driver" -quiet
             cp "$(find "$RUNNER_TEMP/export-driver" -name "*.ipa" | head -n 1)" WESAL-Driver-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
-            xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build
+            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/drv-xcodebuild.log" 2>&1; then
+              tail -n 100 "$RUNNER_TEMP/drv-xcodebuild.log"
+              exit 1
+            fi
             APP_PATH=$(find "$RUNNER_TEMP/ios-driver-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
             test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-drv/Payload"
@@ -544,6 +641,7 @@ jobs:
           fi
           test -s WESAL-Driver-iOS.ipa
           IPA_SIZE=$(wc -c < WESAL-Driver-iOS.ipa)
+          echo "WESAL-Driver-iOS.ipa: $IPA_SIZE bytes"
           test "$IPA_SIZE" -lt 262144000
           unzip -tq WESAL-Driver-iOS.ipa
 

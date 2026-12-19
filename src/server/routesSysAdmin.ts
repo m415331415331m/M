@@ -195,6 +195,7 @@ export function registerSysAdminRoutes(router: express.Router) {
       providers: {
         smsOtp: {
           configured: Boolean(process.env['SMS_API_KEY']?.trim()),
+          gatewayConfigured: Boolean(process.env['TWILIO_ACCOUNT_SID']?.trim() || process.env['SMS_GATEWAY_URL']?.trim()),
           providerName: String(saved.smsProviderName || 'Unconfigured'),
           senderId: String(saved.smsSenderId || ''),
         },
@@ -209,10 +210,15 @@ export function registerSysAdminRoutes(router: express.Router) {
         },
         emailSmtp: {
           configured: Boolean(process.env['SMTP_HOST']?.trim()),
-          fromAddress: String(saved.smtpFrom || ''),
+          fromAddress: String(saved.smtpFrom || process.env['SMTP_FROM'] || ''),
         },
         firebasePush: {
-          configured: Boolean(process.env['FIREBASE_PROJECT_ID']?.trim() || process.env['GOOGLE_APPLICATION_CREDENTIALS']),
+          configured: Boolean(
+            process.env['FCM_SERVER_KEY']?.trim() ||
+              process.env['FIREBASE_PROJECT_ID']?.trim() ||
+              process.env['GOOGLE_APPLICATION_CREDENTIALS'],
+          ),
+          fcmServerKeyConfigured: Boolean(process.env['FCM_SERVER_KEY']?.trim()),
         },
       },
     });

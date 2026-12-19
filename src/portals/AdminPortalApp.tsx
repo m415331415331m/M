@@ -6,12 +6,15 @@ import {
   Headphones,
   LogOut,
   MapPin,
+  Menu,
+  Moon,
   Radar,
   Server,
   Settings,
   Shield,
   ShoppingBag,
   Store,
+  Sun,
   Tag,
   Truck,
   UserCheck,
@@ -42,7 +45,19 @@ type AdminTab =
   | 'settings';
 
 export function AdminPortalApp() {
-  const [lang, setLang] = useState<Lang>('ar');
+  const [lang, setLang] = useState<Lang>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_lang') === 'en' ? 'en' : 'ar';
+    }
+    return 'ar';
+  });
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [tab, setTab] = useState<AdminTab>('overview');
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -174,7 +189,21 @@ export function AdminPortalApp() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem('wesal_lang', lang);
+    } catch {
+      // ignore
+    }
   }, [lang, isAr]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('wesal_theme', themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
 
   const loadAdminData = useCallback(async () => {
     try {
@@ -298,17 +327,25 @@ export function AdminPortalApp() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
+      <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col justify-between p-6 transition-colors">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">{t('وِصَال للإدارة العليا', 'WESAL ADMIN')}</span>
-          <div className="flex items-center gap-4 text-xs">
-            <a href="/" className="text-stone-300 hover:text-white">
+          <span className="text-xl font-bold text-[#101216] dark:text-[#D4AF37]">{t('وِصَال للإدارة العليا', 'WESAL ADMIN')}</span>
+          <div className="flex items-center gap-3 text-xs">
+            <a href="/" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
               {t('موقع العملاء', 'Customer Storefront')}
             </a>
-            <a href="/company" className="text-stone-300 hover:text-white">
-              {t('الشركة', 'Company')}
+            <a href="/merchant" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+              {t('بوابة التاجر', 'Merchant Portal')}
             </a>
-            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-stone-700 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={t('تبديل المظهر', 'Toggle theme')}
+              className="p-2 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer">
               {isAr ? 'English' : 'العربية'}
             </button>
           </div>
@@ -421,8 +458,9 @@ export function AdminPortalApp() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F6F3] text-[#141519] flex flex-col lg:flex-row">
-      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0">
+    <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col lg:flex-row transition-colors">
+      {!sidebarCollapsed && (
+      <aside className="lg:w-64 bg-[#101216] text-[#F8FAFC] p-5 flex flex-col justify-between shrink-0 border-e border-[#2A313C]">
         <div className="space-y-6">
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
@@ -439,7 +477,7 @@ export function AdminPortalApp() {
                 type="button"
                 onClick={() => setTab(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
-                  tab === item.id ? 'bg-[#C59B27] text-[#0D0E11] font-bold' : 'text-stone-300 hover:bg-white/10'
+                  tab === item.id ? 'bg-[#D4AF37] text-[#101216] font-bold' : 'text-stone-300 hover:bg-white/10'
                 }`}
               >
                 {item.icon}
@@ -450,25 +488,50 @@ export function AdminPortalApp() {
 
           <a
             href="/sysadmin"
-            className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-stone-700 text-xs text-[#D4AF37] hover:bg-white/5"
+            className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2A313C] text-xs text-[#D4AF37] hover:bg-white/5"
           >
             <Server className="w-4 h-4" />
             <span>{t('إدارة النظام التقنية', 'System Admin Console')}</span>
           </a>
         </div>
 
-        <div className="space-y-2 pt-6 border-t border-stone-800 text-xs">
-          <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="w-full py-2 rounded border border-stone-700 cursor-pointer">
-            {isAr ? 'English' : 'العربية'}
-          </button>
+        <div className="space-y-2 pt-6 border-t border-[#2A313C] text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="py-2 rounded border border-[#2A313C] flex items-center justify-center gap-1 cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{themeMode === 'dark' ? t('نهاري', 'Light') : t('ليلي', 'Dark')}</span>
+            </button>
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="py-2 rounded border border-[#2A313C] cursor-pointer">
+              {isAr ? 'EN' : 'عربي'}
+            </button>
+          </div>
+          <a href="/" className="w-full py-2 rounded border border-[#2A313C] flex items-center justify-center text-stone-300 hover:text-white">
+            {t('واجهة المتجر', 'Storefront')}
+          </a>
           <button type="button" onClick={handleLogout} className="w-full py-2 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center gap-2 cursor-pointer">
             <LogOut className="w-3.5 h-3.5" />
             <span>{t('تسجيل الخروج', 'Sign Out')}</span>
           </button>
         </div>
       </aside>
+      )}
 
       <main className="flex-1 p-6 sm:p-8 space-y-6 overflow-y-auto">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+          >
+            <Menu className="w-4 h-4 text-[#D4AF37]" />
+            <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
+          </button>
+          <span className="text-xs font-mono text-[#697386] dark:text-[#A7B0BE]">{currency}</span>
+        </div>
         {(errorMsg || successMsg) && (
           <div className="space-y-2">
             {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}

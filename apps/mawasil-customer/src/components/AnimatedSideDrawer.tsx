@@ -1,0 +1,502 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  Dimensions,
+  Easing,
+  Linking,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import {
+  SUPPORT_ATTRIBUTION_AR,
+  SUPPORT_ATTRIBUTION_EN,
+  SUPPORT_PHONE,
+  SUPPORT_TEL,
+  SUPPORT_WHATSAPP,
+  type ThemeColors,
+} from '../theme';
+
+export interface DrawerMenuItem {
+  id: string;
+  label: string;
+  subtitle?: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  active?: boolean;
+  badge?: number;
+  onPress: () => void;
+}
+
+interface AnimatedSideDrawerProps {
+  visible: boolean;
+  isAr: boolean;
+  theme: ThemeColors;
+  userName: string;
+  userSubtitle: string;
+  isGuest?: boolean;
+  stats: Array<{ label: string; value: string }>;
+  sections: Array<{ title: string; items: DrawerMenuItem[] }>;
+  onClose: () => void;
+  onToggleTheme: () => void;
+  onToggleLang: () => void;
+  onAuthAction: () => void;
+}
+
+export function AnimatedSideDrawer({
+  visible,
+  isAr,
+  theme,
+  userName,
+  userSubtitle,
+  isGuest = false,
+  stats,
+  sections,
+  onClose,
+  onToggleTheme,
+  onToggleLang,
+  onAuthAction,
+}: AnimatedSideDrawerProps) {
+  const screenWidth = Dimensions.get('window').width;
+  const drawerWidth = Math.min(312, Math.round(screenWidth * 0.82));
+  const offscreenX = isAr ? drawerWidth : -drawerWidth;
+
+  const [rendered, setRendered] = useState(visible);
+  const slideAnim = useRef(new Animated.Value(offscreenX)).current;
+  const backdropAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (visible) {
+      setRendered(true);
+      slideAnim.setValue(offscreenX);
+      backdropAnim.setValue(0);
+      Animated.parallel([
+        Animated.spring(slideAnim, {
+          toValue: 0,
+          useNativeDriver: true,
+          damping: 22,
+          stiffness: 220,
+          mass: 0.9,
+        }),
+        Animated.timing(backdropAnim, {
+          toValue: 1,
+          duration: 210,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    } else if (rendered) {
+      Animated.parallel([
+        Animated.timing(slideAnim, {
+          toValue: offscreenX,
+          duration: 190,
+          easing: Easing.in(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(backdropAnim, {
+          toValue: 0,
+          duration: 180,
+          useNativeDriver: true,
+        }),
+      ]).start(() => setRendered(false));
+    }
+  }, [visible, offscreenX, rendered, slideAnim, backdropAnim]);
+
+  if (!rendered) return null;
+
+  const isDark = theme.mode === 'dark';
+  const panelBg = isDark ? '#171B21' : '#FFFFFF';
+  const surfaceBg = isDark ? '#1C2128' : '#F6F7F9';
+  const divider = isDark ? '#2A313C' : '#E5E7EB';
+  const initials = (userName || 'W')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase();
+
+  return (
+    <Modal visible={rendered} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
+      <View style={styles.root}>
+        <Animated.View
+          style={[
+            styles.backdrop,
+            {
+              backgroundColor: isDark ? 'rgba(0,0,0,0.62)' : 'rgba(16,18,22,0.40)',
+              opacity: backdropAnim,
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={isAr ? 'إغلاق القائمة الجانبية' : 'Close side menu'}
+            style={StyleSheet.absoluteFill}
+            onPress={onClose}
+          />
+        </Animated.View>
+
+        <Animated.View
+          style={[
+            styles.panel,
+            {
+              width: drawerWidth,
+              backgroundColor: panelBg,
+              borderColor: isDark ? '#2A313C' : '#E5E7EB',
+              borderLeftWidth: isAr ? 1 : 0,
+              borderRightWidth: isAr ? 0 : 1,
+              right: isAr ? 0 : undefined,
+              left: isAr ? undefined : 0,
+              transform: [{ translateX: slideAnim }],
+            },
+          ]}
+        >
+          {/* Rich Obsidian & Gold Profile Header */}
+          <View style={styles.heroHeader}>
+            <View style={[styles.headerRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+              <View style={styles.avatar}>
+                <Text style={styles.avatarText}>{initials}</Text>
+              </View>
+              <View style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+                <Text style={styles.userName} numberOfLines={1}>{userName}</Text>
+                <Text style={styles.userSub} numberOfLines={1}>{userSubtitle}</Text>
+              </View>
+              <Pressable
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel={isAr ? 'إغلاق' : 'Close'}
+                style={styles.closeIconBtn}
+              >
+                <Ionicons name="close" size={20} color="#E5C358" />
+              </Pressable>
+            </View>
+
+            {stats.length > 0 ? (
+              <View style={[styles.statsRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+                {stats.map((st) => (
+                  <View key={st.label} style={styles.statTile}>
+                    <Text style={styles.statValue}>{st.value}</Text>
+                    <Text style={styles.statLabel} numberOfLines={1}>{st.label}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+
+          {/* Scrollable Grouped Navigation */}
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+            {sections.map((sec) => (
+              <View key={sec.title} style={styles.sectionBlock}>
+                <Text style={[styles.sectionLabel, { color: theme.muted, textAlign: isAr ? 'right' : 'left' }]}>
+                  {sec.title}
+                </Text>
+                <View style={[styles.groupCard, { backgroundColor: surfaceBg, borderColor: divider }]}>
+                  {sec.items.map((item, idx) => {
+                    const active = Boolean(item.active);
+                    return (
+                      <Pressable
+                        key={item.id}
+                        onPress={() => {
+                          onClose();
+                          item.onPress();
+                        }}
+                        style={({ pressed }) => [
+                          styles.menuRow,
+                          {
+                            flexDirection: isAr ? 'row-reverse' : 'row',
+                            borderTopWidth: idx === 0 ? 0 : 1,
+                            borderTopColor: divider,
+                            backgroundColor: active
+                              ? isDark
+                                ? 'rgba(229,195,88,0.16)'
+                                : '#FEF8E3'
+                              : pressed
+                                ? isDark
+                                  ? 'rgba(255,255,255,0.04)'
+                                  : 'rgba(15,23,42,0.04)'
+                                : 'transparent',
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.iconWrap,
+                            {
+                              backgroundColor: active
+                                ? '#D4AF37'
+                                : isDark
+                                  ? '#252D3D'
+                                  : '#ECEAE3',
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name={item.icon}
+                            size={18}
+                            color={active ? '#0D0E11' : isDark ? '#E5C358' : '#1E2430'}
+                          />
+                        </View>
+                        <View style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+                          <Text
+                            style={[
+                              styles.menuLabel,
+                              {
+                                color: active ? (isDark ? '#E5C358' : '#7C5D07') : theme.ink,
+                                fontWeight: active ? '800' : '600',
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.label}
+                          </Text>
+                          {item.subtitle ? (
+                            <Text style={[styles.menuSub, { color: theme.muted }]} numberOfLines={1}>
+                              {item.subtitle}
+                            </Text>
+                          ) : null}
+                        </View>
+                        {item.badge && item.badge > 0 ? (
+                          <View style={styles.badge}>
+                            <Text style={styles.badgeText}>{item.badge > 99 ? '99+' : item.badge}</Text>
+                          </View>
+                        ) : (
+                          <Ionicons
+                            name={isAr ? 'chevron-back' : 'chevron-forward'}
+                            size={16}
+                            color={active ? '#C59B27' : theme.muted}
+                          />
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+
+            {/* Quick Theme & Language Segmented Bar */}
+            <View style={[styles.togglesRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+              <Pressable
+                onPress={onToggleTheme}
+                style={[styles.toggleTile, { backgroundColor: surfaceBg, borderColor: divider }]}
+              >
+                <Ionicons
+                  name={isDark ? 'sunny-outline' : 'moon-outline'}
+                  size={17}
+                  color={isDark ? '#E5C358' : '#1E2430'}
+                />
+                <Text style={[styles.toggleText, { color: theme.ink }]}>
+                  {isDark ? (isAr ? 'نهاري' : 'Light') : isAr ? 'ليلي' : 'Dark'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={onToggleLang}
+                style={[styles.toggleTile, { backgroundColor: surfaceBg, borderColor: divider }]}
+              >
+                <Ionicons name="globe-outline" size={17} color={isDark ? '#E5C358' : '#1E2430'} />
+                <Text style={[styles.toggleText, { color: theme.ink }]}>{isAr ? 'English' : 'العربية'}</Text>
+              </Pressable>
+            </View>
+
+            {/* Support Attribution Card */}
+            <View
+              style={[
+                styles.supportCard,
+                {
+                  backgroundColor: isDark ? 'rgba(212,175,55,0.08)' : '#FBF7E8',
+                  borderColor: isDark ? 'rgba(212,175,55,0.28)' : '#EBDCA8',
+                },
+              ]}
+            >
+              <Text style={[styles.supportDesc, { color: isDark ? '#E5E7EB' : '#3C3932', textAlign: isAr ? 'right' : 'left' }]}>
+                {isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}
+              </Text>
+              <View style={[styles.supportBtns, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+                <Pressable
+                  onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})}
+                  style={styles.callBtn}
+                >
+                  <Ionicons name="call-outline" size={14} color="#0D0E11" />
+                  <Text style={styles.callBtnText}>{SUPPORT_PHONE}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => Linking.openURL(SUPPORT_WHATSAPP).catch(() => {})}
+                  style={[styles.waBtn, { borderColor: isDark ? 'rgba(74,222,128,0.4)' : '#16A34A' }]}
+                >
+                  <Ionicons name="logo-whatsapp" size={15} color={isDark ? '#4ADE80' : '#15803D'} />
+                </Pressable>
+              </View>
+            </View>
+          </ScrollView>
+
+          {/* Footer Auth Action */}
+          <View style={[styles.footer, { borderTopColor: divider }]}>
+            <Pressable
+              onPress={() => {
+                onClose();
+                onAuthAction();
+              }}
+              style={[
+                styles.authBtn,
+                {
+                  backgroundColor: isGuest ? '#0D0E11' : theme.dangerBg,
+                  borderColor: isGuest ? '#D4AF37' : 'rgba(185,28,28,0.35)',
+                },
+              ]}
+            >
+              <Ionicons
+                name={isGuest ? 'log-in-outline' : 'log-out-outline'}
+                size={18}
+                color={isGuest ? '#E5C358' : theme.danger}
+              />
+              <Text style={[styles.authBtnText, { color: isGuest ? '#E5C358' : theme.danger }]}>
+                {isGuest ? (isAr ? 'تسجيل الدخول / إنشاء حساب' : 'Sign In / Register') : isAr ? 'تسجيل الخروج' : 'Sign Out'}
+              </Text>
+            </Pressable>
+          </View>
+        </Animated.View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  backdrop: { ...StyleSheet.absoluteFillObject },
+  panel: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 24,
+    elevation: 16,
+  },
+  heroHeader: {
+    backgroundColor: '#12161F',
+    paddingTop: Platform.OS === 'android' ? 46 : 54,
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    gap: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(212,175,55,0.28)',
+  },
+  headerRow: { alignItems: 'center', gap: 11 },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#D4AF37',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#0D0E11', fontSize: 16, fontWeight: '900' },
+  userName: { color: '#FAF9F7', fontSize: 15, fontWeight: '800' },
+  userSub: { color: '#B4B9C6', fontSize: 11, marginTop: 2 },
+  closeIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statsRow: { gap: 8 },
+  statTile: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  statValue: { color: '#E5C358', fontSize: 14, fontWeight: '900' },
+  statLabel: { color: '#CBD5E1', fontSize: 10, marginTop: 2 },
+  scroll: { flex: 1 },
+  scrollContent: { padding: 14, gap: 14 },
+  sectionBlock: { gap: 6 },
+  sectionLabel: { fontSize: 11, fontWeight: '700', paddingHorizontal: 4 },
+  groupCard: { borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
+  menuRow: {
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    minHeight: 50,
+  },
+  iconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuLabel: { fontSize: 13 },
+  menuSub: { fontSize: 10, marginTop: 1 },
+  badge: {
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 6,
+    backgroundColor: '#C59B27',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { color: '#0D0E11', fontSize: 11, fontWeight: '900' },
+  togglesRow: { gap: 8 },
+  toggleTile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  toggleText: { fontSize: 12, fontWeight: '700' },
+  supportCard: { borderRadius: 14, borderWidth: 1, padding: 12, gap: 10 },
+  supportDesc: { fontSize: 11, lineHeight: 16 },
+  supportBtns: { gap: 8, alignItems: 'center' },
+  callBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#D4AF37',
+  },
+  callBtnText: { color: '#0D0E11', fontSize: 12, fontWeight: '800' },
+  waBtn: {
+    width: 38,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footer: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'android' ? 20 : 28,
+    borderTopWidth: 1,
+  },
+  authBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  authBtnText: { fontSize: 13, fontWeight: '800' },
+});

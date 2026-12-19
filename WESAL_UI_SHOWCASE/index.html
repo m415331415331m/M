@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" class="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>وِصَال | WESAL — المعرض التفاعلي للواجهات والنتائج الهندسية</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #F6F7F9;
+      --surface: #FFFFFF;
+      --surface-alt: #F0F2F5;
+      --text: #101828;
+      --text-muted: #526071;
+      --border: #E4E7EC;
+      --accent: #C79215;
+      --accent-soft: rgba(199, 146, 21, 0.12);
+      --verified-bg: #ECFDF3;
+      --verified-fg: #027A48;
+      --partial-bg: #FFFAEB;
+      --partial-fg: #B54708;
+      --blocked-bg: #FEF3F2;
+      --blocked-fg: #B42318;
+      --shadow: 0 10px 28px rgba(16, 24, 40, 0.06);
+    }
+    html.dark {
+      --bg: #101216;
+      --surface: #181C22;
+      --surface-alt: #20242B;
+      --text: #F8FAFC;
+      --text-muted: #94A3B8;
+      --border: #2B313B;
+      --accent: #E2B743;
+      --accent-soft: rgba(226, 183, 67, 0.14);
+      --verified-bg: rgba(16, 185, 129, 0.14);
+      --verified-fg: #6EE7B7;
+      --partial-bg: rgba(245, 158, 11, 0.15);
+      --partial-fg: #FCD34D;
+      --blocked-bg: rgba(239, 68, 68, 0.15);
+      --blocked-fg: #FCA5A5;
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, sans-serif;
+      line-height: 1.6;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+    html[dir="ltr"] body {
+      font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, sans-serif;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-mark {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #E2B743 0%, #B8860B 100%);
+      color: #101216;
+      font-weight: 800;
+      font-size: 20px;
+      display: grid;
+      place-items: center;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+    }
+    .brand p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    button.btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button.btn:hover {
+      border-color: var(--accent);
+    }
+    button.btn.primary {
+      background: var(--accent);
+      color: #101216;
+      border-color: var(--accent);
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin: 24px 0 18px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+    }
+    .stat-card .label {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 700;
+    }
+    .stat-card .val {
+      font-size: 24px;
+      font-weight: 800;
+      margin-top: 4px;
+      color: var(--accent);
+    }
+    .stat-card .sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 18px 0 24px;
+    }
+    .filter-tab {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      padding: 7px 14px;
+      border-radius: 10px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .filter-tab.active {
+      background: var(--accent);
+      color: #101216;
+      border-color: var(--accent);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 20px;
+      padding-bottom: 48px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+    }
+    .thumb-wrap {
+      position: relative;
+      background: var(--surface-alt);
+      aspect-ratio: 16 / 10;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border);
+      cursor: zoom-in;
+    }
+    .thumb-wrap.mobile-thumb img {
+      object-fit: contain;
+      background: #0f172a;
+    }
+    .thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top center;
+      display: block;
+    }
+    .blocked-box {
+      aspect-ratio: 16 / 10;
+      background: repeating-linear-gradient(
+        -45deg,
+        var(--surface-alt),
+        var(--surface-alt) 12px,
+        color-mix(in srgb, var(--border) 45%, transparent) 12px,
+        color-mix(in srgb, var(--border) 45%, transparent) 24px
+      );
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+      gap: 8px;
+    }
+    .blocked-box strong {
+      font-size: 15px;
+    }
+    .blocked-box span {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      max-width: 92%;
+    }
+    .card-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 800;
+    }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .badge.VERIFIED { background: var(--verified-bg); color: var(--verified-fg); }
+    .badge.PARTIALLY_VERIFIED { background: var(--partial-bg); color: var(--partial-fg); }
+    .badge.BLOCKED { background: var(--blocked-bg); color: var(--blocked-fg); }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .chip {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-weight: 600;
+    }
+    .desc {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 22px 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    dialog#lightbox {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--surface);
+      color: var(--text);
+      padding: 0;
+      max-width: min(94vw, 1320px);
+      max-height: 92vh;
+      box-shadow: var(--shadow);
+    }
+    dialog#lightbox::backdrop {
+      background: rgba(0, 0, 0, 0.78);
+    }
+    .lb-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .lb-img {
+      display: block;
+      max-width: 100%;
+      max-height: calc(92vh - 60px);
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container topbar">
+      <div class="brand">
+        <div class="brand-mark">و</div>
+        <div>
+          <h1 data-ar="وِصَال | WESAL — المعرض التفاعلي للواجهات" data-en="WESAL — Interactive Visual Verification Showcase">وِصَال | WESAL — المعرض التفاعلي للواجهات</h1>
+          <p data-ar="توثيق بصري فعلي عبر Chromium (Playwright) لبيئات Testing و Production و Desktop" data-en="Live Chromium (Playwright) visual captures across Testing, Production, and Desktop builds">توثيق بصري فعلي عبر Chromium (Playwright) لبيئات Testing و Production و Desktop</p>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="btn" id="themeBtn" onclick="toggleTheme()">الوضع الداكن / Dark</button>
+        <button class="btn primary" id="dirBtn" onclick="toggleLang()">English (LTR)</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="stats">
+      <div class="stat-card">
+        <div class="label" data-ar="لقطات الواجهات الفعلية" data-en="Captured Live Screenshots">لقطات الواجهات الفعلية</div>
+        <div class="val">17 PNG</div>
+        <div class="sub" data-ar="0 أخطاء Console • 0 Overflow أفقي" data-en="0 Console Errors • 0 Horizontal Overflow">0 أخطاء Console • 0 Overflow أفقي</div>
+      </div>
+      <div class="stat-card">
+        <div class="label" data-ar="الاختبارات الآلية المجتازة" data-en="Automated Test Suites">الاختبارات الآلية المجتازة</div>
+        <div class="val">32 / 32</div>
+        <div class="sub" data-ar="22 نواة + 9 خادم/أمن/تزامن + 1 E2E كامل" data-en="22 Core + 9 Server/Security/Sync + 1 Full E2E">22 نواة + 9 خادم/أمن/تزامن + 1 E2E كامل</div>
+      </div>
+      <div class="stat-card">
+        <div class="label" data-ar="وضعي التشغيل المزدوج للويب" data-en="Dual-Mode Web Builds">وضعي التشغيل المزدوج للويب</div>
+        <div class="val">VERIFIED</div>
+        <div class="sub" data-ar="Testing (دخول الأنظمة) + Production (إخفاء كامل)" data-en="Testing (System Portals) + Production (Desktop Gate)">Testing (دخول الأنظمة) + Production (إخفاء كامل)</div>
+      </div>
+      <div class="stat-card">
+        <div class="label" data-ar="بناء حزم الأجهزة الأصيلة محلياً" data-en="Local Native Binary Compilations">بناء حزم الأجهزة الأصيلة محلياً</div>
+        <div class="val" style="color: var(--blocked-fg);">BLOCKED</div>
+        <div class="sub" data-ar="APK / EXE / IPA تتطلب GitHub Actions (أو جهاز بناء أصيل)" data-en="APK / EXE / IPA require GitHub Actions or native SDKs">APK / EXE / IPA تتطلب GitHub Actions (أو جهاز بناء أصيل)</div>
+      </div>
+    </section>
+
+    <div class="filters" id="filters"></div>
+    <section class="grid" id="gallery"></section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div data-ar="تم التطوير والدعم بواسطة: شركة المعمري تك للبرمجيات — م. محمود المعمري | هاتف: +967 771 540 727" data-en="Engineered & Supported by: Al-Maamari Tech Software — Eng. Mahmoud Al-Maamari | +967 771 540 727">تم التطوير والدعم بواسطة: شركة المعمري تك للبرمجيات — م. محمود المعمري | هاتف: +967 771 540 727</div>
+      <div>https://github.com/m415331415331m/M • Tag baseline: v2.4.0-17</div>
+    </div>
+  </footer>
+
+  <dialog id="lightbox">
+    <div class="lb-head">
+      <strong id="lbTitle"></strong>
+      <button class="btn" onclick="document.getElementById('lightbox').close()">✕</button>
+    </div>
+    <img id="lbImg" class="lb-img" alt="" />
+  </dialog>
+
+  <script>
+    const FILTERS = [
+      { id: 'ALL', ar: 'الكل (ALL)', en: 'ALL' },
+      { id: 'WEB', ar: 'الويب والعملاء (WEB)', en: 'WEB' },
+      { id: 'MERCHANT', ar: 'بوابة التاجر (MERCHANT)', en: 'MERCHANT' },
+      { id: 'KDS', ar: 'شاشة المطبخ (KDS)', en: 'KDS' },
+      { id: 'ADMIN', ar: 'الإدارة والنظام (ADMIN)', en: 'ADMIN' },
+      { id: 'DESKTOP', ar: 'سطح المكتب (DESKTOP)', en: 'DESKTOP' },
+      { id: 'ANDROID', ar: 'أندرويد (ANDROID)', en: 'ANDROID' },
+      { id: 'IOS', ar: 'آيفون (IOS)', en: 'IOS' },
+      { id: 'LIGHT_MODE', ar: 'النهاري (LIGHT_MODE)', en: 'LIGHT_MODE' },
+      { id: 'DARK_MODE', ar: 'الداكن (DARK_MODE)', en: 'DARK_MODE' },
+      { id: 'ARABIC_RTL', ar: 'العربية (ARABIC_RTL)', en: 'ARABIC_RTL' },
+      { id: 'ENGLISH_LTR', ar: 'الإنجليزية (ENGLISH_LTR)', en: 'ENGLISH_LTR' },
+      { id: 'LATEST_UPDATES', ar: 'أحدث التعديلات (LATEST_UPDATES)', en: 'LATEST_UPDATES' },
+      { id: 'PRODUCTION_MODE', ar: 'وضع الإنتاج (PRODUCTION_MODE)', en: 'PRODUCTION_MODE' }
+    ];
+
+    const ITEMS = [
+      {
+        src: './screenshots/web_storefront_light_rtl.png',
+        titleAr: 'واجهة العملاء والمتجر — نهاري عربي',
+        titleEn: 'Customer Storefront — Light Arabic RTL',
+        descAr: 'الصفحة الرئيسية للمتجر في وضع الاختبار وتُظهر قائمة المنتجات والتصنيفات وزر «دخول الأنظمة» باللون الذهبي.',
+        descEn: 'Live customer storefront in testing mode with gold System Portals trigger and unified design tokens.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/web_portals_dropdown_rtl.png',
+        titleAr: 'قائمة «دخول الأنظمة» المنسدلة (Testing Mode)',
+        titleEn: 'System Portals Dropdown (Testing Mode)',
+        descAr: 'قائمة اختبار مباشرة للانتقال السريع إلى بوابة التاجر وKDS ولوحة العمليات وإدارة النظام مع تفعيلها في TESTING فقط.',
+        descEn: 'Instant dropdown routing to /merchant, /admin, and /sysadmin strictly inside testing builds.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/web_storefront_dark_rtl.png',
+        titleAr: 'واجهة العملاء — الوضع الداكن عربي',
+        titleEn: 'Customer Storefront — Dark Arabic RTL',
+        descAr: 'تطبيق لوحة الألوان الداكنة (#101216 / #181C22) مع تباين كامل على البطاقات والنصوص.',
+        descEn: 'Unified dark theme tokens (#101216 / #181C22) across storefront cards and buttons.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'DARK_MODE', 'ARABIC_RTL'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/web_storefront_light_ltr.png',
+        titleAr: 'واجهة العملاء — إنجليزي LTR',
+        titleEn: 'Customer Storefront — Light English LTR',
+        descAr: 'تبديل فوري لاتجاه الصفحة إلى LTR وخط Plus Jakarta Sans وتسمية System Portals.',
+        descEn: 'Full English localization with Plus Jakarta Sans font, flipped LTR layout, and zero truncation.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'LIGHT_MODE', 'ENGLISH_LTR'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/web_storefront_mobile_rtl.png',
+        titleAr: 'واجهة جوال الويب — شريط تنقل واحد بدون تعارض',
+        titleEn: 'Mobile Web — Single Bottom Tab Bar (Zero Conflict)',
+        descAr: 'تمت إزالة درج التنقل الجانبي المتنافس والاكتفاء بشريط التنقل السفلي الواحد (390x844).',
+        descEn: 'Removed competing Hamburger Drawer; mobile viewport strictly uses one primary Bottom Tab Bar (0 overflow).',
+        status: 'VERIFIED',
+        mobile: true,
+        tags: ['WEB', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '390x844'
+      },
+      {
+        src: './screenshots/web_corporate_light_rtl.png',
+        titleAr: 'الموقع التعريفي للشركة (/company)',
+        titleEn: 'Corporate Showcase Website (/company)',
+        descAr: 'تحديث البوابة التعريفية بنفس توكنات النظام والتباين الموحد وبيانات الدعم الفني المعتمدة.',
+        descEn: 'Aligned corporate landing page with unified tokens, RTL architecture, and owner support footer.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/web_production_storefront_no_portals.png',
+        titleAr: 'إنتاج الويب: إخفاء «دخول الأنظمة» كلياً',
+        titleEn: 'Web Production Build: System Portals Hidden',
+        descAr: 'لقطة فعلية لبناء VITE_WEB_PORTAL_ENTRY_MODE=production عبر خادم الإنتاج توثق اختفاء زر دخول الأنظمة تماماً.',
+        descEn: 'Live production server check proving [data-testid="system-portals-trigger"] is strictly absent.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'PRODUCTION_MODE', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/web_production_desktop_required.png',
+        titleAr: 'إنتاج الويب: حجب مسار /merchant برسالة سطح المكتب',
+        titleEn: 'Web Production Build: /merchant Blocked by Desktop Gate',
+        descAr: 'عند محاولة فتح /merchant أو /admin أو /sysadmin في وضع الإنتاج تظهر رسالة DesktopRequiredNotice الآمنة.',
+        descEn: 'Accessing /merchant, /admin, or /sysadmin in production mode renders DesktopRequiredNotice.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'MERCHANT', 'ADMIN', 'PRODUCTION_MODE', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/merchant_login_light_rtl.png',
+        titleAr: 'بوابة التاجر — شاشة تسجيل الدخول',
+        titleEn: 'Merchant Portal — Sign-In View',
+        descAr: 'واجهة دخول التاجر والمطبخ المنظمة مع حفظ الجلسة وبيانات التواصل الرسمية.',
+        descEn: 'Clean merchant sign-in gate with remember-me session persistence and support footer.',
+        status: 'VERIFIED',
+        tags: ['MERCHANT', 'LIGHT_MODE', 'ARABIC_RTL'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/merchant_dashboard_light_rtl.png',
+        titleAr: 'لوحة التاجر والطلبات الواردة — نهاري عربي',
+        titleEn: 'Merchant Live Orders Dashboard — Light Arabic RTL',
+        descAr: 'عرض الطلبات المباشرة وإحصائيات المبيعات وأزرار القبول والتجهيز الفوري.',
+        descEn: 'Live merchant dashboard showing real-time incoming orders, KPIs, and acceptance controls.',
+        status: 'VERIFIED',
+        tags: ['MERCHANT', 'LIGHT_MODE', 'ARABIC_RTL'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/merchant_kds_dark_rtl.png',
+        titleAr: 'شاشة المطبخ (KDS) — داكن عربي بعد إصلاح التباين',
+        titleEn: 'Kitchen Display System (KDS) — Dark Arabic RTL Fixed',
+        descAr: 'تم إصلاح أولوية CSS لبطاقات Tailwind v4 في الوضع الداكن (#1C2128) مع مؤقتات SLA المباشرة.',
+        descEn: 'Fixed Tailwind v4 CSS cascade override so dark-mode KDS cards render crisp #1C2128 surfaces with SLA counters.',
+        status: 'VERIFIED',
+        tags: ['MERCHANT', 'KDS', 'DARK_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/merchant_dashboard_ltr.png',
+        titleAr: 'بوابة التاجر والمطبخ — إنجليزي LTR',
+        titleEn: 'Merchant & KDS Portal — English LTR',
+        descAr: 'اختبار كامل لبوابة التاجر والمطبخ باللغة الإنجليزية واتجاه LTR دون تداخل نصوص.',
+        descEn: 'Merchant and kitchen workspace verified in English LTR with zero clipped labels.',
+        status: 'VERIFIED',
+        tags: ['MERCHANT', 'KDS', 'LIGHT_MODE', 'ENGLISH_LTR'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/admin_overview_light_rtl.png',
+        titleAr: 'لوحة إدارة العمليات (/admin) — نهاري عربي',
+        titleEn: 'Operations Admin Portal (/admin) — Light Arabic RTL',
+        descAr: 'لوحة الرقابة التشغيلية الحية للطلبات والتجار والمناديب والتقارير المالية.',
+        descEn: 'Live operations overview tracking orders, merchants, drivers, and settlements.',
+        status: 'VERIFIED',
+        tags: ['ADMIN', 'LIGHT_MODE', 'ARABIC_RTL'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/admin_overview_dark_ltr.png',
+        titleAr: 'لوحة إدارة العمليات (/admin) — داكن إنجليزي بعد الإصلاح',
+        titleEn: 'Operations Admin Portal — Dark English LTR Fixed',
+        descAr: 'التحقق البصري من ثبات بطاقات KPI وجداول العمليات في الوضع الداكن باللغة الإنجليزية.',
+        descEn: 'Verified crisp dark surfaces (#1C2128) and high-contrast tables on /admin in Dark English LTR.',
+        status: 'VERIFIED',
+        tags: ['ADMIN', 'DARK_MODE', 'ENGLISH_LTR', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/sysadmin_console_dark_rtl.png',
+        titleAr: 'وحدة إدارة النظام العليا (/sysadmin) — داكن عربي',
+        titleEn: 'Super Admin Telemetry Console (/sysadmin) — Dark RTL',
+        descAr: 'مراقبة قاعدة البيانات والخادم وصلاحيات المستخدمين ووضع الصيانة.',
+        descEn: 'Super Admin console displaying system health, DB telemetry, RBAC controls, and maintenance toggle.',
+        status: 'VERIFIED',
+        tags: ['ADMIN', 'DARK_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/desktop_console_login.png',
+        titleAr: 'تطبيق سطح المكتب — اختيار اللغة عند الإطلاق الأول',
+        titleEn: 'Desktop Console — First-Launch Language Gate',
+        descAr: 'معاينة حية لواجهة Electron Renderer (Vite) تعرض اختيار اللغة عند الإطلاق الأول قبل الغلاف التنفيذي.',
+        descEn: 'Live Vite preview of the Electron Desktop Renderer first-launch language overlay (NSIS EXE build blocked locally).',
+        status: 'PARTIALLY VERIFIED',
+        tags: ['DESKTOP', 'DARK_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/desktop_console_ready.png',
+        titleAr: 'تطبيق سطح المكتب — شاشة الدخول الموحدة',
+        titleEn: 'Desktop Console — Unified Staff & Merchant Login',
+        descAr: 'شاشة دخول سطح المكتب بعد اختيار العربية مع نموذج الدخول الموحد وبيانات الدعم الفني (+967 771 540 727).',
+        descEn: 'Desktop unified sign-in screen rendered via Chromium preview; packaging Windows .exe requires electron-builder on CI/Windows.',
+        status: 'PARTIALLY VERIFIED',
+        tags: ['DESKTOP', 'DARK_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        blocked: true,
+        titleAr: 'تطبيق العميل وتطبيق المندوب — Android (.apk)',
+        titleEn: 'Customer & Driver Mobile Apps — Android (.apk)',
+        descAr: 'تم فحص ترجمة TypeScript/esbuild بنجاح (exit 0)، لكن التجميع المحلي لملف APK محجوب لعدم توفر Android SDK / Gradle في حاوية Linux. خط البناء السحابي مهيأ في .github/workflows/mawasil-release.yml.',
+        descEn: 'Source transpilation verified cleanly, but local .apk packaging is BLOCKED because Android SDK / Gradle are absent in this Linux container. CI workflow ready.',
+        status: 'BLOCKED',
+        tags: ['ANDROID'],
+        viewport: 'Native Android'
+      },
+      {
+        blocked: true,
+        titleAr: 'تطبيق العميل وتطبيق المندوب — iOS (.ipa)',
+        titleEn: 'Customer & Driver Mobile Apps — iOS (.ipa)',
+        descAr: 'التجميع المحلي لحزمة iOS محجوب لعدم توفر نظام macOS وأداة xcodebuild في بيئة Linux الحالية.',
+        descEn: 'Local iOS .ipa compilation is BLOCKED because macOS and Xcode / xcodebuild are unavailable on Linux.',
+        status: 'BLOCKED',
+        tags: ['IOS'],
+        viewport: 'Native iOS'
+      }
+    ];
+
+    let activeFilter = 'ALL';
+
+    function toggleTheme() {
+      const html = document.documentElement;
+      html.classList.toggle('dark');
+      html.classList.toggle('light');
+      updateTexts();
+    }
+
+    function toggleLang() {
+      const html = document.documentElement;
+      const isRtl = html.dir === 'rtl';
+      html.dir = isRtl ? 'ltr' : 'rtl';
+      html.lang = isRtl ? 'en' : 'ar';
+      document.getElementById('dirBtn').textContent = isRtl ? 'العربية (RTL)' : 'English (LTR)';
+      renderFilters();
+      renderGallery();
+      updateTexts();
+    }
+
+    function updateTexts() {
+      const isEn = document.documentElement.dir === 'ltr';
+      document.querySelectorAll('[data-ar]').forEach((el) => {
+        el.textContent = isEn ? el.dataset.en : el.dataset.ar;
+      });
+    }
+
+    function renderFilters() {
+      const isEn = document.documentElement.dir === 'ltr';
+      const wrap = document.getElementById('filters');
+      wrap.innerHTML = '';
+      FILTERS.forEach((f) => {
+        const btn = document.createElement('button');
+        btn.className = 'filter-tab' + (activeFilter === f.id ? ' active' : '');
+        btn.textContent = isEn ? f.en : f.ar;
+        btn.onclick = () => {
+          activeFilter = f.id;
+          renderFilters();
+          renderGallery();
+        };
+        wrap.appendChild(btn);
+      });
+    }
+
+    function openLightbox(src, title) {
+      document.getElementById('lbTitle').textContent = title;
+      document.getElementById('lbImg').src = src;
+      document.getElementById('lightbox').showModal();
+    }
+
+    function renderGallery() {
+      const isEn = document.documentElement.dir === 'ltr';
+      const grid = document.getElementById('gallery');
+      grid.innerHTML = '';
+      const filtered = activeFilter === 'ALL'
+        ? ITEMS
+        : ITEMS.filter((item) => item.tags.includes(activeFilter));
+
+      filtered.forEach((item) => {
+        const card = document.createElement('article');
+        card.className = 'card';
+
+        const title = isEn ? item.titleEn : item.titleAr;
+        const desc = isEn ? item.descEn : item.descAr;
+        const statusClass = item.status.replace(/\s+/g, '_');
+
+        let mediaHtml = '';
+        if (item.blocked) {
+          mediaHtml = `
+            <div class="blocked-box">
+              <span class="badge BLOCKED">BLOCKED (Environment SDK Absent)</span>
+              <strong>${title}</strong>
+              <span>${isEn ? 'Requires Android SDK / macOS Xcode / GitHub Actions runner.' : 'يتطلب توفر Android SDK / macOS Xcode أو التشغيل عبر GitHub Actions.'}</span>
+            </div>
+          `;
+        } else {
+          mediaHtml = `
+            <div class="thumb-wrap ${item.mobile ? 'mobile-thumb' : ''}" onclick="openLightbox('${item.src}', '${title.replace(/'/g, "\\'")}')">
+              <img src="${item.src}" alt="${title}" loading="lazy" />
+            </div>
+          `;
+        }
+
+        const chips = [item.viewport, ...item.tags.slice(0, 3)]
+          .map((t) => `<span class="chip">${t}</span>`)
+          .join('');
+
+        card.innerHTML = `
+          ${mediaHtml}
+          <div class="card-body">
+            <div class="card-head">
+              <h3 class="card-title">${title}</h3>
+              <span class="badge ${statusClass}">${item.status}</span>
+            </div>
+            <p class="desc">${desc}</p>
+            <div class="meta">${chips}</div>
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+    }
+
+    renderFilters();
+    renderGallery();
+  </script>
+</body>
+</html>

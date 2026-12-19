@@ -214,36 +214,81 @@ export default function DesktopApp() {
     }
 
     const wsBase = serverUrl.replace(/^http/i, 'ws');
-    const ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}`);
-    wsRef.current = ws;
+    let closed = false;
+    let socket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let hasConnectedOnce = false;
+    const seenEventIds = new Set<string>();
 
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data) as { event?: string; payload?: Record<string, unknown> };
-        const bridge = window.wesalDesktop || window.mawasilDesktop;
-        if (msg.event === 'order:created') {
-          bridge?.notify(t('طلب جديد في وِصَال', 'New WESAL Order'), String(msg.payload?.orderNumber || ''));
-          setWsTick((n) => n + 1);
-        } else if (
-          msg.event === 'order:status_changed' ||
-          msg.event === 'driver:location_updated' ||
-          msg.event === 'order:reassigned' ||
-          msg.event === 'order:message_created' ||
-          msg.event === 'kyc:updated' ||
-          msg.event === 'catalog:updated' ||
-          msg.event === 'notification:created'
-        ) {
+    const connect = () => {
+      if (closed) return;
+      socket = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}`);
+      wsRef.current = socket;
+
+      socket.onopen = () => {
+        setWsConnected(true);
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+        if (hasConnectedOnce) {
           setWsTick((n) => n + 1);
         }
-      } catch {
-        // Ignore malformed WS frame
-      }
+        hasConnectedOnce = true;
+      };
+      socket.onclose = () => {
+        setWsConnected(false);
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!closed) {
+          retryTimer = setTimeout(connect, 3000);
+        }
+      };
+      socket.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data) as { event?: string; eventId?: string; payload?: Record<string, unknown> };
+          if (!msg.event || msg.event === 'connected' || msg.event === 'pong' || msg.event === 'resync:ack') return;
+          if (msg.eventId) {
+            if (seenEventIds.has(msg.eventId)) return;
+            seenEventIds.add(msg.eventId);
+            if (seenEventIds.size > 250) {
+              const first = seenEventIds.values().next().value;
+              if (first) seenEventIds.delete(first);
+            }
+          }
+          const bridge = window.wesalDesktop || window.mawasilDesktop;
+          if (msg.event === 'order:created') {
+            bridge?.notify(t('طلب جديد في وِصَال', 'New WESAL Order'), String(msg.payload?.orderNumber || ''));
+            setWsTick((n) => n + 1);
+          } else if (
+            msg.event === 'order:status_changed' ||
+            msg.event === 'driver:location_updated' ||
+            msg.event === 'order:reassigned' ||
+            msg.event === 'order:message_created' ||
+            msg.event === 'kyc:updated' ||
+            msg.event === 'catalog:updated' ||
+            msg.event === 'notification:created'
+          ) {
+            setWsTick((n) => n + 1);
+          }
+        } catch {
+          // Ignore malformed WS frame
+        }
+      };
     };
 
+    connect();
+
     return () => {
-      ws.close();
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      socket?.close();
       wsRef.current = null;
     };
   }, [token, serverUrl, t]);

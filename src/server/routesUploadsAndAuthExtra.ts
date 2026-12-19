@@ -24,7 +24,8 @@ import {
   users,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
-import { hashOneTimeToken, hashPassword, setSessionCookie, signSessionToken } from './authTokens.ts';
+import { clearSessionCookie, hashOneTimeToken, hashPassword, setSessionCookie, signSessionToken, verifyPassword } from './authTokens.ts';
+import { dispatchSmsOtp, dispatchSmtpEmail, isSmsConfigured, isSmtpConfigured } from './externalProviders.ts';
 import { wsHub } from './wsHub.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -105,6 +106,106 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       return;
     }
     res.json({ session: updated });
+  });
+
+  // 1a. Self-service account deactivation & anonymization (safe GDPR/App-Store compliance)
+  router.delete('/auth/account', requireAuth, async (req: AuthRequest, res) => {
+    const authUser = req.authUser!;
+    if (authUser.roleCode === 'SUPER_ADMIN') {
+      res.status(403).json({
+        error: 'Super Admin accounts cannot be self-deleted',
+        errorAr: 'لا يمكن حذف حساب مدير النظام الأعلى ذاتياً.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { password?: string; confirmText?: string };
+    const [dbUser] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
+    if (!dbUser || !dbUser.isActive) {
+      res.status(404).json({ error: 'Account not found', errorAr: 'الحساب غير موجود' });
+      return;
+    }
+
+    const confirmedByWord = String(body.confirmText || '').trim().toUpperCase() === 'DELETE';
+    const confirmedByPass = Boolean(body.password && dbUser.passwordHash && (await verifyPassword(body.password, dbUser.passwordHash)));
+    if (!confirmedByWord && !confirmedByPass) {
+      res.status(400).json({
+        error: 'Please enter your current password or type DELETE to confirm account deletion',
+        errorAr: 'يرجى إدخال كلمة المرور الحالية أو كتابة DELETE لتأكيد حذف الحساب.',
+      });
+      return;
+    }
+
+    const activeStatuses = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'COURIER_ASSIGNED', 'PICKED_UP', 'ON_THE_WAY'] as const;
+    if (authUser.roleCode === 'CUSTOMER') {
+      const [cust] = await db.select().from(customers).where(eq(customers.userId, authUser.id)).limit(1);
+      if (cust) {
+        const active = await db
+          .select({ id: orders.id })
+          .from(orders)
+          .where(and(eq(orders.customerId, cust.id), inArray(orders.status, [...activeStatuses])))
+          .limit(1);
+        if (active[0]) {
+          res.status(409).json({
+            error: 'Cannot delete account while you have active orders',
+            errorAr: 'لا يمكن حذف الحساب أثناء وجود طلبات جارية. انتظر حتى اكتمالها أو إلغائها.',
+          });
+          return;
+        }
+      }
+    }
+    if (authUser.roleCode === 'DRIVER') {
+      const [drv] = await db.select().from(drivers).where(eq(drivers.userId, authUser.id)).limit(1);
+      if (drv) {
+        const active = await db
+          .select({ id: orders.id })
+          .from(orders)
+          .where(and(eq(orders.driverId, drv.id), inArray(orders.status, [...activeStatuses])))
+          .limit(1);
+        if (active[0]) {
+          res.status(409).json({
+            error: 'Cannot delete account while you have active deliveries',
+            errorAr: 'لا يمكن حذف الحساب أثناء وجود مهام توصيل جارية.',
+          });
+          return;
+        }
+        await db.update(drivers).set({ isOnline: false }).where(eq(drivers.id, drv.id));
+      }
+    }
+
+    const now = new Date();
+    const anonSuffix = `${authUser.id}-${Date.now().toString(36)}`;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          isActive: false,
+          fullName: 'حساب محذوف',
+          email: `deleted-${anonSuffix}@deleted.wesal.local`,
+          phone: null,
+          passwordHash: await hashPassword(crypto.randomBytes(24).toString('hex')),
+          updatedAt: now,
+        })
+        .where(eq(users.id, authUser.id));
+      await tx
+        .update(sessions)
+        .set({ revokedAt: now })
+        .where(and(eq(sessions.userId, authUser.id), sql`${sessions.revokedAt} IS NULL`));
+      await tx
+        .update(biometricCredentials)
+        .set({ isActive: false })
+        .where(eq(biometricCredentials.userId, authUser.id));
+      await tx.insert(auditLogs).values({
+        actorUserId: authUser.id,
+        action: 'ACCOUNT_DELETED',
+        entityType: 'USER',
+        entityId: String(authUser.id),
+        metadataJson: { roleCode: authUser.roleCode, method: confirmedByPass ? 'PASSWORD' : 'CONFIRM_TEXT' },
+      });
+    });
+
+    clearSessionCookie(res);
+    res.json({ ok: true, deletedAt: now.toISOString() });
   });
 
   // 1b. Biometric Device Credentials (Real hardware biometric auth + 30-day session renewal)
@@ -418,8 +519,9 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
           : inArray(users.phone, candidateList);
       [user] = await db.select().from(users).where(whereClause).limit(1);
     }
-    const smtpConfigured = Boolean(process.env['SMTP_HOST']?.trim());
+    const smtpConfigured = isSmtpConfigured();
     let hasBiometricDevice = false;
+    let emailDispatched = false;
 
     if (user) {
       const rawToken = crypto.randomBytes(24).toString('hex');
@@ -437,7 +539,23 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         .limit(1);
       hasBiometricDevice = bioRows.length > 0;
 
-      if (!smtpConfigured) {
+      if (smtpConfigured) {
+        const smtpResult = await dispatchSmtpEmail({
+          to: user.email,
+          subject: 'رمز استعادة كلمة المرور — وِصَال | WESAL',
+          text: [
+            `مرحباً ${user.fullName}،`,
+            '',
+            `رمز إعادة تعيين كلمة المرور لحسابك في منظومة وِصَال هو:`,
+            rawToken,
+            '',
+            'الرمز صالح لمدة 30 دقيقة. إذا لم تطلب هذا الإجراء يرجى تجاهل الرسالة.',
+          ].join('\n'),
+        });
+        emailDispatched = smtpResult.sent;
+      }
+
+      if (!emailDispatched) {
         await db.insert(supportTickets).values({
           userId: user.id,
           contactName: user.fullName,
@@ -454,14 +572,15 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
     res.json({
       ok: true,
       deliveryConfigured: smtpConfigured,
+      emailDispatched,
       hasBiometricDevice,
-      messageAr: smtpConfigured
-        ? 'إذا كان البريد مسجلاً، تم إرسال رمز إعادة تعيين كلمة المرور.'
+      messageAr: smtpConfigured && emailDispatched
+        ? 'تم إرسال رمز إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.'
         : hasBiometricDevice
           ? 'تم تسجيل طلب الاستعادة لدى الدعم الفني. يمكنك أيضاً إعادة التعيين فوراً عبر زر البصمة إذا كان مفعلاً على هذا الجهاز.'
           : 'تم تسجيل طلب استعادة الحساب لدى فريق الدعم الفني تلقائياً للمراجعة الفورية، وإذا كنت مفعّلاً للبصمة على جهازك يمكنك الاستعادة بالبصمة.',
-      messageEn: smtpConfigured
-        ? 'If the account exists, a password reset code has been dispatched.'
+      messageEn: smtpConfigured && emailDispatched
+        ? 'A password reset code has been dispatched to your email address.'
         : 'Recovery ticket logged for support review. You can also reset immediately if biometrics is enrolled on this device.',
     });
   });
@@ -517,8 +636,7 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       return;
     }
 
-    const smsConfigured = Boolean(process.env['SMS_API_KEY']?.trim());
-    if (!smsConfigured) {
+    if (!isSmsConfigured()) {
       res.status(501).json({
         providerConfigured: false,
         error: 'SMS OTP provider is not configured on this server',
@@ -536,7 +654,19 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       expiresAt: new Date(Date.now() + 10 * 60_000),
     });
 
-    res.json({ ok: true, providerConfigured: true, expiresInSeconds: 600 });
+    const smsResult = await dispatchSmsOtp({ phone, code });
+    if (!smsResult.sent) {
+      res.status(502).json({
+        providerConfigured: true,
+        sent: false,
+        provider: smsResult.provider,
+        error: smsResult.error || 'Failed to dispatch SMS OTP via configured provider',
+        errorAr: 'تعذر إرسال رسالة التحقق عبر مزود SMS المهيأ',
+      });
+      return;
+    }
+
+    res.json({ ok: true, providerConfigured: true, sent: true, provider: smsResult.provider, expiresInSeconds: 600 });
   });
 
   router.post('/auth/otp/verify', requireAuth, async (req: AuthRequest, res) => {

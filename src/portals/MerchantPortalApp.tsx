@@ -7,12 +7,15 @@ import {
   ChefHat,
   FileCheck2,
   LogOut,
+  Menu,
   MessageSquare,
+  Moon,
   Package,
   Plus,
   Printer,
   Settings,
   ShoppingBag,
+  Sun,
   Tag,
   Trash2,
   Upload,
@@ -62,7 +65,19 @@ function playKdsAlertSound() {
 }
 
 export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: MerchantTab }) {
-  const [lang, setLang] = useState<Lang>('ar');
+  const [lang, setLang] = useState<Lang>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_lang') === 'en' ? 'en' : 'ar';
+    }
+    return 'ar';
+  });
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [tab, setTab] = useState<MerchantTab>(initialTab);
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -180,7 +195,21 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem('wesal_lang', lang);
+    } catch {
+      // ignore
+    }
   }, [lang, isAr]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('wesal_theme', themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
 
   const loadMerchantWorkspace = useCallback(async () => {
     try {
@@ -350,20 +379,28 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
+      <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col justify-between p-6 transition-colors">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</span>
-          <div className="flex items-center gap-4 text-xs">
-            <a href="/" className="text-stone-300 hover:text-white">
+          <span className="text-xl font-bold text-[#101216] dark:text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</span>
+          <div className="flex items-center gap-3 text-xs">
+            <a href="/" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
               {t('موقع العملاء', 'Customer Website')}
             </a>
-            <a href="/company" className="text-stone-300 hover:text-white">
-              {t('الشركة', 'Company')}
+            <a href="/admin" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+              {t('بوابة الإدارة', 'Admin Portal')}
             </a>
             <button
               type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={t('تبديل المظهر', 'Toggle theme')}
+              className="p-2 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
               onClick={() => setLang(isAr ? 'en' : 'ar')}
-              className="px-3 py-1.5 rounded border border-stone-700 cursor-pointer"
+              className="px-3 py-1.5 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer"
             >
               {isAr ? 'English' : 'العربية'}
             </button>
@@ -497,8 +534,9 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   ];
 
   return (
-    <div className="min-h-screen bg-[#F7F6F3] text-[#141519] flex flex-col lg:flex-row">
-      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0 print:hidden">
+    <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col lg:flex-row transition-colors">
+      {!sidebarCollapsed && (
+      <aside className="lg:w-64 bg-[#101216] text-[#F8FAFC] p-5 flex flex-col justify-between shrink-0 print:hidden border-e border-[#2A313C]">
         <div className="space-y-6">
           <div>
             <div className="text-lg font-bold text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</div>
@@ -511,7 +549,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             <select
               value={selectedStoreId ?? storeData?.store?.id ?? ''}
               onChange={(e) => setSelectedStoreId(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-lg bg-[#1A1C22] border border-stone-700 text-xs text-white"
+              className="w-full px-3 py-2 rounded-lg bg-[#171B21] border border-[#2A313C] text-xs text-white"
             >
               {(storeData?.stores ?? []).map((st) => (
                 <option key={st.id} value={st.id}>
@@ -522,7 +560,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             <button
               type="button"
               onClick={() => setBranchModalOpen(true)}
-              className="w-full py-1.5 rounded-lg border border-stone-700 text-[11px] text-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
+              className="w-full py-1.5 rounded-lg border border-[#2A313C] text-[11px] text-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
             >
               <Building2 className="w-3.5 h-3.5" />
               <span>{t('إضافة فرع / متجر جديد', 'New Branch / Store')}</span>
@@ -536,7 +574,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 type="button"
                 onClick={() => setTab(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                  tab === item.id ? 'bg-[#C59B27] text-[#0D0E11] font-bold' : 'text-stone-300 hover:bg-white/10'
+                  tab === item.id ? 'bg-[#D4AF37] text-[#101216] font-bold' : 'text-stone-300 hover:bg-white/10'
                 }`}
               >
                 {item.icon}
@@ -546,10 +584,23 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           </nav>
         </div>
 
-        <div className="space-y-2 pt-6 border-t border-stone-800 text-xs">
-          <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="w-full py-2 rounded border border-stone-700 cursor-pointer">
-            {isAr ? 'English' : 'العربية'}
-          </button>
+        <div className="space-y-2 pt-6 border-t border-[#2A313C] text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="py-2 rounded border border-[#2A313C] flex items-center justify-center gap-1 cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{themeMode === 'dark' ? t('نهاري', 'Light') : t('ليلي', 'Dark')}</span>
+            </button>
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="py-2 rounded border border-[#2A313C] cursor-pointer">
+              {isAr ? 'EN' : 'عربي'}
+            </button>
+          </div>
+          <a href="/" className="w-full py-2 rounded border border-[#2A313C] flex items-center justify-center text-stone-300 hover:text-white">
+            {t('واجهة المتجر', 'Storefront')}
+          </a>
           <button
             type="button"
             onClick={handleLogout}
@@ -560,8 +611,20 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           </button>
         </div>
       </aside>
+      )}
 
       <main className="flex-1 p-6 sm:p-8 space-y-6 overflow-y-auto print:hidden">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+          >
+            <Menu className="w-4 h-4 text-[#D4AF37]" />
+            <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
+          </button>
+          <span className="text-xs font-mono text-[#697386] dark:text-[#A7B0BE]">{currency}</span>
+        </div>
         {storeData?.merchant?.verificationStatus === 'PENDING' && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm">
             {t(

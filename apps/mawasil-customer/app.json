@@ -19,7 +19,6 @@
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة منك في تطبيق وِصَال للعملاء.",
         "NSFaceIDUsageDescription": "لتسجيل الدخول السريع وتأكيد تعديلات الحساب الحساسة باستخدام بصمة الوجه أو الإصبع.",
-        "NSPhotoLibraryUsageDescription": "لإرفاق الصور عند فتح تذكرة دعم أو متابعة طلب.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -47,14 +46,6 @@
     "plugins": [
       "expo-font",
       "expo-secure-store",
-      [
-        "expo-image-picker",
-        {
-          "photosPermission": "اسمح لتطبيق وِصَال للعملاء باختيار صور لتذاكر الدعم أو متابعة الطلبات.",
-          "cameraPermission": "اسمح لتطبيق وِصَال للعملاء باستخدام الكاميرا عند إرفاق صورة دعم.",
-          "microphonePermission": false
-        }
-      ],
       [
         "expo-local-authentication",
         {

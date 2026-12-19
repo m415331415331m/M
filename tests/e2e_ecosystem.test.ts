@@ -1115,6 +1115,65 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       200,
     );
     assert.equal((await api('/api/customer/orders', { token: custBToken })).status, 401, 'Revoked session must fail with 401 immediately');
+
+    // 11. Loyalty Points, Atomic Notifications Read-All & Safe Account Deletion
+    const loyaltyRes = await api<{ loyaltyPoints: number; tier: string; history: Array<{ orderId: number; pointsEarned: number }> }>(
+      '/api/customer/loyalty',
+      { token: custAToken },
+    );
+    assert.equal(loyaltyRes.status, 200);
+    assert.equal(loyaltyRes.data.loyaltyPoints >= 10, true, 'Delivered order must accrue >=10 loyalty points');
+    assert.ok(['BRONZE', 'SILVER', 'GOLD', 'PLATINUM'].includes(loyaltyRes.data.tier));
+    assert.equal(loyaltyRes.data.history.some((h) => h.orderId === orderId && h.pointsEarned === 10), true);
+
+    const readAllRes = await api<{ ok: boolean; updatedCount: number }>('/api/notifications/read-all', {
+      method: 'POST',
+      token: drvToken,
+    });
+    assert.equal(readAllRes.status, 200);
+    assert.equal(readAllRes.data.ok, true);
+
+    const delMissingConfirm = await api('/api/auth/account', {
+      method: 'DELETE',
+      token: custAToken,
+      body: {},
+    });
+    assert.equal(delMissingConfirm.status, 400, 'Account deletion without password or DELETE confirmation must fail with 400');
+
+    const delWithActiveOrder = await api('/api/auth/account', {
+      method: 'DELETE',
+      token: custAToken,
+      body: { confirmText: 'DELETE' },
+    });
+    assert.equal(delWithActiveOrder.status, 409, 'Account deletion MUST be blocked with 409 when customer has active orders');
+
+    const custCReg = await api<{ token: string; user: { id: number } }>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        email: `e2e-cust-c-${suffix}@mawasil.test`,
+        password: 'Password123!',
+        fullName: 'عميل حذف اختباري',
+        role: 'CUSTOMER',
+      },
+    });
+    assert.equal(custCReg.status, 201);
+    createdUserIds.push(custCReg.data.user.id);
+    const [custCRow] = await db.select().from(customers).where(eq(customers.userId, custCReg.data.user.id)).limit(1);
+    if (custCRow) createdCustomerIds.push(custCRow.id);
+
+    const delOk = await api<{ ok: boolean; deletedAt: string }>('/api/auth/account', {
+      method: 'DELETE',
+      token: custCReg.data.token,
+      body: { confirmText: 'DELETE' },
+    });
+    assert.equal(delOk.status, 200);
+    assert.equal(delOk.data.ok, true);
+    assert.equal((await api('/api/customer/orders', { token: custCReg.data.token })).status, 401, 'Deleted account token must fail with 401 immediately');
+    const [deletedAudit] = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.actorUserId, custCReg.data.user.id));
+    assert.ok(deletedAudit, 'Account deletion must leave an audit_logs entry');
   } finally {
     wsAdmin?.close();
     wsCustB?.close();

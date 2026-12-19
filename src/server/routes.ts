@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   addresses,
@@ -69,6 +69,7 @@ import {
 import { registerSysAdminRoutes } from './routesSysAdmin.ts';
 import { registerUploadsAndExtraAuthRoutes } from './routesUploadsAndAuthExtra.ts';
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
+import { dispatchFcmPushToUsers } from './externalProviders.ts';
 
 function parsePositiveId(raw: string | undefined): number | null {
   const num = Number(raw);
@@ -1786,6 +1787,15 @@ export function createApiRouter() {
       { storeId: store.id, userIds: [authUser.id] },
     );
 
+    if (merchant.ownerUserId) {
+      void dispatchFcmPushToUsers({
+        userIds: [merchant.ownerUserId],
+        title: `طلب جديد ${createdOrder.orderNumber}`,
+        body: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(0)} ${symAr} بانتظار المراجعة.`,
+        data: { type: 'ORDER', orderId: createdOrder.id },
+      }).catch(() => {});
+    }
+
     res.status(201).json({ order: createdOrder, pricing });
   });
 
@@ -2094,6 +2104,15 @@ export function createApiRouter() {
       .set({ isRead: true })
       .where(and(eq(notifications.id, id), eq(notifications.userId, req.authUser!.id)));
     res.json({ ok: true });
+  });
+
+  router.post('/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
+    const updated = await db
+      .update(notifications)
+      .set({ isRead: true })
+      .where(and(eq(notifications.userId, req.authUser!.id), eq(notifications.isRead, false)))
+      .returning({ id: notifications.id });
+    res.json({ ok: true, updatedCount: updated.length });
   });
 
   router.get('/support/tickets', requireAuth, async (req: AuthRequest, res) => {
@@ -2832,6 +2851,14 @@ export function createApiRouter() {
     }
 
     const [custUserRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, order.customerId)).limit(1);
+    if (custUserRow?.userId) {
+      void dispatchFcmPushToUsers({
+        userIds: [custUserRow.userId],
+        title: `تحديث الطلب ${updated.orderNumber}`,
+        body: options.note,
+        data: { type: 'ORDER', orderId: updated.id, status: updated.status },
+      }).catch(() => {});
+    }
     wsHub.broadcast(
       'order:status_changed',
       {
@@ -3253,66 +3280,122 @@ export function createApiRouter() {
       }
 
       const result = await db.transaction(async (tx) => {
-        const [offer] = await tx
+        const now = new Date();
+        // 1. Read offer without taking row locks first to establish canonical lock ordering (orders -> driver_assignments)
+        const [offerRow] = await tx
           .select()
           .from(driverAssignments)
-          .where(and(eq(driverAssignments.id, assignmentId), eq(driverAssignments.driverId, drv.id)))
+          .where(
+            and(
+              eq(driverAssignments.id, assignmentId),
+              eq(driverAssignments.driverId, drv.id),
+              eq(driverAssignments.status, 'OFFERED'),
+              sql`${driverAssignments.expiresAt} > ${now}`,
+            ),
+          )
           .limit(1);
 
-        if (!offer || offer.status !== 'OFFERED' || offer.expiresAt.getTime() < Date.now()) {
+        if (!offerRow) {
           return { error: 'Offer is expired or no longer available', status: 409 as const };
         }
 
-        const [order] = await tx.select().from(orders).where(eq(orders.id, offer.orderId)).limit(1);
-        if (!order || order.status !== 'READY_FOR_PICKUP' || order.driverId !== null) {
-          return { error: 'Order already claimed by another driver', status: 409 as const };
-        }
-
-        await tx
-          .update(driverAssignments)
-          .set({ status: 'ACCEPTED', respondedAt: new Date() })
-          .where(eq(driverAssignments.id, offer.id));
-
+        // 2. Atomically bind driver to order ONLY while status is READY_FOR_PICKUP and driverId IS NULL
         const [updatedOrder] = await tx
           .update(orders)
           .set({
             driverId: drv.id,
             status: 'COURIER_ASSIGNED',
-            updatedAt: new Date(),
+            updatedAt: now,
           })
-          .where(eq(orders.id, order.id))
+          .where(
+            and(
+              eq(orders.id, offerRow.orderId),
+              eq(orders.status, 'READY_FOR_PICKUP'),
+              isNull(orders.driverId),
+            ),
+          )
           .returning();
 
+        if (!updatedOrder) {
+          return { error: 'Order already claimed by another driver', status: 409 as const };
+        }
+
+        // 3. Mark winning offer ACCEPTED while still OFFERED
+        const [claimedOffer] = await tx
+          .update(driverAssignments)
+          .set({ status: 'ACCEPTED', respondedAt: now })
+          .where(
+            and(
+              eq(driverAssignments.id, assignmentId),
+              eq(driverAssignments.driverId, drv.id),
+              eq(driverAssignments.status, 'OFFERED'),
+            ),
+          )
+          .returning();
+
+        if (!claimedOffer) {
+          throw new Error('ORDER_ALREADY_CLAIMED');
+        }
+
+        // 3. Cancel any competing sibling OFFERED offers on the same order
+        const cancelledSiblings = await tx
+          .update(driverAssignments)
+          .set({ status: 'EXPIRED', respondedAt: now })
+          .where(
+            and(
+              eq(driverAssignments.orderId, updatedOrder.id),
+              ne(driverAssignments.id, claimedOffer.id),
+              eq(driverAssignments.status, 'OFFERED'),
+            ),
+          )
+          .returning({ id: driverAssignments.id, driverId: driverAssignments.driverId });
+
         await tx.insert(statusHistory).values({
-          orderId: order.id,
-          fromStatus: order.status,
+          orderId: updatedOrder.id,
+          fromStatus: 'READY_FOR_PICKUP',
           toStatus: 'COURIER_ASSIGNED',
           changedByUserId: req.authUser!.id,
           changedByRole: 'DRIVER',
           note: `تم قبول مهمة التوصيل من المندوب ${req.authUser!.fullName}`,
         });
 
-        const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+        const [cust] = await tx.select().from(customers).where(eq(customers.id, updatedOrder.customerId)).limit(1);
         if (cust?.userId) {
           await tx.insert(notifications).values({
             userId: cust.userId,
             titleAr: 'تم تعيين المندوب لطلبك',
             titleEn: 'Driver Assigned',
-            bodyAr: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${order.orderNumber}.`,
-            bodyEn: `Driver ${req.authUser!.fullName} is heading to pick up order ${order.orderNumber}.`,
+            bodyAr: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${updatedOrder.orderNumber}.`,
+            bodyEn: `Driver ${req.authUser!.fullName} is heading to pick up order ${updatedOrder.orderNumber}.`,
             type: 'DELIVERY',
           });
         }
 
-        return { order: updatedOrder };
+        return { order: updatedOrder, cancelledSiblings };
+      }).catch((err: Error) => {
+        if (err.message === 'ORDER_ALREADY_CLAIMED') {
+          return { error: 'Order already claimed by another driver', status: 409 as const };
+        }
+        throw err;
       });
 
       if ('error' in result || !result.order) {
-        res.status(result.status ?? 409).json({ error: result.error ?? 'Order claim failed' });
+        res.status(result.status ?? 409).json({
+          error: result.error ?? 'Order claim failed',
+          errorAr: 'عذراً، تم قبول هذا الطلب من مندوب آخر أو انتهت صلاحية العرض.',
+        });
         return;
       }
 
       const [custRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, result.order.customerId)).limit(1);
+      if (custRow?.userId) {
+        void dispatchFcmPushToUsers({
+          userIds: [custRow.userId],
+          title: 'تم تعيين المندوب لطلبك',
+          body: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${result.order.orderNumber}.`,
+          data: { type: 'DELIVERY', orderId: result.order.id },
+        }).catch(() => {});
+      }
       wsHub.broadcast(
         'order:status_changed',
         {
@@ -3328,6 +3411,15 @@ export function createApiRouter() {
           userIds: custRow?.userId ? [custRow.userId] : [],
         },
       );
+      if (Array.isArray(result.cancelledSiblings)) {
+        for (const sib of result.cancelledSiblings) {
+          wsHub.broadcast(
+            'driver:offer_expired',
+            { assignmentId: sib.id, orderId: result.order.id, driverId: sib.driverId },
+            { driverId: sib.driverId },
+          );
+        }
+      }
 
       res.json({ order: result.order });
     },
@@ -3429,6 +3521,15 @@ export function createApiRouter() {
           bodyEn: milestone === 'ARRIVED_AT_CUSTOMER' ? 'Your courier has arrived at your dropoff location.' : 'Your courier arrived at the store for pickup.',
           type: 'DELIVERY',
         });
+      }
+
+      if (cust?.userId) {
+        void dispatchFcmPushToUsers({
+          userIds: [cust.userId],
+          title: milestone === 'ARRIVED_AT_CUSTOMER' ? `المندوب وصل لموقعك — ${order.orderNumber}` : `المندوب وصل للمتجر — ${order.orderNumber}`,
+          body: noteText,
+          data: { type: 'DELIVERY', orderId: order.id, milestone },
+        }).catch(() => {});
       }
 
       wsHub.broadcast(
@@ -3615,6 +3716,14 @@ export function createApiRouter() {
 
       const updated = txResult.order;
       const [custAfter] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
+      if (custAfter?.userId) {
+        void dispatchFcmPushToUsers({
+          userIds: [custAfter.userId],
+          title: `تحديث حالة التوصيل — ${updated.orderNumber}`,
+          body: `أصبحت حالة طلبك الآن: ${updated.status}`,
+          data: { type: 'DELIVERY', orderId: updated.id, status: updated.status },
+        }).catch(() => {});
+      }
       wsHub.broadcast(
         'order:status_changed',
         {
@@ -3782,14 +3891,67 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Invalid user ID' });
       return;
     }
+
+    const [targetRow] = await db
+      .select({ id: users.id, roleCode: roles.code, isActive: users.isActive })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(eq(users.id, targetId))
+      .limit(1);
+
+    if (!targetRow) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
     const body = req.body as { isActive?: boolean; roleCode?: string };
+    const isActorSuperAdmin = req.authUser!.roleCode === 'SUPER_ADMIN';
+
+    if (targetRow.roleCode === 'SUPER_ADMIN' && !isActorSuperAdmin) {
+      res.status(403).json({ error: 'Only SUPER_ADMIN may modify a SUPER_ADMIN account' });
+      return;
+    }
+    if (body.isActive === false && targetId === req.authUser!.id) {
+      res.status(400).json({ error: 'Cannot deactivate your own account', errorAr: 'لا يمكنك تعطيل حسابك النشط' });
+      return;
+    }
+
     const updates: Partial<typeof users.$inferInsert> = { updatedAt: new Date() };
     if (typeof body.isActive === 'boolean') updates.isActive = body.isActive;
     if (body.roleCode) {
-      const [r] = await db.select().from(roles).where(eq(roles.code, body.roleCode.toUpperCase())).limit(1);
-      if (r) updates.roleId = r.id;
+      const normalizedRole = body.roleCode.trim().toUpperCase();
+      if (normalizedRole === 'SUPER_ADMIN' && !isActorSuperAdmin) {
+        res.status(403).json({ error: 'Only SUPER_ADMIN may assign SUPER_ADMIN role' });
+        return;
+      }
+      const [r] = await db.select().from(roles).where(eq(roles.code, normalizedRole)).limit(1);
+      if (!r) {
+        res.status(400).json({ error: `Unknown roleCode: ${normalizedRole}` });
+        return;
+      }
+      updates.roleId = r.id;
     }
-    const [updated] = await db.update(users).set(updates).where(eq(users.id, targetId)).returning();
+
+    const [updated] = await db
+      .update(users)
+      .set(updates)
+      .where(eq(users.id, targetId))
+      .returning({
+        id: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        phone: users.phone,
+        roleId: users.roleId,
+        isActive: users.isActive,
+        preferredLang: users.preferredLang,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
+      });
+
+    if (body.isActive === false) {
+      await db.update(sessions).set({ revokedAt: new Date() }).where(and(eq(sessions.userId, targetId), isNull(sessions.revokedAt)));
+    }
+
     await logAudit(req.authUser!.id, 'USER_UPDATED_BY_ADMIN', 'USER', targetId, updates, req.ip ?? '');
     res.json({ user: updated });
   });

@@ -10,6 +10,7 @@ import {
   users,
 } from '../db/schema.ts';
 import { selectBestDriverForOrder } from '../core/dispatchEngine.ts';
+import { dispatchFcmPushToUsers } from './externalProviders.ts';
 import { wsHub } from './wsHub.ts';
 
 export async function expireStaleOffersForOrder(orderId?: number): Promise<void> {
@@ -197,6 +198,13 @@ async function notifyDriverOffer(
     },
     { driverId, userIds: [driverUserId] },
   );
+
+  void dispatchFcmPushToUsers({
+    userIds: [driverUserId],
+    title: 'عرض مهمة توصيل جديدة — وِصَال',
+    body: `الطلب ${orderNumber} جاهز للاستلام من ${storeNameAr}`,
+    data: { type: 'DISPATCH', orderId, assignmentId },
+  }).catch(() => {});
 }
 
 export async function getDriverLatestOffers(driverId: number) {

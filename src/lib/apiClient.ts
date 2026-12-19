@@ -190,14 +190,33 @@ export async function uploadFileToApi(file: File, entityType = 'GENERAL'): Promi
   });
 }
 
-export function subscribeRealtimeEvents(onEvent: (eventName: string, payload: Record<string, unknown>) => void): () => void {
+export function subscribeRealtimeEvents(
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void,
+  onResync?: () => void,
+): () => void {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const tokenQuery = inMemoryBearerToken ? `?token=${encodeURIComponent(inMemoryBearerToken)}` : '';
   const wsUrl = `${protocol}//${window.location.host}/ws${tokenQuery}`;
   let socket: WebSocket | null = null;
   let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
   let attempt = 0;
+  let hasConnectedOnce = false;
+  const seenEventIds = new Set<string>();
+  const seenOrder: string[] = [];
+
+  const markEventSeen = (id?: string): boolean => {
+    if (!id) return false;
+    if (seenEventIds.has(id)) return true;
+    seenEventIds.add(id);
+    seenOrder.push(id);
+    if (seenOrder.length > 250) {
+      const oldest = seenOrder.shift();
+      if (oldest) seenEventIds.delete(oldest);
+    }
+    return false;
+  };
 
   const connect = () => {
     if (closed) return;
@@ -214,18 +233,38 @@ export function subscribeRealtimeEvents(onEvent: (eventName: string, payload: Re
     }
     socket.onopen = () => {
       attempt = 0;
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, 25_000);
+      if (hasConnectedOnce && onResync) {
+        onResync();
+      }
+      hasConnectedOnce = true;
     };
     socket.onmessage = (msg) => {
       try {
-        const parsed = JSON.parse(msg.data as string) as { event?: string; payload?: Record<string, unknown> };
-        if (parsed.event && parsed.event !== 'connected') {
-          onEvent(parsed.event, parsed.payload ?? {});
+        const parsed = JSON.parse(msg.data as string) as {
+          event?: string;
+          eventId?: string;
+          payload?: Record<string, unknown>;
+        };
+        if (!parsed.event || parsed.event === 'connected' || parsed.event === 'pong' || parsed.event === 'resync:ack') {
+          return;
         }
+        if (markEventSeen(parsed.eventId)) return;
+        onEvent(parsed.event, parsed.payload ?? {});
       } catch {
         // Ignore malformed frame
       }
     };
     socket.onclose = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
       if (!closed) {
         const delay = Math.min(profile.wsMaxRetryMs, computeRetryDelayMs(attempt, profile.wsBaseRetryMs));
         attempt += 1;
@@ -239,6 +278,8 @@ export function subscribeRealtimeEvents(onEvent: (eventName: string, payload: Re
   return () => {
     closed = true;
     if (retryTimer) clearTimeout(retryTimer);
+    if (pingTimer) clearInterval(pingTimer);
     if (socket) socket.close();
   };
 }
+

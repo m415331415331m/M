@@ -55,24 +55,32 @@ export default function App() {
           if (cached && cached.roleCode === 'CUSTOMER' && token) {
             setUser(cached);
           }
+          // Render main UI immediately without blocking on remote network latency
+          setBooting(false);
         }
+
+        // Background non-blocking session verification & zone preload
         if (token) {
-          try {
-            const session = await apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/session');
-            if (session.authenticated && session.user && session.user.roleCode === 'CUSTOMER') {
-              await setCachedUser(JSON.stringify(session.user));
-              if (mounted) setUser(session.user);
-            } else {
-              await setStoredToken(null);
-              await setCachedUser(null);
-              if (mounted) setUser(null);
-            }
-          } catch {
-            // keep cached user if offline while token present
-          }
+          apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/session', { timeoutMs: 5000, retries: 0 })
+            .then(async (session) => {
+              if (session.authenticated && session.user && session.user.roleCode === 'CUSTOMER') {
+                await setCachedUser(JSON.stringify(session.user));
+                if (mounted) setUser(session.user);
+              } else {
+                await setStoredToken(null);
+                await setCachedUser(null);
+                if (mounted) setUser(null);
+              }
+            })
+            .catch(() => {
+              // Keep cached user when offline or on flaky connection
+            });
         }
-        const zRes = await apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones').catch(() => ({ zones: [] }));
-        if (mounted) setZones(zRes.zones ?? []);
+        apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones')
+          .then((zRes) => {
+            if (mounted && zRes.zones?.length) setZones(zRes.zones);
+          })
+          .catch(() => {});
       } finally {
         if (mounted) setBooting(false);
       }

@@ -2,9 +2,59 @@
 @custom-variant dark (&:where(.dark, .dark *));
 @import "leaflet/dist/leaflet.css";
 
+@theme {
+  /* WESAL Unified Design System — Brand Gold */
+  --color-wesal-gold: #D4AF37;
+  --color-wesal-gold-dark: #B8860B;
+  --color-wesal-gold-light: #E6C65A;
+  --color-wesal-gold-soft: #F4E7B2;
+
+  /* Dark Surfaces */
+  --color-wesal-black: #101216;
+  --color-wesal-black-secondary: #171B21;
+  --color-wesal-dark-surface: #1C2128;
+  --color-wesal-dark-elevated: #252C35;
+  --color-wesal-dark-border: #2A313C;
+
+  /* Light Surfaces */
+  --color-wesal-light-bg: #F6F7F9;
+  --color-wesal-light-secondary: #F0F2F5;
+  --color-wesal-light-surface: #FFFFFF;
+  --color-wesal-light-border: #E5E7EB;
+
+  /* Text Hierarchy */
+  --color-wesal-ink: #20242B;
+  --color-wesal-ink-secondary: #697386;
+  --color-wesal-ink-muted: #98A2B3;
+  --color-wesal-dark-ink: #F8FAFC;
+  --color-wesal-dark-ink-secondary: #A7B0BE;
+  --color-wesal-dark-ink-muted: #788394;
+
+  /* Semantic Status */
+  --color-wesal-success: #16A34A;
+  --color-wesal-warning: #D97706;
+  --color-wesal-error: #DC2626;
+  --color-wesal-info: #2563EB;
+
+  /* Border Radii */
+  --radius-btn-sm: 8px;
+  --radius-input: 12px;
+  --radius-card: 16px;
+  --radius-card-lg: 20px;
+  --radius-dialog: 20px;
+  --radius-sheet: 24px;
+}
+
 @layer base {
   html {
-    font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Cairo', 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: #F6F7F9;
+    color: #20242B;
+  }
+
+  html.dark {
+    background-color: #101216;
+    color: #F8FAFC;
   }
 
   html[dir="ltr"] {
@@ -13,11 +63,78 @@
 
   .font-mono,
   .tabular-nums {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Semantic Dark-Mode Harmonization for WESAL Portals (unlayered so it overrides Tailwind utilities) */
+html.dark .wesal-portal .bg-white {
+  background-color: #1C2128;
+  color: #F8FAFC;
+}
+html.dark .wesal-portal .bg-stone-50,
+html.dark .wesal-portal .bg-stone-100,
+html.dark .wesal-portal .bg-\[\#FAF9F7\],
+html.dark .wesal-portal .bg-\[\#F6F7F9\] {
+  background-color: #171B21;
+  color: #F8FAFC;
+}
+html.dark .wesal-portal .text-\[\#0D0E11\],
+html.dark .wesal-portal .text-\[\#141519\],
+html.dark .wesal-portal .text-\[\#20242B\],
+html.dark .wesal-portal .text-stone-900,
+html.dark .wesal-portal .text-stone-800,
+html.dark .wesal-portal .text-stone-700 {
+  color: #F8FAFC;
+}
+html.dark .wesal-portal .text-stone-600,
+html.dark .wesal-portal .text-stone-500,
+html.dark .wesal-portal .text-\[\#697386\] {
+  color: #A7B0BE;
+}
+html.dark .wesal-portal .border-stone-100,
+html.dark .wesal-portal .border-stone-200,
+html.dark .wesal-portal .border-stone-300,
+html.dark .wesal-portal .border-\[\#E5E7EB\] {
+  border-color: #2A313C;
+}
+html.dark .wesal-portal .divide-stone-100 > :not(:last-child),
+html.dark .wesal-portal .divide-stone-200 > :not(:last-child) {
+  border-color: #2A313C;
+}
+html.dark .wesal-portal input:not([type="checkbox"]):not([type="radio"]),
+html.dark .wesal-portal select,
+html.dark .wesal-portal textarea {
+  background-color: #171B21;
+  color: #F8FAFC;
+  border-color: #2A313C;
+}
+html.dark .wesal-portal input::placeholder,
+html.dark .wesal-portal textarea::placeholder {
+  color: #788394;
+}
+html.dark .wesal-portal .bg-\[\#D4AF37\],
+html.dark .wesal-portal .bg-\[\#C59B27\] {
+  color: #101216;
+}
+html.dark .wesal-portal .bg-\[\#0D0E11\] {
+  background-color: #171B21;
+  border: 1px solid #2A313C;
 }
 
 .leaflet-container {
   font-family: inherit;
   z-index: 1;
 }
+

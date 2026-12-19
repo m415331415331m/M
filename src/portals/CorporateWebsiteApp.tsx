@@ -188,9 +188,9 @@ export function CorporateWebsiteApp() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#0D0E11] text-[#141519] dark:text-[#FAF9F7] flex flex-col overflow-x-hidden transition-colors">
+    <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col overflow-x-hidden transition-colors">
       {/* Corporate Header */}
-      <header className="sticky top-0 z-30 bg-[#0D0E11]/95 backdrop-blur text-[#FAF9F7] border-b border-stone-800">
+      <header className="sticky top-0 z-30 bg-[#101216]/95 backdrop-blur text-[#F8FAFC] border-b border-[#2A313C]">
         <div className="max-w-7xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-2 sm:gap-5">
           <a
             href="/company"
@@ -238,7 +238,7 @@ export function CorporateWebsiteApp() {
             </button>
             <a
               href="/"
-              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg bg-[#D4AF37] text-[#0D0E11] text-xs font-bold hover:bg-[#C59B27] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg bg-[#D4AF37] text-[#101216] text-xs font-bold hover:bg-[#C59B27] whitespace-nowrap"
             >
               <span className="sm:hidden">{t('المتجر', 'Storefront')}</span>
               <span className="hidden sm:inline">{t('تصفح المتاجر والطلب', 'Open Storefront')}</span>
@@ -249,14 +249,14 @@ export function CorporateWebsiteApp() {
       </header>
 
       {/* Mobile Compact Navigation */}
-      <div className="lg:hidden w-full max-w-full bg-white border-b border-stone-200 px-3 py-2 overflow-x-auto flex items-center gap-4 text-xs">
+      <div className="lg:hidden w-full max-w-full bg-white dark:bg-[#14171F] border-b border-[#E5E7EB] dark:border-[#2A313C] px-3 py-2 overflow-x-auto flex items-center gap-4 text-xs">
         {navLinks.map((item) => (
           <button
             key={item.route}
             type="button"
             onClick={() => navigateCorp(item.path)}
             className={`whitespace-nowrap shrink-0 py-1 cursor-pointer ${
-              route === item.route ? 'text-[#0D0E11] font-bold border-b-2 border-[#C59B27]' : 'text-stone-600'
+              route === item.route ? 'text-[#20242B] dark:text-[#F8FAFC] font-bold border-b-2 border-[#C59B27]' : 'text-[#697386] dark:text-[#A7B0BE]'
             }`}
           >
             {isAr ? item.ar : item.en}

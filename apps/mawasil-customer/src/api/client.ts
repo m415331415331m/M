@@ -10,6 +10,7 @@ const USER_CACHE_KEY = 'wesal_customer_user_cache';
 const LEGACY_USER_CACHE_KEY = 'mawasil_customer_user_cache';
 const GET_CACHE_PREFIX = 'wesal_cust_get_cache_v1:';
 const OFFLINE_QUEUE_KEY = 'wesal_customer_offline_queue_v1';
+const SWR_FRESH_MS = 45_000;
 
 export type ApiErrorCode = 'OFFLINE' | 'TIMEOUT' | 'UNAUTHORIZED' | 'SERVER' | 'CLIENT';
 
@@ -35,10 +36,35 @@ export interface QueuedOfflineAction {
 let memoryToken: string | null = null;
 let SecureStoreModule: typeof import('expo-secure-store') | null = null;
 const inFlightGets = new Map<string, Promise<unknown>>();
+const memoryGetCache = new Map<string, { data: unknown; timestamp: number }>();
 let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setOnUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorizedHandler = fn;
+}
+
+export function invalidateApiCache(prefix?: string): void {
+  if (!prefix) {
+    memoryGetCache.clear();
+    return;
+  }
+  for (const key of Array.from(memoryGetCache.keys())) {
+    if (key.startsWith(prefix)) memoryGetCache.delete(key);
+  }
+}
+
+export async function readCachedGet<T>(path: string): Promise<T | null> {
+  const mem = memoryGetCache.get(path);
+  if (mem) return mem.data as T;
+  try {
+    const raw = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${path}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as T;
+    memoryGetCache.set(path, { data: parsed, timestamp: Date.now() - SWR_FRESH_MS });
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 async function getSecureStore() {
@@ -98,6 +124,7 @@ export async function getStoredToken(): Promise<string | null> {
 
 export async function setStoredToken(token: string | null): Promise<void> {
   memoryToken = token;
+  if (!token) memoryGetCache.clear();
   try {
     const store = await getSecureStore();
     if (store) {
@@ -148,7 +175,7 @@ export async function getCachedUser<T>(): Promise<T | null> {
 export async function pingServerHealth(): Promise<boolean> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 2500);
     const res = await fetch(`${getApiBaseUrl()}/api/health`, { method: 'GET', signal: controller.signal });
     clearTimeout(timer);
     return res.ok;
@@ -217,8 +244,8 @@ export async function flushOfflineQueue(): Promise<{ flushed: number; remaining:
 }
 
 function sleepWithJitter(attempt: number): Promise<void> {
-  const baseMs = 350 * Math.pow(2, attempt);
-  const jitter = Math.floor(Math.random() * 180);
+  const baseMs = 180 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 90);
   return new Promise((r) => setTimeout(r, baseMs + jitter));
 }
 
@@ -231,18 +258,13 @@ export async function apiRequest<T>(
     idempotencyKey?: string;
     retries?: number;
     useCacheOnOffline?: boolean;
+    swr?: boolean;
   } = {},
 ): Promise<T> {
   const method = (options.method ?? 'GET').toUpperCase();
+  const isCacheableGet = method === 'GET' && !path.startsWith('/api/auth/session');
 
-  if (method === 'GET') {
-    const existing = inFlightGets.get(path);
-    if (existing) {
-      return existing as Promise<T>;
-    }
-  }
-
-  const exec = async (): Promise<T> => {
+  const execNetwork = async (): Promise<T> => {
     const baseUrl = getApiBaseUrl();
     const token = await getStoredToken();
     const headers: Record<string, string> = {
@@ -259,12 +281,12 @@ export async function apiRequest<T>(
     }
 
     const canRetry = method === 'GET' || Boolean(options.idempotencyKey);
-    const maxRetries = canRetry ? Math.min(2, options.retries ?? 2) : 0;
+    const maxRetries = canRetry ? Math.min(2, options.retries ?? 1) : 0;
 
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15000);
+      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 6500);
       try {
         const res = await fetch(`${baseUrl}${path}`, {
           method,
@@ -305,7 +327,13 @@ export async function apiRequest<T>(
         }
 
         if (method === 'GET') {
+          memoryGetCache.set(path, { data, timestamp: Date.now() });
           AsyncStorage.setItem(`${GET_CACHE_PREFIX}${path}`, JSON.stringify(data)).catch(() => {});
+        } else {
+          // Mutating request: clear relevant GET caches so subsequent reads stay accurate
+          invalidateApiCache('/api/customer/');
+          invalidateApiCache('/api/notifications');
+          invalidateApiCache('/api/support/');
         }
         return data as T;
       } catch (err) {
@@ -334,10 +362,14 @@ export async function apiRequest<T>(
     }
 
     if (method === 'GET' && options.useCacheOnOffline !== false) {
+      const mem = memoryGetCache.get(path);
+      if (mem) return mem.data as T;
       try {
         const cached = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${path}`);
         if (cached) {
-          return JSON.parse(cached) as T;
+          const parsed = JSON.parse(cached) as T;
+          memoryGetCache.set(path, { data: parsed, timestamp: Date.now() });
+          return parsed;
         }
       } catch {
         // ignore cache read error
@@ -348,10 +380,122 @@ export async function apiRequest<T>(
   };
 
   if (method === 'GET') {
-    const p = exec().finally(() => inFlightGets.delete(path));
+    if (isCacheableGet && options.swr !== false) {
+      const mem = memoryGetCache.get(path);
+      if (mem) {
+        if (Date.now() - mem.timestamp > SWR_FRESH_MS && !inFlightGets.has(path)) {
+          const bg = execNetwork().finally(() => inFlightGets.delete(path));
+          inFlightGets.set(path, bg);
+          bg.catch(() => {});
+        }
+        return mem.data as T;
+      }
+    }
+
+    const existing = inFlightGets.get(path);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+
+    const p = execNetwork().finally(() => inFlightGets.delete(path));
     inFlightGets.set(path, p);
     return p;
   }
 
-  return exec();
+  return execNetwork();
 }
+
+export function subscribeRealtimeEvents(
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void,
+  onResync?: () => void,
+): () => void {
+  let socket: WebSocket | null = null;
+  let closed = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let attempt = 0;
+  let hasConnectedOnce = false;
+  const seenEventIds = new Set<string>();
+  const seenOrder: string[] = [];
+
+  const markEventSeen = (id?: string): boolean => {
+    if (!id) return false;
+    if (seenEventIds.has(id)) return true;
+    seenEventIds.add(id);
+    seenOrder.push(id);
+    if (seenOrder.length > 250) {
+      const oldest = seenOrder.shift();
+      if (oldest) seenEventIds.delete(oldest);
+    }
+    return false;
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    const token = await getStoredToken();
+    if (!token || closed) return;
+
+    const wsBase = getApiBaseUrl().replace(/^http/i, 'ws');
+    const wsUrl = `${wsBase}/ws?token=${encodeURIComponent(token)}`;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      const delay = Math.min(30_000, 2000 * Math.pow(2, attempt));
+      attempt += 1;
+      retryTimer = setTimeout(() => void connect(), delay);
+      return;
+    }
+
+    socket.onopen = () => {
+      attempt = 0;
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, 25_000);
+      if (hasConnectedOnce && onResync) {
+        onResync();
+      }
+      hasConnectedOnce = true;
+    };
+    socket.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(String(evt.data || '{}')) as {
+          event?: string;
+          eventId?: string;
+          payload?: Record<string, unknown>;
+        };
+        if (!parsed.event || parsed.event === 'connected' || parsed.event === 'pong' || parsed.event === 'resync:ack') {
+          return;
+        }
+        if (markEventSeen(parsed.eventId)) return;
+        onEvent(parsed.event, parsed.payload ?? {});
+      } catch {
+        // Ignore malformed WS frame
+      }
+    };
+    socket.onclose = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (!closed) {
+        const delay = Math.min(30_000, 2000 * Math.pow(2, attempt));
+        attempt += 1;
+        retryTimer = setTimeout(() => void connect(), delay);
+      }
+    };
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (pingTimer) clearInterval(pingTimer);
+    if (socket) socket.close();
+  };
+}
+
+

@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import {
   ApiError,
@@ -22,7 +23,9 @@ import {
   enqueueOfflineAction,
   flushOfflineQueue,
   getOfflineQueueCount,
+  invalidateApiCache,
   pingServerHealth,
+  subscribeRealtimeEvents,
 } from '../api/client';
 import {
   authenticateWithDeviceBiometrics,
@@ -90,6 +93,9 @@ const STATUS_AR: Record<string, string> = {
   PICKED_UP: 'تم استلام الطلب من المتجر',
   ON_THE_WAY: 'في الطريق إليك',
   DELIVERED: 'تم التسليم بنجاح',
+  FAILED: 'تعذر التسليم',
+  REFUND_PENDING: 'بانتظار الاسترداد',
+  REFUNDED: 'تم الاسترداد',
   CANCELLED: 'ملغي',
   REJECTED: 'مرفوض',
 };
@@ -115,7 +121,6 @@ export function CustomerWorkspace({
   const [serverOnline, setServerOnline] = useState(true);
   const [queuedCount, setQueuedCount] = useState(0);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
 
   const [zones, setZones] = useState<DeliveryZone[]>([]);
@@ -179,6 +184,11 @@ export function CustomerWorkspace({
   const [walletTxs, setWalletTxs] = useState<WalletTransaction[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [loyalty, setLoyalty] = useState<{ loyaltyPoints: number; tier: string; nextTierAt: number | null; pointsToNextTier: number } | null>(null);
+  const [sessionsList, setSessionsList] = useState<Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }>>([]);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [bioAvail, setBioAvail] = useState<BiometricAvailability | null>(null);
 
   const [activeOrderModal, setActiveOrderModal] = useState<OrderRecord | null>(null);
@@ -245,16 +255,19 @@ export function CustomerWorkspace({
       setNotifications([]);
       return;
     }
-    const [addrRes, favRes, ordRes, walRes, tktRes, notifRes, bio] = await Promise.all([
+    const [addrRes, favRes, ordRes, walRes, tktRes, notifRes, loyRes, sessRes, bio] = await Promise.all([
       apiRequest<{ addresses: CustomerAddress[] }>('/api/customer/addresses').catch(() => ({ addresses: [] })),
       apiRequest<{ favorites: StoreItem[] }>('/api/customer/favorites').catch(() => ({ favorites: [] })),
       apiRequest<{ orders: OrderRecord[] }>('/api/customer/orders').catch(() => ({ orders: [] })),
-      apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[] }>('/api/customer/wallet').catch(() => ({
+      apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; loyaltyPoints?: number }>('/api/customer/wallet').catch(() => ({
         wallet: null,
         transactions: [],
+        loyaltyPoints: 0,
       })),
       apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets').catch(() => ({ tickets: [] })),
       apiRequest<{ notifications: NotificationItem[] }>('/api/notifications').catch(() => ({ notifications: [] })),
+      apiRequest<{ loyaltyPoints: number; tier: string; nextTierAt: number | null; pointsToNextTier: number }>('/api/customer/loyalty').catch(() => null),
+      apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions').catch(() => ({ sessions: [] })),
       checkBiometricAvailability().catch(() => null),
     ]);
     setAddresses(addrRes.addresses ?? []);
@@ -268,6 +281,8 @@ export function CustomerWorkspace({
     setWalletTxs(walRes.transactions ?? []);
     setTickets(tktRes.tickets ?? []);
     setNotifications(notifRes.notifications ?? []);
+    setLoyalty(loyRes);
+    setSessionsList((sessRes.sessions ?? []).filter((s) => !s.revokedAt).slice(0, 5));
     setBioAvail(bio);
   }, [user, selectedAddressId]);
 
@@ -286,8 +301,9 @@ export function CustomerWorkspace({
   }, [t]);
 
   const refreshAll = useCallback(async () => {
+    // Non-blocking health & offline queue flush so catalog & orders render immediately
+    syncOfflineAndHealth().catch(() => {});
     try {
-      await syncOfflineAndHealth();
       await Promise.all([loadPublicCatalog(), loadCustomerData()]);
     } catch (err) {
       setBannerError((err as Error).message);
@@ -300,6 +316,30 @@ export function CustomerWorkspace({
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (!user) return;
+    return subscribeRealtimeEvents((eventName) => {
+      if (
+        eventName === 'order:status_changed' ||
+        eventName === 'driver:location_updated' ||
+        eventName === 'order:message_created' ||
+        eventName === 'notification:created'
+      ) {
+        invalidateApiCache('/api/customer/');
+        invalidateApiCache('/api/notifications');
+        loadCustomerData().catch(() => {});
+        if (activeOrderModal && eventName === 'order:message_created') {
+          apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`)
+            .then((r) => setOrderMessages(r.messages ?? []))
+            .catch(() => {});
+        }
+      } else if (eventName === 'catalog:updated') {
+        invalidateApiCache('/api/public/');
+        loadPublicCatalog().catch(() => {});
+      }
+    });
+  }, [user, activeOrderModal, loadCustomerData, loadPublicCatalog]);
 
   // Poll active orders status while user has an active order or modal open
   useEffect(() => {
@@ -808,25 +848,56 @@ export function CustomerWorkspace({
     <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
       <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
 
-      {/* Top Navigation Bar */}
-      <View style={styles.header}>
+      {/* Sleek Vector-Icon Top Navigation Bar */}
+      <View style={[styles.header, { backgroundColor: c.headerBg }]}>
         <View style={styles.headerActions}>
-          <Pressable onPress={() => setDrawerOpen(true)} style={styles.headerPillBtn}>
-            <Text style={styles.headerPillText}>☰</Text>
+          <Pressable
+            onPress={onToggleTheme}
+            accessibilityRole="button"
+            accessibilityLabel={t('تبديل المظهر', 'Toggle theme')}
+            style={styles.headerIconBtn}
+          >
+            <Ionicons name={themeMode === 'dark' ? 'sunny-outline' : 'moon-outline'} size={18} color="#E8C962" />
           </Pressable>
-          <Pressable onPress={() => setNotifModalOpen(true)} style={styles.headerPillBtn}>
-            <Text style={styles.headerPillText}>🔔{unreadNotifCount > 0 ? ` ${unreadNotifCount}` : ''}</Text>
+          <Pressable
+            onPress={onToggleLang}
+            accessibilityRole="button"
+            accessibilityLabel={t('تبديل اللغة', 'Switch language')}
+            style={styles.headerIconBtn}
+          >
+            <Text style={{ color: '#F5F4F0', fontSize: 11, fontWeight: '800' }}>{isAr ? 'EN' : 'ع'}</Text>
           </Pressable>
-          <Pressable onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }} style={[styles.cartHeaderBtn, { backgroundColor: c.gold }]}>
+          <Pressable
+            onPress={() => setNotifModalOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t('الإشعارات', 'Notifications')}
+            style={styles.headerIconBtn}
+          >
+            <Ionicons name="notifications-outline" size={19} color="#E8C962" />
+            {unreadNotifCount > 0 ? (
+              <View style={styles.headerBadge}>
+                <Text style={styles.headerBadgeText}>{unreadNotifCount > 99 ? '99+' : unreadNotifCount}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+          <Pressable
+            onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }}
+            accessibilityRole="button"
+            accessibilityLabel={t('السلة', 'Cart')}
+            style={[styles.cartHeaderBtn, { backgroundColor: c.gold }]}
+          >
+            <Ionicons name="bag-handle-outline" size={15} color={c.obsidian} />
             <Text style={[styles.cartHeaderText, { color: c.obsidian }]}>
-              {t('السلة', 'Cart')} ({totalCartCount})
+              {totalCartCount}
             </Text>
           </Pressable>
         </View>
-        <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={[styles.headerBrand, { color: c.goldBright }]}>{t('وِصَال للعملاء', 'WESAL Customer')}</Text>
-          <Text style={styles.headerSub}>
-            {user ? user.fullName : t('وضع التصفح الحر (زائر)', 'Guest Browsing Mode')}
+        <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start', flex: 1 }}>
+          <Text style={[styles.headerBrand, { color: c.goldBright }]} numberOfLines={1}>
+            {t('وِصَال | WESAL', 'WESAL | وِصَال')}
+          </Text>
+          <Text style={styles.headerSub} numberOfLines={1}>
+            {user ? user.fullName : t('تصفح المتاجر المعتمدة', 'Verified Stores & Delivery')}
           </Text>
         </View>
       </View>
@@ -999,10 +1070,13 @@ export function CustomerWorkspace({
             contentContainerStyle={styles.scrollPad}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refreshAll(); }} />}
           >
-            <Pressable onPress={() => setTab(user ? 'account' : 'cart')} style={[styles.addrQuickBar, { backgroundColor: c.card, borderColor: c.border }]}>
-              <Text style={[styles.addrQuickText, { color: c.ink }]} numberOfLines={1}>
-                📍 {t('التوصيل إلى:', 'Deliver to:')} {activeAddressLabel}
-              </Text>
+            <Pressable onPress={() => setTab(user ? 'account' : 'cart')} style={[styles.addrQuickBar, { backgroundColor: c.card, borderColor: c.border, flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                <Ionicons name="location-outline" size={16} color={c.goldTextOnBg} />
+                <Text style={[styles.addrQuickText, { color: c.ink, flex: 1 }]} numberOfLines={1}>
+                  {t('التوصيل إلى:', 'Deliver to:')} {activeAddressLabel}
+                </Text>
+              </View>
               <Text style={[styles.linkGold, { color: c.goldTextOnBg }]}>{t('تغيير', 'Change')}</Text>
             </Pressable>
 
@@ -1138,28 +1212,36 @@ export function CustomerWorkspace({
                       <View style={styles.storeImgWrap}>
                         <Image source={resolveCatalogImage(store.imageUrl, store.type)} style={styles.storeCardImg} />
                         <Pressable onPress={() => toggleFavorite(store.id)} style={styles.favFloat}>
-                          <Text style={[styles.favFloatText, isFav && { color: c.danger }]}>{isFav ? '♥' : '♡'}</Text>
+                          <Ionicons
+                            name={isFav ? 'heart' : 'heart-outline'}
+                            size={18}
+                            color={isFav ? '#F87171' : '#FFFFFF'}
+                          />
                         </Pressable>
-                        <View style={[styles.etaBadge, { borderColor: c.gold }]}>
+                        <View style={[styles.etaBadge, { borderColor: c.gold, flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 4 }]}>
+                          <Ionicons name="flash" size={11} color={c.goldBright} />
                           <Text style={[styles.etaBadgeText, { color: c.goldBright }]}>
-                            ⚡ {etaMin}-{etaMin + 10} {t('د', 'm')}
+                            {etaMin}-{etaMin + 10} {t('د', 'm')}
                           </Text>
                         </View>
                       </View>
                       <View style={styles.storeCardBody}>
-                        <View style={styles.storeMetaRow}>
+                        <View style={[styles.storeMetaRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
                           <Text style={[styles.cityTag, { color: c.muted }]}>{store.city}</Text>
-                          <Text style={[styles.ratingTag, { color: c.goldTextOnBg }]}>★ {store.ratingAvg}</Text>
+                          <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 3 }}>
+                            <Ionicons name="star" size={12} color={c.goldTextOnBg} />
+                            <Text style={[styles.ratingTag, { color: c.goldTextOnBg }]}>{store.ratingAvg}</Text>
+                          </View>
                           <Text style={[styles.openTag, { color: store.isOpen && !store.isTemporarilyClosed ? c.success : c.danger }]}>
                             {store.isOpen && !store.isTemporarilyClosed ? t('مفتوح الآن', 'Open') : t('مغلق', 'Closed')}
                           </Text>
                           <Text style={[styles.busyTag, { color: busyColor }]}>• {busyLabel}</Text>
                         </View>
-                        <Text style={[styles.storeCardTitle, { color: c.ink }]}>{isAr ? store.nameAr : store.nameEn}</Text>
-                        <Text style={[styles.descText, { color: c.muted }]} numberOfLines={2}>
+                        <Text style={[styles.storeCardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{isAr ? store.nameAr : store.nameEn}</Text>
+                        <Text style={[styles.descText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]} numberOfLines={2}>
                           {isAr ? store.descriptionAr : store.descriptionEn}
                         </Text>
-                        <View style={[styles.storeFooter, { borderTopColor: c.cardAlt }]}>
+                        <View style={[styles.storeFooter, { borderTopColor: c.cardAlt, flexDirection: isAr ? 'row-reverse' : 'row' }]}>
                           <Text style={[styles.feeLabel, { color: c.muted }]}>
                             {t('التوصيل', 'Fee')}: {formatYER(store.deliveryFee, lang)} · {t('أدنى طلب', 'Min')}: {formatYER(store.minOrderAmount, lang)}
                           </Text>
@@ -1404,15 +1486,19 @@ export function CustomerWorkspace({
             ) : (
               <View style={styles.listGap}>
                 {orders.map((ord) => {
-                  const stepIdx = ['PENDING', 'ACCEPTED', 'PREPARING'].includes(ord.status)
-                    ? 1
-                    : ['READY_FOR_PICKUP', 'COURIER_ASSIGNED'].includes(ord.status)
-                      ? 2
-                      : ['PICKED_UP', 'ON_THE_WAY'].includes(ord.status)
-                        ? 3
-                        : ord.status === 'DELIVERED'
-                          ? 4
-                          : 0;
+                  // Strict sequential flow: Customer submits -> Restaurant accepts -> Kitchen prepares -> Ready/Driver -> Delivered
+                  const stepIdx =
+                    ord.status === 'PENDING'
+                      ? 1
+                      : ord.status === 'ACCEPTED'
+                        ? 2
+                        : ord.status === 'PREPARING' || ord.status === 'READY_FOR_PICKUP'
+                          ? 3
+                          : ord.status === 'COURIER_ASSIGNED' || ord.status === 'PICKED_UP' || ord.status === 'ON_THE_WAY'
+                            ? 4
+                            : ord.status === 'DELIVERED'
+                              ? 5
+                              : 0;
                   return (
                     <Pressable key={ord.id} onPress={() => openOrderDetails(ord)} style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
                       <View style={styles.orderHeader}>
@@ -1427,16 +1513,17 @@ export function CustomerWorkspace({
                       {stepIdx > 0 ? (
                         <View style={[styles.stepperRow, { backgroundColor: c.cardAlt }]}>
                           {[
-                            t('تأكيد', 'Confirmed'),
-                            t('تحضير', 'Prep'),
-                            t('مندوب', 'Driver'),
-                            t('وصل', 'Delivered'),
+                            t('إرسال', 'Sent'),
+                            t('قبول المطعم', 'Accepted'),
+                            t('التجهيز', 'Prep'),
+                            t('المندوب', 'Driver'),
+                            t('وصل', 'Done'),
                           ].map((lbl, idx) => {
                             const filled = idx + 1 <= stepIdx;
                             return (
                               <View key={lbl} style={styles.stepItem}>
                                 <View style={[styles.stepDot, { backgroundColor: filled ? c.gold : c.borderStrong }]} />
-                                <Text style={[styles.stepText, { color: filled ? c.ink : c.muted }]}>{lbl}</Text>
+                                <Text style={[styles.stepText, { color: filled ? c.ink : c.muted }]} numberOfLines={1}>{lbl}</Text>
                               </View>
                             );
                           })}
@@ -1448,7 +1535,7 @@ export function CustomerWorkspace({
                       {ord.deliveryOtpCode && ord.status !== 'DELIVERED' && ord.status !== 'CANCELLED' ? (
                         <View style={[styles.otpBox, { backgroundColor: c.goldSoft, borderColor: c.gold }]}>
                           <Text style={[styles.otpLabel, { color: c.ink }]}>{t('رمز تأكيد التسليم للمندوب:', 'Delivery Verification OTP:')}</Text>
-                          <Text style={[styles.otpValue, { color: c.obsidian }]}>{ord.deliveryOtpCode}</Text>
+                          <Text style={[styles.otpValue, { color: c.goldTextOnBg }]}>{ord.deliveryOtpCode}</Text>
                         </View>
                       ) : null}
                       <View style={[styles.storeFooter, { borderTopColor: c.cardAlt }]}>
@@ -1559,6 +1646,26 @@ export function CustomerWorkspace({
                       {tx.type}: {formatYER(tx.amount, lang)} — {tx.note}
                     </Text>
                   ))}
+                </View>
+
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.gold }]}>
+                  <View style={styles.orderHeader}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="sparkles-outline" size={18} color={c.gold} />
+                      <Text style={[styles.cardTitle, { color: c.ink }]}>{t('نقاط الولاء ومكافآت وِصَال', 'WESAL Loyalty Rewards')}</Text>
+                    </View>
+                    <Text style={{ color: c.goldTextOnBg, fontWeight: '800', fontSize: 12 }}>
+                      {loyalty?.tier ?? 'BRONZE'}
+                    </Text>
+                  </View>
+                  <Text style={[styles.walletBalance, { color: c.goldTextOnBg, fontSize: 22 }]}>
+                    {loyalty?.loyaltyPoints ?? 0} {t('نقطة', 'pts')}
+                  </Text>
+                  <Text style={[styles.mutedText, { color: c.muted }]}>
+                    {loyalty?.nextTierAt
+                      ? t(`متبقي ${loyalty.pointsToNextTier} نقطة للترقية للمستوى التالي (+10 نقاط لكل طلب مُسلّم).`, `${loyalty.pointsToNextTier} pts to next tier (+10 pts per delivered order).`)
+                      : t('أنت في أعلى مستوى ولاء في وِصَال!', 'You reached the highest WESAL loyalty tier!')}
+                  </Text>
                 </View>
 
                 <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
@@ -1687,6 +1794,46 @@ export function CustomerWorkspace({
                   ))}
                 </View>
 
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>{t('الأجهزة والجلسات النشطة', 'Active Sessions & Devices')} ({sessionsList.length})</Text>
+                  {sessionsList.map((s) => (
+                    <View key={s.id} style={[styles.ticketRow, { borderTopColor: c.cardAlt, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.addrTitle, { color: c.ink }]} numberOfLines={1}>{s.userAgent || t('جهاز وِصَال', 'WESAL Device')}</Text>
+                        <Text style={[styles.mutedText, { color: c.muted }]}>{s.ipAddress || '—'} · {new Date(s.createdAt).toLocaleDateString(isAr ? 'ar-YE' : 'en-US')}</Text>
+                      </View>
+                      <Pressable
+                        onPress={async () => {
+                          await apiRequest(`/api/auth/sessions/${s.id}/revoke`, { method: 'POST' }).catch(() => {});
+                          setSessionsList((prev) => prev.filter((x) => x.id !== s.id));
+                          setBannerSuccess(t('تم إنهاء الجلسة بنجاح.', 'Session revoked.'));
+                        }}
+                      >
+                        <Text style={{ color: c.danger, fontSize: 12, fontWeight: '700' }}>{t('إنهاء', 'Revoke')}</Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+
+                <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>{t('الخصوصية والشروط القانونية', 'Privacy & Legal Policies')}</Text>
+                  <View style={styles.payRow}>
+                    <Pressable onPress={() => Linking.openURL('https://mawasil-ultimate-enterprise-ecosystem.ai.studio/privacy').catch(() => {})} style={[styles.payChip, { borderColor: c.border }]}>
+                      <Text style={[styles.payChipText, { color: c.ink }]}>{t('سياسة الخصوصية', 'Privacy')}</Text>
+                    </Pressable>
+                    <Pressable onPress={() => Linking.openURL('https://mawasil-ultimate-enterprise-ecosystem.ai.studio/terms').catch(() => {})} style={[styles.payChip, { borderColor: c.border }]}>
+                      <Text style={[styles.payChipText, { color: c.ink }]}>{t('الشروط والأحكام', 'Terms')}</Text>
+                    </Pressable>
+                    <Pressable onPress={() => Linking.openURL('https://mawasil-ultimate-enterprise-ecosystem.ai.studio/refund-policy').catch(() => {})} style={[styles.payChip, { borderColor: c.border }]}>
+                      <Text style={[styles.payChipText, { color: c.ink }]}>{t('سياسة الاسترجاع', 'Refunds')}</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                <Pressable onPress={() => setDeleteOpen(true)} style={[styles.secondaryBtn, { borderColor: c.danger, borderWidth: 1, backgroundColor: 'transparent' }]}>
+                  <Text style={[styles.secondaryBtnText, { color: c.danger }]}>{t('حذف الحساب نهائياً', 'Delete Account')}</Text>
+                </Pressable>
+
                 <Pressable onPress={onLogout} style={[styles.logoutBtn, { backgroundColor: c.dangerBg }]}>
                   <Text style={[styles.logoutBtnText, { color: c.danger }]}>{t('تسجيل الخروج من الحساب', 'Sign Out')}</Text>
                 </Pressable>
@@ -1696,16 +1843,23 @@ export function CustomerWorkspace({
         )}
       </View>
 
-      {/* Bottom Tab Navigation */}
+      {/* Crisp Icon Bottom Tab Navigation */}
       <View style={[styles.tabBar, { backgroundColor: c.tabBg, borderTopColor: c.border }]}>
         {(
           [
-            { key: 'home', ar: 'الرئيسية', en: 'Home' },
-            { key: 'cart', ar: `السلة (${totalCartCount})`, en: `Cart (${totalCartCount})` },
-            { key: 'orders', ar: 'طلباتي', en: 'Orders' },
-            { key: 'favorites', ar: 'المفضلة', en: 'Saved' },
-            { key: 'account', ar: 'حسابي', en: 'Account' },
-          ] as Array<{ key: TabKey; ar: string; en: string }>
+            { key: 'home', ar: 'الرئيسية', en: 'Home', icon: 'home-outline', activeIcon: 'home' },
+            { key: 'cart', ar: 'السلة', en: 'Cart', icon: 'bag-handle-outline', activeIcon: 'bag-handle', badge: totalCartCount },
+            { key: 'orders', ar: 'طلباتي', en: 'Orders', icon: 'receipt-outline', activeIcon: 'receipt' },
+            { key: 'favorites', ar: 'المفضلة', en: 'Saved', icon: 'heart-outline', activeIcon: 'heart' },
+            { key: 'account', ar: 'حسابي', en: 'Account', icon: 'person-outline', activeIcon: 'person' },
+          ] as Array<{
+            key: TabKey;
+            ar: string;
+            en: string;
+            icon: keyof typeof Ionicons.glyphMap;
+            activeIcon: keyof typeof Ionicons.glyphMap;
+            badge?: number;
+          }>
         ).map((item) => {
           const active = !selectedStoreSlug && tab === item.key;
           return (
@@ -1715,9 +1869,31 @@ export function CustomerWorkspace({
                 setSelectedStoreSlug(null);
                 setTab(item.key);
               }}
-              style={[styles.tabBtn, active && { backgroundColor: c.obsidian }]}
+              style={styles.tabBtn}
             >
-              <Text style={[styles.tabBtnText, { color: active ? c.goldBright : c.muted }]}>
+              <View style={[styles.tabActiveBar, { backgroundColor: active ? c.gold : 'transparent' }]} />
+              <View style={styles.tabIconWrap}>
+                <Ionicons
+                  name={active ? item.activeIcon : item.icon}
+                  size={20}
+                  color={active ? (c.mode === 'dark' ? c.goldBright : c.obsidian) : c.muted}
+                />
+                {item.badge && item.badge > 0 ? (
+                  <View style={styles.tabBadge}>
+                    <Text style={styles.tabBadgeText}>{item.badge > 99 ? '99+' : item.badge}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text
+                style={[
+                  styles.tabBtnText,
+                  {
+                    color: active ? (c.mode === 'dark' ? c.goldBright : c.obsidian) : c.muted,
+                    fontWeight: active ? '800' : '600',
+                  },
+                ]}
+                numberOfLines={1}
+              >
                 {isAr ? item.ar : item.en}
               </Text>
             </Pressable>
@@ -1725,90 +1901,56 @@ export function CustomerWorkspace({
         })}
       </View>
 
-      {/* Side Drawer Modal (RTL opens right, LTR opens left, closes smoothly on backdrop tap) */}
-      <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
-        <View style={[styles.drawerRoot, { flexDirection: isAr ? 'row' : 'row-reverse' }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('إغلاق القائمة الجانبية', 'Close side drawer')}
-            style={styles.drawerBackdrop}
-            onPress={() => setDrawerOpen(false)}
-          />
-          <View
-            style={[
-              styles.drawerPanel,
-              {
-                backgroundColor: themeMode === 'dark' ? '#0D0E11' : '#14171F',
-                borderColor: 'rgba(212,175,55,0.35)',
-                borderLeftWidth: isAr ? 1 : 0,
-                borderRightWidth: isAr ? 0 : 1,
-              },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: '#D4AF37' }]}>{t('وِصَال للعملاء | القائمة السريعة', 'WESAL · Quick Menu')}</Text>
-            {(
-              [
-                { id: 'home', ar: '🏠 الرئيسية والمتاجر', en: '🏠 Home & Stores' },
-                { id: 'cart', ar: '🛒 السلة وإتمام الطلب', en: '🛒 Cart & Checkout' },
-                { id: 'orders', ar: '📦 طلباتي وتتبع التوصيل', en: '📦 My Orders & Tracking' },
-                { id: 'account', ar: '🛡 حسابي، الأمان والدعم الفني', en: '🛡 Account & Support' },
-              ] as const
-            ).map((item) => {
-              const active = tab === item.id;
-              return (
-                <Pressable
-                  key={item.id}
-                  onPress={() => {
-                    setTab(item.id);
-                    if (item.id !== 'home') setSelectedStoreSlug(null);
-                    setDrawerOpen(false);
-                  }}
-                  style={[
-                    styles.drawerItem,
-                    {
-                      borderColor: active ? '#D4AF37' : 'rgba(255,255,255,0.12)',
-                      backgroundColor: active ? '#D4AF37' : 'rgba(255,255,255,0.05)',
-                    },
-                  ]}
-                >
-                  <Text style={[styles.addrTitle, { color: active ? '#0D0E11' : '#F3F4F6' }]}>{isAr ? item.ar : item.en}</Text>
-                </Pressable>
-              );
-            })}
-            <Pressable onPress={() => { onToggleTheme(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.05)' }]}>
-              <Text style={[styles.addrTitle, { color: '#F3F4F6' }]}>
-                {themeMode === 'dark' ? t('☀️ التبديل للوضع النهاري المريح', '☀️ Switch to Light Mode') : t('🌙 التبديل للوضع الليلي المريح', '🌙 Switch to Dark Mode')}
-              </Text>
-            </Pressable>
-            <Pressable onPress={() => { onToggleLang(); setDrawerOpen(false); }} style={[styles.drawerItem, { borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.05)' }]}>
-              <Text style={[styles.addrTitle, { color: '#F3F4F6' }]}>🌐 {isAr ? 'English Interface' : 'الواجهة العربية'}</Text>
-            </Pressable>
-            <View style={[styles.drawerSupportBox, { backgroundColor: 'rgba(212,175,55,0.12)', borderColor: 'rgba(212,175,55,0.35)' }]}>
-              <Text style={[styles.mutedText, { color: '#E5E7EB' }]}>{isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}</Text>
-              <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})}>
-                <Text style={{ color: '#D4AF37', fontWeight: '800', fontSize: 13 }}>📞 {SUPPORT_PHONE}</Text>
-              </Pressable>
-            </View>
-            <Pressable onPress={() => setDrawerOpen(false)} style={[styles.secondaryBtn, { backgroundColor: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.15)', borderWidth: 1 }]}>
-              <Text style={[styles.secondaryBtnText, { color: '#D4AF37' }]}>{t('إغلاق القائمة', 'Close Menu')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Notifications Modal */}
+      {/* Upgraded Notifications Center Modal */}
       <Modal visible={notifModalOpen} transparent animationType="slide" onRequestClose={() => setNotifModalOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>{t('مركز الإشعارات', 'Notifications')} ({notifications.length})</Text>
-            <ScrollView style={{ maxHeight: 300 }}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setNotifModalOpen(false)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.card, borderTopWidth: 1, borderTopColor: c.border }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="notifications-outline" size={20} color={c.gold} />
+                <Text style={[styles.cardTitle, { color: c.ink }]}>
+                  {t('مركز الإشعارات', 'Notifications')} ({unreadNotifCount > 0 ? unreadNotifCount : notifications.length})
+                </Text>
+              </View>
+              {unreadNotifCount > 0 ? (
+                <Pressable
+                  onPress={async () => {
+                    await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
+                    setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+                  }}
+                >
+                  <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
+                    {t('تعليم الكل كمقروء', 'Mark all read')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <ScrollView style={{ maxHeight: 340 }} showsVerticalScrollIndicator={false}>
               {notifications.length === 0 ? (
-                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No notifications yet.')}</Text>
+                <View style={{ alignItems: 'center', paddingVertical: 28, gap: 8 }}>
+                  <Ionicons name="notifications-off-outline" size={30} color={c.muted} />
+                  <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No notifications yet.')}</Text>
+                </View>
               ) : (
-                notifications.slice(0, 15).map((n) => (
-                  <Pressable key={n.id} onPress={() => markNotifRead(n.id)} style={[styles.ticketRow, { borderTopColor: c.cardAlt }]}>
+                notifications.slice(0, 20).map((n) => (
+                  <Pressable
+                    key={n.id}
+                    onPress={() => markNotifRead(n.id)}
+                    style={[
+                      styles.ticketRow,
+                      {
+                        borderTopColor: c.border,
+                        backgroundColor: !n.isRead ? c.goldSoft : 'transparent',
+                        borderRadius: 10,
+                        paddingHorizontal: 10,
+                        paddingVertical: 10,
+                        marginBottom: 6,
+                      },
+                    ]}
+                  >
                     <Text style={[styles.addrTitle, { color: !n.isRead ? c.goldTextOnBg : c.ink }]}>
-                      {!n.isRead ? '● ' : ''}{isAr ? n.titleAr : n.titleEn}
+                      {isAr ? n.titleAr : n.titleEn}
                     </Text>
                     <Text style={[styles.mutedText, { color: c.muted }]}>{isAr ? n.bodyAr : n.bodyEn}</Text>
                   </Pressable>
@@ -1818,6 +1960,49 @@ export function CustomerWorkspace({
             <Pressable onPress={() => setNotifModalOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
               <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق', 'Close')}</Text>
             </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Delete Account Confirmation Modal */}
+      <Modal visible={deleteOpen} transparent animationType="fade" onRequestClose={() => setDeleteOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
+            <Text style={[styles.cardTitle, { color: c.danger }]}>{t('تأكيد حذف الحساب', 'Confirm Account Deletion')}</Text>
+            <Text style={[styles.mutedText, { color: c.muted }]}>
+              {t('سيتم تعطيل حسابك وإلغاء جميع الجلسات والبصمة فوراً. اكتب DELETE للتأكيد.', 'Your account will be deactivated and all sessions revoked. Type DELETE to confirm.')}
+            </Text>
+            <TextInput
+              value={deleteConfirmText}
+              onChangeText={setDeleteConfirmText}
+              autoCapitalize="characters"
+              placeholder="DELETE"
+              placeholderTextColor="#8E94A0"
+              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.danger, color: c.ink }]}
+            />
+            <View style={styles.payRow}>
+              <Pressable onPress={() => { setDeleteOpen(false); setDeleteConfirmText(''); }} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable
+                disabled={deletingAccount || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                onPress={async () => {
+                  setDeletingAccount(true);
+                  try {
+                    await apiRequest('/api/auth/account', { method: 'DELETE', body: { confirmText: deleteConfirmText.trim() } });
+                    setDeleteOpen(false);
+                    onLogout();
+                  } catch (e) {
+                    setBannerError((e as Error).message);
+                  } finally {
+                    setDeletingAccount(false);
+                  }
+                }}
+                style={[styles.logoutBtn, { flex: 1, backgroundColor: c.dangerBg, opacity: deleteConfirmText.trim().toUpperCase() === 'DELETE' ? 1 : 0.45 }]}
+              >
+                <Text style={[styles.logoutBtnText, { color: c.danger }]}>{deletingAccount ? t('جاري الحذف...', 'Deleting...') : t('تأكيد الحذف', 'Confirm Delete')}</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>
@@ -2092,22 +2277,39 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#232836',
   },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  headerPillBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: '#1D222D',
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.08)',
     borderWidth: 1,
-    borderColor: '#374151',
+    borderColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  headerPillText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  headerBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: '#D4AF37',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerBadgeText: { color: '#0E121A', fontSize: 10, fontWeight: '900' },
   cartHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 10,
+    height: 38,
+    borderRadius: 11,
   },
-  cartHeaderText: { fontSize: 12, fontWeight: '800' },
+  cartHeaderText: { fontSize: 13, fontWeight: '900' },
   headerBrand: { fontSize: 15, fontWeight: '800' },
   headerSub: { color: '#A3A8B4', fontSize: 11 },
   offlineBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1 },
@@ -2228,13 +2430,27 @@ const styles = StyleSheet.create({
   tabBar: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    paddingTop: 6,
-    paddingBottom: Platform.OS === 'android' ? 10 : 6,
-    paddingHorizontal: 6,
-    gap: 4,
+    paddingTop: 2,
+    paddingBottom: Platform.OS === 'android' ? 12 : 8,
+    paddingHorizontal: 4,
   },
-  tabBtn: { flex: 1, paddingVertical: 9, borderRadius: 10, alignItems: 'center' },
-  tabBtnText: { fontSize: 11, fontWeight: '700' },
+  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 50, gap: 2 },
+  tabActiveBar: { width: 26, height: 3, borderRadius: 2, marginBottom: 3 },
+  tabIconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  tabBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -10,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 3,
+    backgroundColor: '#C59B27',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabBadgeText: { color: '#0E121A', fontSize: 9, fontWeight: '900' },
+  tabBtnText: { fontSize: 10 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
   modalSheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 },
   modalSheetScroll: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, maxHeight: '85%' },

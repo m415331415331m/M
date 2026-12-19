@@ -6,6 +6,8 @@ import {
   HardDriveDownload,
   KeyRound,
   LogOut,
+  Menu,
+  Moon,
   Play,
   Power,
   RefreshCw,
@@ -13,6 +15,7 @@ import {
   Shield,
   ShieldAlert,
   Smartphone,
+  Sun,
 } from 'lucide-react';
 import { apiRequest, setInMemoryToken } from '../lib/apiClient';
 import type { AuthUserDto } from '../types/ecosystem';
@@ -21,7 +24,19 @@ type Lang = 'ar' | 'en';
 type SysTab = 'health' | 'sessions' | 'security' | 'errors' | 'backups' | 'providers';
 
 export function SystemAdminApp() {
-  const [lang, setLang] = useState<Lang>('ar');
+  const [lang, setLang] = useState<Lang>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_lang') === 'en' ? 'en' : 'ar';
+    }
+    return 'ar';
+  });
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('wesal_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [tab, setTab] = useState<SysTab>('health');
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -86,7 +101,21 @@ export function SystemAdminApp() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem('wesal_lang', lang);
+    } catch {
+      // ignore
+    }
   }, [lang, isAr]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('wesal_theme', themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
 
   const loadSysAdmin = useCallback(async () => {
     try {
@@ -181,12 +210,24 @@ export function SystemAdminApp() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
+      <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col justify-between p-6 transition-colors">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">WESAL SYSADMIN</span>
-          <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-stone-700 text-xs cursor-pointer">
-            {isAr ? 'English' : 'العربية'}
-          </button>
+          <span className="text-xl font-bold text-[#101216] dark:text-[#D4AF37]">WESAL SYSADMIN</span>
+          <div className="flex items-center gap-3 text-xs">
+            <a href="/" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+              {t('موقع العملاء', 'Storefront')}
+            </a>
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="p-2 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer">
+              {isAr ? 'English' : 'العربية'}
+            </button>
+          </div>
         </header>
         <main className="max-w-md w-full mx-auto bg-white text-[#141519] rounded-2xl p-8 space-y-5">
           <h1 className="text-2xl font-bold">{t('دخول إدارة النظام والبنية التحتية', 'System Administration Sign In')}</h1>
@@ -227,8 +268,9 @@ export function SystemAdminApp() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F7F6F3] text-[#141519] flex flex-col lg:flex-row">
-      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0">
+    <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col lg:flex-row transition-colors">
+      {!sidebarCollapsed && (
+      <aside className="lg:w-64 bg-[#101216] text-[#F8FAFC] p-5 flex flex-col justify-between shrink-0 border-e border-[#2A313C]">
         <div className="space-y-6">
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
@@ -245,7 +287,7 @@ export function SystemAdminApp() {
                 type="button"
                 onClick={() => setTab(it.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-medium cursor-pointer ${
-                  tab === it.id ? 'bg-[#C59B27] text-[#0D0E11] font-bold' : 'text-stone-300 hover:bg-white/10'
+                  tab === it.id ? 'bg-[#D4AF37] text-[#101216] font-bold' : 'text-stone-300 hover:bg-white/10'
                 }`}
               >
                 {it.icon}
@@ -254,16 +296,26 @@ export function SystemAdminApp() {
             ))}
           </nav>
 
-          <a href="/admin" className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-stone-700 text-xs text-stone-200 hover:bg-white/5">
+          <a href="/admin" className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2A313C] text-xs text-stone-200 hover:bg-white/5">
             <Shield className="w-4 h-4" />
             <span>{t('لوحة العمليات (/admin)', 'Operations Admin')}</span>
           </a>
         </div>
 
-        <div className="space-y-2 pt-6 border-t border-stone-800 text-xs">
-          <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="w-full py-2 rounded border border-stone-700 cursor-pointer">
-            {isAr ? 'English' : 'العربية'}
-          </button>
+        <div className="space-y-2 pt-6 border-t border-[#2A313C] text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="py-2 rounded border border-[#2A313C] flex items-center justify-center gap-1 cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{themeMode === 'dark' ? t('نهاري', 'Light') : t('ليلي', 'Dark')}</span>
+            </button>
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="py-2 rounded border border-[#2A313C] cursor-pointer">
+              {isAr ? 'EN' : 'عربي'}
+            </button>
+          </div>
           <button
             type="button"
             onClick={async () => {
@@ -278,14 +330,25 @@ export function SystemAdminApp() {
           </button>
         </div>
       </aside>
+      )}
 
       <main className="flex-1 p-6 sm:p-8 space-y-6 overflow-y-auto">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'Independent System Administration Console')}</h1>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+            >
+              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse')}</span>
+            </button>
+            <h1 className="text-2xl font-bold">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'Independent System Administration Console')}</h1>
+          </div>
           <button
             type="button"
             onClick={() => loadSysAdmin()}
-            className="px-3.5 py-2 rounded-lg border border-stone-300 bg-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>{t('تحديث القراءات', 'Refresh Metrics')}</span>

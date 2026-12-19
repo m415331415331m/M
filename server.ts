@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiRouter } from './src/server/routes.ts';
+import { createCompressionMiddleware } from './src/server/compression.ts';
 import { rateLimit } from './src/server/rateLimit.ts';
 import { wsHub } from './src/server/wsHub.ts';
 
@@ -25,6 +26,7 @@ async function startServer() {
     }
     next();
   });
+  app.use(createCompressionMiddleware(1024));
   app.use('/api', (req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY');
     const origin = req.headers.origin;
@@ -37,8 +39,9 @@ async function startServer() {
       /^https:\/\/[a-z0-9-]+\.(run\.app|ai\.studio)$/i.test(origin) ||
       /^https:\/\/ais-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin);
 
-    if (isAllowed) {
-      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    if (origin && isAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader(
