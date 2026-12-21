@@ -819,7 +819,7 @@ export function AdminPortalApp() {
                         : t('لا توجد إحداثيات GPS فعلية مرسلة بعد', 'No real GPS ping recorded yet')}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     <button
                       type="button"
                       onClick={async () => {
@@ -829,6 +829,26 @@ export function AdminPortalApp() {
                       className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
                     >
                       {t('اعتماد المندوب', 'Approve')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer"
+                    >
+                      {t('استكمال وثائق', 'Request Info')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED' } });
+                        await loadAdminData();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer"
+                    >
+                      {t('تعليق', 'Suspend')}
                     </button>
                     <button
                       type="button"

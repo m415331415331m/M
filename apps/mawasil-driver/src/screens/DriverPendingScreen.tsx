@@ -117,12 +117,24 @@ export function DriverPendingScreen({
 
       <ScrollView style={[styles.scroll, { backgroundColor: c.bg }]} contentContainerStyle={styles.scrollPad}>
         <View style={[styles.statusCard, { backgroundColor: c.panel, borderColor: c.gold }]}>
-          <Text style={[styles.statusTag, { color: driver.verificationStatus === 'REJECTED' ? c.danger : c.warning }]}>
+          <Text
+            style={[
+              styles.statusTag,
+              {
+                color:
+                  driver.verificationStatus === 'REJECTED' || driver.verificationStatus === 'SUSPENDED'
+                    ? c.danger
+                    : c.warning,
+              },
+            ]}
+          >
             {driver.verificationStatus === 'REJECTED'
               ? t('مرفوض — يرجى إعادة رفع الوثائق', 'KYC Rejected — Please re-upload')
-              : driver.verificationStatus === 'NEEDS_INFO'
-                ? t('مطلوب استكمال أو تعديل بعض الوثائق', 'More Info / Updated Documents Needed')
-                : t('قيد المراجعة والاعتماد من الإدارة', 'Pending Admin Verification')}
+              : driver.verificationStatus === 'SUSPENDED'
+                ? t('تم تعليق الحساب مؤقتاً — يرجى التواصل مع الإدارة', 'Account Temporarily Suspended — Contact Operations')
+                : driver.verificationStatus === 'NEEDS_MORE_INFO' || driver.verificationStatus === 'NEEDS_INFO'
+                  ? t('مطلوب استكمال أو تعديل بعض الوثائق', 'More Info / Updated Documents Needed')
+                  : t('قيد المراجعة والاعتماد من الإدارة', 'Pending Admin Verification')}
           </Text>
           <Text style={[styles.title, { color: c.ink }]}>{t('توثيق حساب الكابتن الميداني', 'Driver Fleet Onboarding Verification')}</Text>
           <Text style={[styles.desc, { color: c.muted }]}>

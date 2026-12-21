@@ -48,6 +48,13 @@ function writeConfig(cfg: DesktopConfig): void {
   fs.writeFileSync(getConfigPath(), JSON.stringify(cfg, null, 2), 'utf8');
 }
 
+function resolveAppIcon(): string {
+  const icoPath = path.join(__dirname, '..', 'assets', 'icon.ico');
+  const pngPath = path.join(__dirname, '..', 'assets', 'icon.png');
+  if (process.platform === 'win32' && fs.existsSync(icoPath)) return icoPath;
+  return pngPath;
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1400,
@@ -55,7 +62,7 @@ function createWindow(): void {
     minWidth: 1080,
     minHeight: 720,
     title: 'وِصَال | WESAL Desktop — منظومة الإدارة والعمليات',
-    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    icon: resolveAppIcon(),
     backgroundColor: '#0D0E11',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -65,6 +72,13 @@ function createWindow(): void {
     },
   });
 
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
   const rendererIndex = path.join(__dirname, '..', 'dist-renderer', 'index.html');
   win.loadFile(rendererIndex);
 }
@@ -72,7 +86,8 @@ function createWindow(): void {
 app.whenReady().then(() => {
   const handleGetConfig = () => readConfig();
   const handleSetServerUrl = (_event: Electron.IpcMainInvokeEvent, serverUrl: string) => {
-    const clean = String(serverUrl || '').trim().replace(/\/+$/, '') || getDefaultServerUrl();
+    const raw = String(serverUrl || '').trim().replace(/\/+$/, '');
+    const clean = /^https?:\/\/[^/\s]+/i.test(raw) ? normalizeServerUrl(raw) : getDefaultServerUrl();
     writeConfig({ serverUrl: clean });
     return { serverUrl: clean };
   };

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, AlertTriangle, HardDriveDownload, KeyRound, Play, Server, ShieldAlert, Smartphone } from 'lucide-react';
+import { DesktopDrawerLayout } from './DesktopDrawerLayout';
 import { ApiCallFn, DesktopTheme, Lang } from '../types';
 
 type SysTab = 'health' | 'sessions' | 'security' | 'errors' | 'backups' | 'providers';
@@ -140,43 +141,49 @@ export function SysAdminWorkspace({ lang, theme, apiCall, onStatus, onError }: S
     { id: 'providers', ar: 'المزودون والإصدارات', en: 'Providers & Versions', Icon: Smartphone },
   ];
 
-  return (
-    <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      <aside style={{ width: 235, borderInlineEnd: `1px solid ${theme.border}`, padding: 16, display: 'grid', gap: 6, alignContent: 'start', background: theme.surface }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: theme.accent, padding: '4px 8px', textTransform: 'uppercase' }}>
-          {t('إدارة البنية التحتية — وِصَال', 'WESAL Infrastructure Control')}
-        </div>
-        {navItems.map((it) => {
-          const IconComp = it.Icon;
-          const active = tab === it.id;
-          return (
-            <button
-              key={it.id}
-              type="button"
-              onClick={() => setTab(it.id)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                textAlign: 'start',
-                padding: '10px 12px',
-                borderRadius: 8,
-                border: 'none',
-                cursor: 'pointer',
-                fontSize: 13,
-                background: active ? theme.accentHover : 'transparent',
-                color: active ? theme.accentText : theme.text,
-                fontWeight: active ? 700 : 500,
-              }}
-            >
-              <IconComp size={15} />
-              <span>{isAr ? it.ar : it.en}</span>
-            </button>
-          );
-        })}
-      </aside>
+  const sidebarContent = (
+    <>
+      <div style={{ fontSize: 11, fontWeight: 700, color: theme.accent, padding: '4px 8px', textTransform: 'uppercase' }}>
+        {t('إدارة البنية التحتية — وِصَال', 'WESAL Infrastructure Control')}
+      </div>
+      {navItems.map((it) => {
+        const IconComp = it.Icon;
+        const active = tab === it.id;
+        return (
+          <button
+            key={it.id}
+            type="button"
+            onClick={() => setTab(it.id)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              textAlign: 'start',
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: 'none',
+              cursor: 'pointer',
+              fontSize: 13,
+              background: active ? theme.accentHover : 'transparent',
+              color: active ? theme.accentText : theme.text,
+              fontWeight: active ? 700 : 500,
+            }}
+          >
+            <IconComp size={15} />
+            <span>{isAr ? it.ar : it.en}</span>
+          </button>
+        );
+      })}
+    </>
+  );
 
-      <main style={{ flex: 1, padding: 24, overflowY: 'auto', display: 'grid', gap: 16, alignContent: 'start' }}>
+  return (
+    <DesktopDrawerLayout
+      isAr={isAr}
+      theme={theme}
+      sidebarContent={sidebarContent}
+      topSubtitle={t('بنية وِصَال السحابية والمراقبة الحية', 'WESAL Cloud Infrastructure & Telemetry')}
+    >
         {tab === 'health' && overview && (
           <>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
@@ -469,7 +476,6 @@ export function SysAdminWorkspace({ lang, theme, apiCall, onStatus, onError }: S
             </div>
           </div>
         )}
-      </main>
-    </div>
+    </DesktopDrawerLayout>
   );
 }

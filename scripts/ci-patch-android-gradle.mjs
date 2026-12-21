@@ -27,31 +27,57 @@ fs.writeFileSync(gpPath, `${gp.trimEnd()}\n`, 'utf8');
 
 const bgPath = path.join(cwd, 'android', 'app', 'build.gradle');
 let bg = fs.readFileSync(bgPath, 'utf8');
+
 if (!bg.includes('resourceConfigurations')) {
-  bg = bg.replace(
-    /defaultConfig\s*\{/,
-    'defaultConfig {\n        resourceConfigurations += ["ar", "en"]',
+  const next = bg.replace(
+    /^(\s*)defaultConfig\s*\{/m,
+    '$1defaultConfig {\n$1    resourceConfigurations += ["ar", "en"]',
   );
+  if (next === bg) {
+    throw new Error(`Could not locate defaultConfig block in ${bgPath}`);
+  }
+  bg = next;
 }
+
 if (!bg.includes('debugSymbolLevel')) {
-  bg = bg.replace(
-    /buildTypes\s*\{\s*release\s*\{/,
-    'buildTypes {\n        release {\n            ndk {\n                debugSymbolLevel = "NONE"\n            }',
+  const next = bg.replace(
+    /^(\s*)release\s*\{/m,
+    '$1release {\n$1    ndk {\n$1        debugSymbolLevel = "NONE"\n$1    }',
   );
+  if (next === bg) {
+    throw new Error(`Could not locate buildTypes.release block in ${bgPath}`);
+  }
+  bg = next;
 }
+
 if (!bg.includes('DebugProbesKt.bin')) {
-  bg = bg.replace(
-    /android\s*\{/,
-    'android {\n    packagingOptions {\n        resources {\n            excludes += ["META-INF/*.kotlin_module", "META-INF/LICENSE*", "META-INF/NOTICE*", "DebugProbesKt.bin"]\n        }\n    }',
+  const next = bg.replace(
+    /^android\s*\{/m,
+    'android {\n    packaging {\n        resources {\n            excludes += ["META-INF/*.kotlin_module", "META-INF/LICENSE*", "META-INF/NOTICE*", "DebugProbesKt.bin"]\n        }\n    }',
   );
+  if (next === bg) {
+    throw new Error(`Could not locate android block in ${bgPath}`);
+  }
+  bg = next;
 }
+
 fs.writeFileSync(bgPath, bg, 'utf8');
 
 const pgPath = path.join(cwd, 'android', 'app', 'proguard-rules.pro');
 let pg = fs.existsSync(pgPath) ? fs.readFileSync(pgPath, 'utf8') : '';
 if (!pg.includes('-keep class com.wesal.**')) {
-  pg +=
-    '\n-keep class com.wesal.** { *; }\n-keep class expo.modules.** { *; }\n-keep class com.facebook.react.** { *; }\n-keep class com.facebook.hermes.** { *; }\n-dontwarn okhttp3.**\n-dontwarn okio.**\n';
+  pg += [
+    '',
+    '-keep class com.wesal.** { *; }',
+    '-keep class expo.modules.** { *; }',
+    '-keep class com.facebook.react.** { *; }',
+    '-keep class com.facebook.react.turbomodule.** { *; }',
+    '-keep class com.facebook.hermes.** { *; }',
+    '-dontwarn okhttp3.**',
+    '-dontwarn okio.**',
+    '-dontwarn javax.annotation.**',
+    '',
+  ].join('\n');
   fs.writeFileSync(pgPath, pg, 'utf8');
 }
 

@@ -77,9 +77,13 @@ jobs:
       - name: Package WESAL-Web-Production archive (<250MB check)
         run: |
           mkdir -p web-stage/WESAL-Web-Production/src
-          cp -r dist server.ts package.json bun.lock web-stage/WESAL-Web-Production/
+          cp -r dist server.ts package.json bun.lock tsconfig.json web-stage/WESAL-Web-Production/
+          cp firebase-applet-config.json .env.example web-stage/WESAL-Web-Production/
           cp -r public web-stage/WESAL-Web-Production/ 2>/dev/null || true
           cp -r src/server src/db src/core src/middleware src/lib src/types web-stage/WESAL-Web-Production/src/
+          test -s web-stage/WESAL-Web-Production/firebase-applet-config.json
+          test -s web-stage/WESAL-Web-Production/server.ts
+          test -s web-stage/WESAL-Web-Production/dist/index.html
           tar -C web-stage -czf WESAL-Web-Production.tar.gz WESAL-Web-Production
           test -s WESAL-Web-Production.tar.gz
           SIZE=$(wc -c < WESAL-Web-Production.tar.gz)
@@ -166,8 +170,8 @@ jobs:
         run: |
           APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           AAB_PATH=$(find apps/mawasil-customer/android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
-          test -s "$APK_PATH"
-          test -s "$AAB_PATH"
+          test -n "$APK_PATH" && test -s "$APK_PATH"
+          test -n "$AAB_PATH" && test -s "$AAB_PATH"
           cp "$APK_PATH" raw-customer.apk
           cp "$AAB_PATH" WESAL-Customer.aab
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -291,12 +295,13 @@ jobs:
             cp "$(find "$RUNNER_TEMP/export-customer" -name "*.ipa" | head -n 1)" WESAL-Customer-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
-            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/cust-xcodebuild.log" 2>&1; then
+            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" DEVELOPMENT_TEAM="" CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" ENABLE_USER_SCRIPT_SANDBOXING=NO DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/cust-xcodebuild.log" 2>&1; then
+              grep -iE "error:|fatal:" "$RUNNER_TEMP/cust-xcodebuild.log" | tail -n 50 || true
               tail -n 100 "$RUNNER_TEMP/cust-xcodebuild.log"
               exit 1
             fi
             APP_PATH=$(find "$RUNNER_TEMP/ios-customer-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
-            test -d "$APP_PATH"
+            test -n "$APP_PATH" && test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-cust/Payload"
             cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-cust/Payload/"
             (cd "$RUNNER_TEMP/ipa-cust" && zip -qry "$GITHUB_WORKSPACE/WESAL-Customer-iOS.ipa" Payload)
@@ -386,8 +391,8 @@ jobs:
         run: |
           APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           AAB_PATH=$(find apps/mawasil-driver/android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
-          test -s "$APK_PATH"
-          test -s "$AAB_PATH"
+          test -n "$APK_PATH" && test -s "$APK_PATH"
+          test -n "$AAB_PATH" && test -s "$AAB_PATH"
           cp "$APK_PATH" raw-driver.apk
           cp "$AAB_PATH" WESAL-Driver.aab
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -511,12 +516,13 @@ jobs:
             cp "$(find "$RUNNER_TEMP/export-driver" -name "*.ipa" | head -n 1)" WESAL-Driver-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
           else
-            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/drv-xcodebuild.log" 2>&1; then
+            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" DEVELOPMENT_TEAM="" CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" ENABLE_USER_SCRIPT_SANDBOXING=NO DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/drv-xcodebuild.log" 2>&1; then
+              grep -iE "error:|fatal:" "$RUNNER_TEMP/drv-xcodebuild.log" | tail -n 50 || true
               tail -n 100 "$RUNNER_TEMP/drv-xcodebuild.log"
               exit 1
             fi
             APP_PATH=$(find "$RUNNER_TEMP/ios-driver-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
-            test -d "$APP_PATH"
+            test -n "$APP_PATH" && test -d "$APP_PATH"
             mkdir -p "$RUNNER_TEMP/ipa-drv/Payload"
             cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-drv/Payload/"
             (cd "$RUNNER_TEMP/ipa-drv" && zip -qry "$GITHUB_WORKSPACE/WESAL-Driver-iOS.ipa" Payload)

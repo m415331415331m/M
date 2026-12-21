@@ -24,7 +24,7 @@ export interface DriverProfile {
   vehicleType: string;
   plateNumber: string;
   nationalId: string;
-  verificationStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | string;
+  verificationStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | 'NEEDS_MORE_INFO' | 'NEEDS_INFO' | 'SUSPENDED' | string;
   isOnline: boolean;
   currentLat: number | null;
   currentLng: number | null;
