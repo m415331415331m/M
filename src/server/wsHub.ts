@@ -194,6 +194,53 @@ class WsHub {
     return this.clients.size;
   }
 
+  getPresenceSummary(): {
+    totalSockets: number;
+    uniqueUsers: number;
+    customers: number;
+    merchants: number;
+    drivers: number;
+    admins: number;
+    connectedUserIds: number[];
+    connectedDriverIds: number[];
+    connectedStoreIds: number[];
+  } {
+    const userIds = new Set<number>();
+    const customerIds = new Set<number>();
+    const merchantUserIds = new Set<number>();
+    const driverIds = new Set<number>();
+    const driverUserIds = new Set<number>();
+    const adminUserIds = new Set<number>();
+    const storeIds = new Set<number>();
+
+    for (const [socket, ctx] of this.clients.entries()) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      userIds.add(ctx.userId);
+      if (ctx.roleCode === 'CUSTOMER') customerIds.add(ctx.userId);
+      else if (ctx.roleCode === 'MERCHANT' || ctx.roleCode === 'MERCHANT_STAFF') {
+        merchantUserIds.add(ctx.userId);
+        for (const sid of ctx.storeIds) storeIds.add(sid);
+      } else if (ctx.roleCode === 'DRIVER') {
+        driverUserIds.add(ctx.userId);
+        if (ctx.driverId) driverIds.add(ctx.driverId);
+      } else if (ctx.roleCode === 'ADMIN' || ctx.roleCode === 'SUPER_ADMIN') {
+        adminUserIds.add(ctx.userId);
+      }
+    }
+
+    return {
+      totalSockets: this.clients.size,
+      uniqueUsers: userIds.size,
+      customers: customerIds.size,
+      merchants: merchantUserIds.size,
+      drivers: driverUserIds.size,
+      admins: adminUserIds.size,
+      connectedUserIds: Array.from(userIds),
+      connectedDriverIds: Array.from(driverIds),
+      connectedStoreIds: Array.from(storeIds),
+    };
+  }
+
   getCurrentSeq(): number {
     return this.seqCounter;
   }

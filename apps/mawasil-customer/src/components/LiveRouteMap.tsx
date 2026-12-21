@@ -75,7 +75,7 @@ export function LiveRouteMap({
   const centerTileX = Math.floor(centerXFrac);
   const centerTileY = Math.floor(centerYFrac);
 
-  const toLocalXY = (pt: RouteMapPoint | null | undefined) => {
+  const toLocalXY = (pt: RouteMapPoint | null | undefined): { x: number; y: number; label: string | undefined } | null => {
     if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return null;
     const px = layout.width / 2 + (lngToXFrac(pt.lng, zoom) - centerXFrac) * tileSize;
     const py = layout.height / 2 + (latToYFrac(pt.lat, zoom) - centerYFrac) * tileSize;
@@ -109,13 +109,15 @@ export function LiveRouteMap({
   }, [zoom, centerTileX, centerTileY, centerXFrac, centerYFrac, layout.width, layout.height]);
 
   const routeSegments = useMemo(() => {
-    const seq = [storePos, driverPos, dropoffPos].filter(
-      (p): p is { x: number; y: number; label?: string } => Boolean(p),
-    );
+    const seq: Array<{ x: number; y: number }> = [];
+    for (const pt of [storePos, driverPos, dropoffPos]) {
+      if (pt) seq.push({ x: pt.x, y: pt.y });
+    }
     const dots: Array<{ key: string; x: number; y: number }> = [];
     for (let i = 0; i < seq.length - 1; i++) {
       const a = seq[i];
       const b = seq[i + 1];
+      if (!a || !b) continue;
       const steps = 10;
       for (let s = 1; s < steps; s++) {
         const t = s / steps;

@@ -267,6 +267,24 @@ export interface NotificationDto {
   type: string;
   isRead: boolean;
   createdAt: string;
+  orderId?: number | null;
+  orderNumber?: string | null;
+  ticketId?: number | null;
+  customerPhone?: string | null;
+  driverPhone?: string | null;
+  storePhone?: string | null;
+}
+
+export interface LivePresenceSummaryDto {
+  totalSockets: number;
+  uniqueUsers: number;
+  customers: number;
+  merchants: number;
+  drivers: number;
+  admins: number;
+  connectedUserIds: number[];
+  connectedDriverIds: number[];
+  connectedStoreIds: number[];
 }
 
 export interface SupportTicketDto {

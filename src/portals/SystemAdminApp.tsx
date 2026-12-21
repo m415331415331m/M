@@ -18,6 +18,8 @@ import {
   Sun,
 } from 'lucide-react';
 import { apiRequest, setInMemoryToken } from '../lib/apiClient';
+import { playNotificationChime } from '../lib/soundAlert';
+import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type { AuthUserDto } from '../types/ecosystem';
 
@@ -45,6 +47,17 @@ export function SystemAdminApp() {
   const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '' });
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+
+  const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const [overview, setOverview] = useState<{
     server: { nodeVersion: string; platform: string; uptimeSeconds: number; rssMb: number; heapUsedMb: number; heapTotalMb: number; loadAvg: number[]; wsClients: number };
@@ -120,7 +133,8 @@ export function SystemAdminApp() {
     }
   }, [themeMode]);
 
-  const loadSysAdmin = useCallback(async () => {
+  const loadSysAdmin = useCallback(async (showFeedback = false) => {
+    if (showFeedback) setRefreshing(true);
     try {
       const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session');
       if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
@@ -143,6 +157,11 @@ export function SystemAdminApp() {
       setLoginAttempts(attempts.attempts ?? []);
       setErrorsList(errs.errors ?? []);
       setProviders(prov.providers);
+      setLastSyncedAt(new Date());
+      if (showFeedback) {
+        playNotificationChime('success');
+        pushToast('success', isAr ? 'تم تحديث قراءات الخادم والأمان بنجاح' : 'System telemetry refreshed');
+      }
       setMaintForm({
         enabled: Boolean(ov.maintenanceMode?.enabled),
         messageAr: ov.maintenanceMode?.messageAr || '',
@@ -177,12 +196,17 @@ export function SystemAdminApp() {
         desktopBuild: String(deskVer?.build || 4),
         desktopUrl: deskVer?.downloadUrl || deskVer?.installerUrl || '',
       });
-    } catch {
-      setUser(null);
+    } catch (err) {
+      if (showFeedback) {
+        pushToast('error', (err as Error).message);
+      } else {
+        setUser(null);
+      }
     } finally {
       setLoading(false);
+      if (showFeedback) setRefreshing(false);
     }
-  }, []);
+  }, [isAr, pushToast]);
 
   useEffect(() => {
     loadSysAdmin();
@@ -214,11 +238,11 @@ export function SystemAdminApp() {
   if (!user) {
     return (
       <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col justify-between p-6 transition-colors">
-        <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#101216] dark:text-[#D4AF37]">WESAL SYSADMIN</span>
-          <div className="flex items-center gap-3 text-xs">
-            <a href="/" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
-              {t('موقع العملاء', 'Storefront')}
+        <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-2">
+          <span className="text-base sm:text-xl font-bold whitespace-nowrap text-[#101216] dark:text-[#D4AF37]">WESAL SYSADMIN</span>
+          <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+            <a href="/" className="whitespace-nowrap text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+              {t('العملاء', 'Store')}
             </a>
             <button
               type="button"
@@ -227,7 +251,7 @@ export function SystemAdminApp() {
             >
               {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
-            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer">
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-2.5 sm:px-3 py-1.5 whitespace-nowrap rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer">
               {isAr ? 'English' : 'العربية'}
             </button>
           </div>
@@ -346,36 +370,54 @@ export function SystemAdminApp() {
         onTouchStart={swipeHandlers.onTouchStart}
         onTouchEnd={swipeHandlers.onTouchEnd}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label={t('فتح القائمة', 'Open Menu')}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#101216] text-[#D4AF37] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
             >
-              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <Menu className="w-4 h-4" />
               <span>{t('القائمة', 'Menu')}</span>
             </button>
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
             >
               <Menu className="w-4 h-4 text-[#D4AF37]" />
               <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse')}</span>
             </button>
-            <h1 className="text-xl sm:text-2xl font-bold">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'Independent System Administration Console')}</h1>
+            <h1 className="text-sm sm:text-base font-bold truncate">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'System Administration')}</h1>
           </div>
-          <button
-            type="button"
-            onClick={() => loadSysAdmin()}
-            className="px-3.5 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('تحديث القراءات', 'Refresh Metrics')}</span>
-          </button>
-        </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {lastSyncedAt && (
+              <span className="hidden md:inline-block text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                {lastSyncedAt.toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void loadSysAdmin(true)}
+              className="px-3.5 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-65"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? t('جاري التحديث...', 'Syncing...') : t('تحديث القراءات', 'Refresh Metrics')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={t('تبديل المظهر', 'Toggle theme')}
+              className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] active:scale-95 transition-transform cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4 text-[#20242B]" />}
+            </button>
+          </div>
+        </header>
+
+        <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
 
         {(errorMsg || successMsg) && (
           <div className="space-y-2">

@@ -19,6 +19,7 @@ import {
   merchants,
   notifications,
   orderItems,
+  orderMessages,
   orders,
   payments,
   platformSettings,
@@ -2350,7 +2351,91 @@ export function createApiRouter() {
       .where(eq(notifications.userId, req.authUser!.id))
       .orderBy(desc(notifications.createdAt))
       .limit(50);
-    res.json({ notifications: list });
+
+    // Extract real order numbers mentioned in notification text so replies & phone links connect directly
+    const orderNumRegex = /(?:WS|MW)-[A-Z0-9-]+/gi;
+    const candidateNums = new Set<string>();
+    for (const n of list) {
+      const hay = `${n.titleEn} ${n.bodyEn} ${n.titleAr} ${n.bodyAr}`;
+      const matches = hay.match(orderNumRegex);
+      if (matches) {
+        for (const m of matches) candidateNums.add(m.toUpperCase());
+      }
+    }
+
+    const orderMap = new Map<
+      string,
+      {
+        orderId: number;
+        orderNumber: string;
+        customerPhone: string | null;
+        driverPhone: string | null;
+        storePhone: string | null;
+      }
+    >();
+
+    if (candidateNums.size > 0) {
+      const matchedOrders = await db
+        .select()
+        .from(orders)
+        .where(inArray(orders.orderNumber, Array.from(candidateNums)));
+
+      for (const ord of matchedOrders) {
+        const allowed = await canUserAccessOrder(req.authUser!, ord);
+        if (!allowed) continue;
+
+        let customerPhone: string | null = null;
+        let driverPhone: string | null = null;
+        let storePhone: string | null = null;
+
+        const [cust] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, ord.customerId)).limit(1);
+        if (cust?.userId) {
+          const [cu] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, cust.userId)).limit(1);
+          customerPhone = cu?.phone || null;
+        }
+        if (ord.driverId) {
+          const [drv] = await db.select({ userId: drivers.userId }).from(drivers).where(eq(drivers.id, ord.driverId)).limit(1);
+          if (drv?.userId) {
+            const [du] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, drv.userId)).limit(1);
+            driverPhone = du?.phone || null;
+          }
+        }
+        if (ord.storeId) {
+          const [st] = await db.select({ merchantId: stores.merchantId }).from(stores).where(eq(stores.id, ord.storeId)).limit(1);
+          if (st?.merchantId) {
+            const [m] = await db.select({ ownerUserId: merchants.ownerUserId }).from(merchants).where(eq(merchants.id, st.merchantId)).limit(1);
+            if (m?.ownerUserId) {
+              const [mu] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, m.ownerUserId)).limit(1);
+              storePhone = mu?.phone || null;
+            }
+          }
+        }
+
+        orderMap.set(ord.orderNumber.toUpperCase(), {
+          orderId: ord.id,
+          orderNumber: ord.orderNumber,
+          customerPhone,
+          driverPhone,
+          storePhone,
+        });
+      }
+    }
+
+    const enriched = list.map((n) => {
+      const hay = `${n.titleEn} ${n.bodyEn} ${n.titleAr} ${n.bodyAr}`;
+      const match = hay.match(orderNumRegex)?.[0]?.toUpperCase();
+      const linked = match ? orderMap.get(match) : undefined;
+      return {
+        ...n,
+        orderId: linked?.orderId ?? null,
+        orderNumber: linked?.orderNumber ?? null,
+        customerPhone: linked?.customerPhone ?? null,
+        driverPhone: linked?.driverPhone ?? null,
+        storePhone: linked?.storePhone ?? null,
+      };
+    });
+
+    res.json({ notifications: enriched });
   });
 
   router.post('/notifications/:id/read', requireAuth, async (req: AuthRequest, res) => {
@@ -2364,6 +2449,105 @@ export function createApiRouter() {
       .set({ isRead: true })
       .where(and(eq(notifications.id, id), eq(notifications.userId, req.authUser!.id)));
     res.json({ ok: true });
+  });
+
+  router.post('/notifications/:id/reply', requireAuth, async (req: AuthRequest, res) => {
+    const id = parsePositiveId(req.params.id);
+    const message = String((req.body as { message?: string })?.message || '').trim();
+    if (!id || !message) {
+      res.status(400).json({ error: 'Notification ID and non-empty reply message are required' });
+      return;
+    }
+    const [notif] = await db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.id, id), eq(notifications.userId, req.authUser!.id)))
+      .limit(1);
+    if (!notif) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
+
+    await db.update(notifications).set({ isRead: true }).where(eq(notifications.id, id));
+
+    const hay = `${notif.titleEn} ${notif.bodyEn} ${notif.titleAr} ${notif.bodyAr}`;
+    const orderNum = hay.match(/(?:WS|MW)-[A-Z0-9-]+/i)?.[0]?.toUpperCase();
+    if (orderNum) {
+      const [ord] = await db.select().from(orders).where(eq(orders.orderNumber, orderNum)).limit(1);
+      if (ord && (await canUserAccessOrder(req.authUser!, ord))) {
+        const [createdMsg] = await db
+          .insert(orderMessages)
+          .values({
+            orderId: ord.id,
+            senderUserId: req.authUser!.id,
+            senderName: req.authUser!.fullName,
+            senderRole: req.authUser!.roleCode,
+            message: message.slice(0, 1000),
+          })
+          .returning();
+
+        const targetUserIds: number[] = [];
+        const [cust] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, ord.customerId)).limit(1);
+        if (cust?.userId && cust.userId !== req.authUser!.id) targetUserIds.push(cust.userId);
+        if (ord.driverId) {
+          const [drv] = await db.select({ userId: drivers.userId }).from(drivers).where(eq(drivers.id, ord.driverId)).limit(1);
+          if (drv?.userId && drv.userId !== req.authUser!.id) targetUserIds.push(drv.userId);
+        }
+        if (ord.storeId) {
+          const [st] = await db.select({ merchantId: stores.merchantId }).from(stores).where(eq(stores.id, ord.storeId)).limit(1);
+          if (st?.merchantId) {
+            const [m] = await db.select({ ownerUserId: merchants.ownerUserId }).from(merchants).where(eq(merchants.id, st.merchantId)).limit(1);
+            if (m?.ownerUserId && m.ownerUserId !== req.authUser!.id) targetUserIds.push(m.ownerUserId);
+          }
+        }
+
+        const uniqueTargets = Array.from(new Set(targetUserIds));
+        if (uniqueTargets.length > 0) {
+          await db.insert(notifications).values(
+            uniqueTargets.map((uid) => ({
+              userId: uid,
+              titleAr: `رد جديد على الطلب ${ord.orderNumber}`,
+              titleEn: `New reply on order ${ord.orderNumber}`,
+              bodyAr: `${req.authUser!.fullName}: ${message.slice(0, 180)}`,
+              bodyEn: `${req.authUser!.fullName}: ${message.slice(0, 180)}`,
+              type: 'MESSAGE',
+            })),
+          );
+          void dispatchFcmPushToUsers({
+            userIds: uniqueTargets,
+            title: `رد على الطلب ${ord.orderNumber}`,
+            body: `${req.authUser!.fullName}: ${message.slice(0, 140)}`,
+            data: { orderId: String(ord.id), orderNumber: ord.orderNumber, type: 'MESSAGE' },
+          });
+        }
+
+        wsHub.broadcast(
+          'order:message_created',
+          { orderId: ord.id, orderNumber: ord.orderNumber, message: createdMsg },
+          { storeId: ord.storeId, driverId: ord.driverId, userIds: uniqueTargets },
+        );
+
+        res.status(201).json({ ok: true, mode: 'order_message', orderId: ord.id, orderNumber: ord.orderNumber, message: createdMsg });
+        return;
+      }
+    }
+
+    // Fallback: create a real tracked support ticket linked to this notification reply
+    const [ticket] = await db
+      .insert(supportTickets)
+      .values({
+        userId: req.authUser!.id,
+        contactName: req.authUser!.fullName,
+        contactEmail: req.authUser!.email,
+        subject: `رد على: ${notif.titleAr}`.slice(0, 180),
+        message: message.slice(0, 2000),
+        priority: 'NORMAL',
+        status: 'OPEN',
+      })
+      .returning();
+
+    wsHub.broadcast('notification:created', { type: 'TICKET_REPLY', ticketId: ticket.id });
+    res.status(201).json({ ok: true, mode: 'support_ticket', ticket });
   });
 
   router.post('/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
@@ -4362,6 +4546,7 @@ export function createApiRouter() {
       const totalCommission = delivered.reduce((s, o) => s + Number(o.commissionAmount), 0);
       const activeOrders = allOrders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status));
 
+      const livePresence = wsHub.getPresenceSummary();
       res.json({
         kpis: {
           totalOrders: allOrders.length,
@@ -4373,8 +4558,11 @@ export function createApiRouter() {
           pendingMerchants: allMerchants.filter((m) => m.verificationStatus === 'PENDING').length,
           totalDrivers: allDrivers.length,
           onlineDrivers: allDrivers.filter((d) => d.driver.isOnline).length,
+          connectedDrivers: livePresence.drivers,
+          connectedUsers: livePresence.uniqueUsers,
           pendingDrivers: allDrivers.filter((d) => d.driver.verificationStatus === 'PENDING').length,
         },
+        livePresence,
         orders: allOrders.slice(0, 50),
         stores: allStores,
         merchants: allMerchants,
@@ -4383,6 +4571,7 @@ export function createApiRouter() {
           fullName: d.fullName,
           email: d.email,
           phone: d.phone,
+          wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
         })),
         zones: allZones,
         documents: recentDocs,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   DollarSign,
   FileCheck2,
   Headphones,
@@ -10,6 +11,7 @@ import {
   Moon,
   Navigation,
   Radar,
+  RefreshCw,
   Server,
   Settings,
   Shield,
@@ -27,8 +29,19 @@ import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/ap
 import { playNotificationChime } from '../lib/soundAlert';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
 import { DispatchControlCenter } from '../components/DispatchControlCenter';
+import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
+import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
-import type { AuthUserDto, DeliveryZoneDto, OrderDto, SiteConfigDto, StoreDto, SupportTicketDto } from '../types/ecosystem';
+import type {
+  AuthUserDto,
+  DeliveryZoneDto,
+  LivePresenceSummaryDto,
+  NotificationDto,
+  OrderDto,
+  SiteConfigDto,
+  StoreDto,
+  SupportTicketDto,
+} from '../types/ecosystem';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 import { formatMoney } from '../core/i18n';
 
@@ -76,7 +89,20 @@ export function AdminPortalApp() {
   const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '', fullName: 'سعيد المعمري' });
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
+
+  const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const [dashboard, setDashboard] = useState<{
     kpis: {
@@ -89,8 +115,11 @@ export function AdminPortalApp() {
       pendingMerchants: number;
       totalDrivers: number;
       onlineDrivers: number;
+      connectedDrivers?: number;
+      connectedUsers?: number;
       pendingDrivers: number;
     };
+    livePresence?: LivePresenceSummaryDto;
     orders: OrderDto[];
     stores: StoreDto[];
     merchants: Array<{ id: number; nameAr: string; nameEn: string; verificationStatus: string; crNumber: string; commissionRateBps: number }>;
@@ -103,6 +132,7 @@ export function AdminPortalApp() {
       plateNumber: string;
       verificationStatus: string;
       isOnline: boolean;
+      wsConnected?: boolean;
       currentLat: number | null;
       currentLng: number | null;
       lastLocationAt: string | null;
@@ -114,8 +144,9 @@ export function AdminPortalApp() {
 
   const [liveOps, setLiveOps] = useState<{
     activeOrders: OrderDto[];
-    onlineDrivers: Array<{ id: number; fullName: string; currentLat: number | null; currentLng: number | null; plateNumber: string }>;
+    onlineDrivers: Array<{ id: number; fullName: string; currentLat: number | null; currentLng: number | null; plateNumber: string; wsConnected?: boolean }>;
     stores: StoreDto[];
+    livePresence?: LivePresenceSummaryDto;
   } | null>(null);
 
   const [customersList, setCustomersList] = useState<
@@ -213,7 +244,10 @@ export function AdminPortalApp() {
     }
   }, [themeMode]);
 
-  const loadAdminData = useCallback(async () => {
+  const loadAdminData = useCallback(async (showFeedback = false) => {
+    if (showFeedback) {
+      setRefreshing(true);
+    }
     try {
       const [boot, cfgRes, session] = await Promise.all([
         apiRequest<{ needsClaim: boolean; defaultAdminEmail: string }>('/api/auth/admin/bootstrap-status'),
@@ -230,7 +264,7 @@ export function AdminPortalApp() {
       }
       setUser(session.user);
 
-      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes] = await Promise.all([
+      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes, notifRes] = await Promise.all([
         apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard'),
         apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops'),
         apiRequest<{ customers: typeof customersList }>('/api/admin/customers'),
@@ -240,6 +274,7 @@ export function AdminPortalApp() {
         apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons'),
         apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets'),
         apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings'),
+        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
       ]);
 
       setDashboard(dashRes);
@@ -250,6 +285,8 @@ export function AdminPortalApp() {
       setAdminUsers(usersRes.users ?? []);
       setAdminCoupons(coupRes.coupons ?? []);
       setTickets(tickRes.tickets ?? []);
+      setNotifications(notifRes.notifications ?? []);
+      setLastSyncedAt(new Date());
 
       const defaults = settRes.settings.find((s) => s.key === 'delivery_defaults');
       if (defaults?.valueJson) {
@@ -259,15 +296,26 @@ export function AdminPortalApp() {
       if (company?.valueJson) {
         setCompanyForm((prev) => ({ ...prev, ...(company.valueJson as Partial<typeof companyForm>) }));
       }
-    } catch {
-      setUser(null);
+      if (showFeedback) {
+        playNotificationChime('success');
+        pushToast('success', isAr ? 'تم تحديث بيانات لوحة الإدارة والحضور اللحظي' : 'Admin data and live presence refreshed');
+      }
+    } catch (err) {
+      if (showFeedback) {
+        pushToast('error', (err as Error).message || (isAr ? 'تعذر تحديث البيانات' : 'Failed to refresh data'));
+      } else {
+        setUser(null);
+      }
     } finally {
       setLoading(false);
+      if (showFeedback) {
+        setRefreshing(false);
+      }
     }
-  }, []);
+  }, [isAr, pushToast]);
 
   useEffect(() => {
-    loadAdminData();
+    void loadAdminData(false);
   }, [loadAdminData]);
 
   useEffect(() => {
@@ -279,18 +327,24 @@ export function AdminPortalApp() {
         const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
         const noteAr = typeof payload?.messageAr === 'string' ? payload.messageAr : '';
         const noteEn = typeof payload?.messageEn === 'string' ? payload.messageEn : '';
-        setErrorMsg(
+        pushToast(
+          'warning',
           isAr
             ? `تنبيه تأخير مباشر (${orderNo}): ${noteAr || 'تجاوز أو ازدحام يتطلب متابعة فورية'}`
             : `Live Delay Alert (${orderNo}): ${noteEn || 'Delay or SLA breach requires attention'}`,
         );
       } else if (eventName === 'order:created') {
         playNotificationChime('order');
+        const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
+        pushToast('info', isAr ? `طلب جديد وصل (${orderNo})` : `New order received (${orderNo})`);
+      } else if (eventName === 'order:message_created') {
+        playNotificationChime('order');
+        pushToast('info', isAr ? 'رسالة جديدة ضمن محادثة الطلب' : 'New message in order chat');
       }
-      loadAdminData();
+      void loadAdminData(false);
     });
     return unsub;
-  }, [user, isAr, loadAdminData]);
+  }, [user, isAr, loadAdminData, pushToast]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -350,13 +404,13 @@ export function AdminPortalApp() {
   if (!user) {
     return (
       <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col justify-between p-6 transition-colors">
-        <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#101216] dark:text-[#D4AF37]">{t('وِصَال للإدارة العليا', 'WESAL ADMIN')}</span>
-          <div className="flex items-center gap-3 text-xs">
-            <a href="/" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
-              {t('موقع العملاء', 'Customer Storefront')}
+        <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-2">
+          <span className="text-base sm:text-xl font-bold whitespace-nowrap text-[#101216] dark:text-[#D4AF37]">{t('وِصَال للإدارة العليا', 'WESAL ADMIN')}</span>
+          <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+            <a href="/" className="whitespace-nowrap text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+              {t('العملاء', 'Store')}
             </a>
-            <a href="/merchant" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+            <a href="/merchant" className="hidden sm:inline whitespace-nowrap text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
               {t('بوابة التاجر', 'Merchant Portal')}
             </a>
             <button
@@ -367,7 +421,7 @@ export function AdminPortalApp() {
             >
               {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
-            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-3 py-1.5 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer">
+            <button type="button" onClick={() => setLang(isAr ? 'en' : 'ar')} className="px-2.5 sm:px-3 py-1.5 whitespace-nowrap rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer">
               {isAr ? 'English' : 'العربية'}
             </button>
           </div>
@@ -554,28 +608,78 @@ export function AdminPortalApp() {
         onTouchStart={swipeHandlers.onTouchStart}
         onTouchEnd={swipeHandlers.onTouchEnd}
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label={t('فتح القائمة', 'Open Menu')}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#101216] text-[#D4AF37] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
             >
-              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <Menu className="w-4 h-4" />
               <span>{t('القائمة', 'Menu')}</span>
             </button>
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
             >
               <Menu className="w-4 h-4 text-[#D4AF37]" />
               <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
             </button>
+            {lastSyncedAt && (
+              <span className="hidden sm:inline-block text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                {t('آخر تحديث:', 'Synced:')} {lastSyncedAt.toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
           </div>
-          <span className="text-xs font-mono text-[#697386] dark:text-[#A7B0BE]">{currency}</span>
-        </div>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="admin-refresh-btn"
+              disabled={refreshing}
+              onClick={() => void loadAdminData(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-65"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? t('جاري التحديث...', 'Syncing...') : t('تحديث البيانات', 'Refresh')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotifDrawerOpen(true)}
+              aria-label={t('الإشعارات', 'Notifications')}
+              className="relative p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-[#101216] dark:text-[#D4AF37] active:scale-95 transition-transform cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {notifications.filter((n) => !n.isRead).length > 0 && (
+                <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-[#D4AF37] text-[#101216] text-[10px] font-bold flex items-center justify-center font-mono">
+                  {notifications.filter((n) => !n.isRead).length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={t('تبديل المظهر', 'Toggle theme')}
+              className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] active:scale-95 transition-transform cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4 text-[#20242B]" />}
+            </button>
+            <span className="hidden md:inline-block text-xs font-mono text-[#697386] dark:text-[#A7B0BE] px-1">{currency}</span>
+          </div>
+        </header>
+
+        <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
+        <PortalNotificationsDrawer
+          open={notifDrawerOpen}
+          isAr={isAr}
+          notifications={notifications}
+          onClose={() => setNotifDrawerOpen(false)}
+          onRefresh={() => loadAdminData(false)}
+          onToast={(k, m) => pushToast(k, m)}
+          onOpenOrder={() => setTab('orders')}
+        />
+
         {(errorMsg || successMsg) && (
           <div className="space-y-2">
             {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
@@ -589,10 +693,10 @@ export function AdminPortalApp() {
             currency={currency}
             wsTick={wsTick}
             onStatus={(m) => {
-              setSuccessMsg(m);
-              void loadAdminData();
+              pushToast('success', m);
+              void loadAdminData(false);
             }}
-            onError={setErrorMsg}
+            onError={(m) => pushToast('error', m)}
           />
         )}
 
@@ -600,15 +704,15 @@ export function AdminPortalApp() {
         {tab === 'overview' && dashboard && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h1 className="text-2xl font-bold">{t('مركز القيادة التنفيذي — بيانات حقيقية مباشرة', 'Executive Operations Overview')}</h1>
+              <h1 className="text-xl sm:text-2xl font-bold">{t('مركز القيادة التنفيذي — بيانات حقيقية مباشرة', 'Executive Operations Overview')}</h1>
               <a
                 href="/api/admin/reports/export"
-                className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"
+                className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold active:scale-95 transition-transform"
               >
                 {t('تصدير تقرير العمليات CSV', 'Export Operations CSV')}
               </a>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('إجمالي الطلبات', 'Total Orders')}</div>
                 <div className="text-2xl font-bold font-mono tabular-nums mt-1">{dashboard.kpis.totalOrders}</div>
@@ -619,11 +723,11 @@ export function AdminPortalApp() {
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('الإيرادات المحققة', 'Delivered Revenue')}</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1">{formatMoney(dashboard.kpis.totalRevenue, lang, currency)}</div>
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 break-words">{formatMoney(dashboard.kpis.totalRevenue, lang, currency)}</div>
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="text-xs text-stone-500">{t('عمولات المنصة', 'Commissions')}</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812]">
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812] break-words">
                   {formatMoney(dashboard.kpis.totalCommission, lang, currency)}
                 </div>
               </div>
@@ -631,6 +735,21 @@ export function AdminPortalApp() {
                 <div className="text-xs text-stone-500">{t('المندوبون المتصلون', 'Online Drivers')}</div>
                 <div className="text-2xl font-bold font-mono tabular-nums mt-1">
                   {dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}
+                </div>
+                <div className="text-[10px] text-emerald-700 mt-0.5 font-mono">
+                  {t('متصل لحظياً:', 'Live WS:')} {dashboard.livePresence?.drivers ?? 0}
+                </div>
+              </div>
+              <div className="p-4 bg-white rounded-xl border border-[#D4AF37]/50">
+                <div className="text-xs text-stone-500">{t('المتصلون الآن (فعلي)', 'Live Connected')}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812]">
+                  {dashboard.livePresence?.uniqueUsers ?? 0}
+                </div>
+                <div className="text-[10px] text-stone-500 mt-0.5 leading-tight">
+                  {t(
+                    `ع:${dashboard.livePresence?.customers ?? 0} · ت:${dashboard.livePresence?.merchants ?? 0} · م:${dashboard.livePresence?.drivers ?? 0} · إ:${dashboard.livePresence?.admins ?? 0}`,
+                    `C:${dashboard.livePresence?.customers ?? 0} · M:${dashboard.livePresence?.merchants ?? 0} · D:${dashboard.livePresence?.drivers ?? 0} · A:${dashboard.livePresence?.admins ?? 0}`,
+                  )}
                 </div>
               </div>
             </div>
@@ -679,20 +798,52 @@ export function AdminPortalApp() {
               lang={lang}
               heightClass="h-[440px]"
             />
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="font-bold">{t('طلبات نشطة على الخريطة', 'Active Orders')}</div>
                 <div className="text-2xl font-mono mt-1">{liveOps.activeOrders.length}</div>
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="font-bold">{t('مندوبون متصلون الآن', 'Online Drivers')}</div>
+                <div className="font-bold">{t('مندوبون متاحون الآن', 'Online Drivers')}</div>
                 <div className="text-2xl font-mono mt-1">{liveOps.onlineDrivers.length}</div>
+                <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                  {t('متصل WS لحظياً:', 'Live WS:')}{' '}
+                  {liveOps.onlineDrivers.filter((d) => d.wsConnected).length}
+                </div>
               </div>
               <div className="p-4 bg-white rounded-xl border border-stone-200">
                 <div className="font-bold">{t('المتاجر المسجلة', 'Registered Stores')}</div>
                 <div className="text-2xl font-mono mt-1">{liveOps.stores.length}</div>
               </div>
+              <div className="p-4 bg-white rounded-xl border border-stone-200">
+                <div className="font-bold">{t('الحضور الحقيقي عبر النظام', 'Real-Time WS Presence')}</div>
+                <div className="text-2xl font-mono mt-1">{liveOps.livePresence?.uniqueUsers ?? 0}</div>
+                <div className="text-[11px] text-stone-500 mt-0.5">
+                  {t(
+                    `عميل:${liveOps.livePresence?.customers ?? 0} · تاجر:${liveOps.livePresence?.merchants ?? 0} · مندوب:${liveOps.livePresence?.drivers ?? 0}`,
+                    `C:${liveOps.livePresence?.customers ?? 0} · M:${liveOps.livePresence?.merchants ?? 0} · D:${liveOps.livePresence?.drivers ?? 0}`,
+                  )}
+                </div>
+              </div>
             </div>
+            {liveOps.onlineDrivers.length > 0 && (
+              <div className="p-4 bg-white rounded-xl border border-stone-200 space-y-2">
+                <div className="text-xs font-bold">{t('قائمة المندوبين في الميدان وحالة الاتصال الفعلي', 'Field Drivers & Real Socket Status')}</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                  {liveOps.onlineDrivers.map((d) => (
+                    <div key={d.id} className="p-3 rounded-lg border border-stone-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">{d.fullName}</div>
+                        <div className="font-mono text-[11px] text-stone-500 truncate">{d.plateNumber || `#${d.id}`}</div>
+                      </div>
+                      <span className={`shrink-0 px-2 py-0.5 rounded font-semibold ${d.wsConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                        {d.wsConnected ? t('WS متصل', 'WS Live') : t('GPS فقط', 'GPS Only')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -732,14 +883,19 @@ export function AdminPortalApp() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/orders/${ord.id}/reassign`, {
-                          method: 'POST',
-                          body: { driverId: reassignDriverId[ord.id] ? Number(reassignDriverId[ord.id]) : undefined },
-                        });
-                        setSuccessMsg(t('تم إرسال عرض التوجيه للمندوب', 'Dispatch offer sent'));
-                        await loadAdminData();
+                        try {
+                          await apiRequest(`/api/admin/orders/${ord.id}/reassign`, {
+                            method: 'POST',
+                            body: { driverId: reassignDriverId[ord.id] ? Number(reassignDriverId[ord.id]) : undefined },
+                          });
+                          playNotificationChime('order');
+                          pushToast('success', t(`تم إرسال عرض التوجيه للطلب ${ord.orderNumber}`, `Dispatch offer sent for ${ord.orderNumber}`));
+                          await loadAdminData(false);
+                        } catch (err) {
+                          pushToast('error', (err as Error).message);
+                        }
                       }}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer active:scale-95 transition-transform"
                     >
                       {t('توجيه', 'Dispatch')}
                     </button>
@@ -747,14 +903,19 @@ export function AdminPortalApp() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiRequest(`/api/admin/orders/${ord.id}/override-status`, {
-                            method: 'POST',
-                            body: { status: 'CANCELLED', reason: 'Admin operational cancellation' },
-                          });
-                          setSuccessMsg(t('تم إلغاء الطلب إدارياً', 'Order cancelled by admin'));
-                          await loadAdminData();
+                          try {
+                            await apiRequest(`/api/admin/orders/${ord.id}/override-status`, {
+                              method: 'POST',
+                              body: { status: 'CANCELLED', reason: 'Admin operational cancellation' },
+                            });
+                            playNotificationChime('alert');
+                            pushToast('warning', t(`تم إلغاء الطلب ${ord.orderNumber} إدارياً`, `Order ${ord.orderNumber} cancelled by admin`));
+                            await loadAdminData(false);
+                          } catch (err) {
+                            pushToast('error', (err as Error).message);
+                          }
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer active:scale-95 transition-transform"
                       >
                         {t('إلغاء إداري', 'Force Cancel')}
                       </button>
@@ -823,9 +984,24 @@ export function AdminPortalApp() {
               dashboard.drivers.map((d) => (
                 <div key={d.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm">
                   <div>
-                    <div className="font-bold">{d.fullName}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold">{d.fullName}</span>
+                      {d.wsConnected ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                          {t('متصل لحظياً WS', 'Live WS')}
+                        </span>
+                      ) : d.isOnline ? (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold">
+                          {t('نشط (بدون اتصال WS)', 'Online (No WS)')}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-600 text-[11px] font-semibold">
+                          {t('غير متصل', 'Offline')}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-stone-500">
-                      {d.email} · {d.vehicleType} ({d.plateNumber}) · {d.verificationStatus} · {d.isOnline ? t('متصل', 'Online') : t('غير متصل', 'Offline')}
+                      {d.email} · {d.vehicleType} ({d.plateNumber}) · {d.verificationStatus}
                     </div>
                     <div className="text-xs font-mono text-stone-500 mt-1">
                       {d.currentLat !== null && d.currentLng !== null
@@ -837,40 +1013,60 @@ export function AdminPortalApp() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
-                        await loadAdminData();
+                        try {
+                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
+                          pushToast('success', t(`تم اعتماد المندوب ${d.fullName}`, `Approved driver ${d.fullName}`));
+                          await loadAdminData(false);
+                        } catch (err) {
+                          pushToast('error', (err as Error).message);
+                        }
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
                     >
                       {t('اعتماد المندوب', 'Approve')}
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO' } });
-                        await loadAdminData();
+                        try {
+                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO' } });
+                          pushToast('info', t(`تم طلب استكمال وثائق ${d.fullName}`, `Requested more info from ${d.fullName}`));
+                          await loadAdminData(false);
+                        } catch (err) {
+                          pushToast('error', (err as Error).message);
+                        }
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
                     >
                       {t('استكمال وثائق', 'Request Info')}
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED' } });
-                        await loadAdminData();
+                        try {
+                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED' } });
+                          pushToast('warning', t(`تم تعليق حساب ${d.fullName}`, `Suspended ${d.fullName}`));
+                          await loadAdminData(false);
+                        } catch (err) {
+                          pushToast('error', (err as Error).message);
+                        }
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
                     >
                       {t('تعليق', 'Suspend')}
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
-                        await loadAdminData();
+                        try {
+                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
+                          pushToast('error', t(`تم رفض حساب ${d.fullName}`, `Rejected ${d.fullName}`));
+                          await loadAdminData(false);
+                        } catch (err) {
+                          pushToast('error', (err as Error).message);
+                        }
                       }}
-                      className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer active:scale-95 transition-transform"
                     >
                       {t('رفض', 'Reject')}
                     </button>

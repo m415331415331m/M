@@ -70,6 +70,7 @@ import type {
   WalletTransactionDto,
 } from '../types/ecosystem';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
+import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
 import { ORDER_LIFECYCLE_STEPS, ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 
 type Lang = 'ar' | 'en';
@@ -1667,7 +1668,30 @@ export function CustomerWebsiteApp() {
       )}
 
       {/* Live Notifications & Alerts Slide-Over (Opens RIGHT in Arabic, LEFT in English) */}
-      {notifDrawerOpen && (
+      {notifDrawerOpen && user && (
+        <PortalNotificationsDrawer
+          open={notifDrawerOpen}
+          isAr={isAr}
+          notifications={notifications}
+          onClose={() => setNotifDrawerOpen(false)}
+          onRefresh={async () => {
+            const res = await apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] }));
+            setNotifications(res.notifications ?? []);
+          }}
+          onToast={(kind, msg) => {
+            if (kind === 'error') {
+              setBannerError(msg);
+            } else {
+              setBannerSuccess(msg);
+            }
+          }}
+          onOpenOrder={(orderId) => {
+            setSelectedOrderId(orderId);
+            navigate(`/orders/${orderId}`, 'order-detail');
+          }}
+        />
+      )}
+      {notifDrawerOpen && !user && (
         <div
           dir={isAr ? 'rtl' : 'ltr'}
           className="fixed inset-0 z-50 bg-[#0B0D12]/52 dark:bg-[#05070A]/68 backdrop-blur-[2px] flex justify-start"
@@ -1685,81 +1709,32 @@ export function CustomerWebsiteApp() {
                 <Bell className="w-4 h-4 text-[#D4AF37]" />
                 <span className="font-bold text-sm">{t('مركز الإشعارات والتنبيهات', 'Notifications & Alerts')}</span>
               </div>
-              <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setNotifDrawerOpen(false)}
+                aria-label={t('إغلاق الإشعارات', 'Close notifications')}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <div className="p-6 text-center space-y-3 rounded-xl bg-stone-50 dark:bg-[#1D202A] border border-stone-200 dark:border-stone-800">
+                <Bell className="w-8 h-8 text-[#C59B27] mx-auto" />
+                <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+                  {t('سجّل الدخول لتتبع إشعارات طلباتك وتحديثات المندوب المباشرة والرد عليها فوراً.', 'Sign in to view live order alerts, reply directly, and call your courier.')}
+                </p>
                 <button
                   type="button"
                   onClick={() => {
-                    const next = !soundMuted;
-                    setSoundMutedState(next);
-                    setSoundMuted(next);
-                    if (!next) playNotificationChime('success');
+                    setNotifDrawerOpen(false);
+                    navigate('/login', 'login');
                   }}
-                  aria-label={soundMuted ? t('تشغيل صوت الإشعارات', 'Unmute notification sound') : t('كتم صوت الإشعارات', 'Mute notification sound')}
-                  title={soundMuted ? t('تشغيل الصوت', 'Unmute') : t('كتم الصوت', 'Mute')}
-                  className="p-1.5 rounded-lg hover:bg-white/10 text-[#D4AF37] cursor-pointer"
+                  className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
                 >
-                  {soundMuted ? <VolumeX className="w-4 h-4 text-stone-400" /> : <Volume2 className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNotifDrawerOpen(false)}
-                  aria-label={t('إغلاق الإشعارات', 'Close notifications')}
-                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
+                  {t('تسجيل الدخول', 'Sign In')}
                 </button>
               </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-              {!user ? (
-                <div className="p-6 text-center space-y-3 rounded-xl bg-stone-50 dark:bg-[#1D202A] border border-stone-200 dark:border-stone-800">
-                  <Bell className="w-8 h-8 text-[#C59B27] mx-auto" />
-                  <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
-                    {t('سجّل الدخول لتتبع إشعارات طلباتك وتحديثات المندوب المباشرة.', 'Sign in to view live order alerts and courier updates.')}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNotifDrawerOpen(false);
-                      navigate('/login', 'login');
-                    }}
-                    className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
-                  >
-                    {t('تسجيل الدخول', 'Sign In')}
-                  </button>
-                </div>
-              ) : notifications.length === 0 ? (
-                <div className="p-6 text-center text-xs text-stone-500 dark:text-stone-400">
-                  {t('لا توجد إشعارات حالياً.', 'No notifications yet.')}
-                </div>
-              ) : (
-                notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={async () => {
-                      if (!n.isRead) {
-                        await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
-                        setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
-                      }
-                    }}
-                    className={`w-full text-start p-3 rounded-xl border transition-colors cursor-pointer space-y-1 ${
-                      n.isRead
-                        ? 'bg-stone-50 dark:bg-[#1D202A]/60 border-stone-200 dark:border-stone-800'
-                        : 'bg-amber-50/80 dark:bg-amber-950/30 border-[#C59B27]/50'
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? n.titleAr : n.titleEn}</div>
-                    <div className="text-[11px] text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? n.bodyAr : n.bodyEn}</div>
-                    <div className="text-[10px] text-stone-400 font-mono" dir="ltr">
-                      {new Date(n.createdAt).toLocaleString(isAr ? 'ar-YE' : 'en-US')}
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-            <div className="p-3.5 border-t border-stone-200 dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400">
-              {t('التنبيهات المباشرة تعمل عبر اتصال الخادم الحي. إشعارات الخلفية عند إغلاق التطبيق تتطلب تفعيل مفاتيح FCM/APNs.', 'Live alerts run via active server connection. Closed-app push requires FCM/APNs credentials.')}
             </div>
           </aside>
         </div>

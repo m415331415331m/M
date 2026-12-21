@@ -498,8 +498,10 @@ export function subscribeRealtimeEvents(
 
     const wsBase = getApiBaseUrl().replace(/^http/i, 'ws');
     const wsUrl = `${wsBase}/ws?token=${encodeURIComponent(token)}`;
+    let ws: WebSocket;
     try {
-      socket = new WebSocket(wsUrl);
+      ws = new WebSocket(wsUrl);
+      socket = ws;
     } catch {
       const delay = Math.min(15_000, 600 * Math.pow(2, attempt));
       attempt += 1;
@@ -507,23 +509,23 @@ export function subscribeRealtimeEvents(
       return;
     }
 
-    socket.onopen = () => {
+    ws.onopen = () => {
       attempt = 0;
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
-        if (socket && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'ping' }));
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }));
         }
       }, 20_000);
       if (hasConnectedOnce && onResync) {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'resync' }));
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resync' }));
         }
         onResync();
       }
       hasConnectedOnce = true;
     };
-    socket.onmessage = (evt) => {
+    ws.onmessage = (evt) => {
       try {
         const parsed = JSON.parse(String(evt.data || '{}')) as {
           event?: string;
@@ -539,7 +541,7 @@ export function subscribeRealtimeEvents(
         // Ignore malformed WS frame
       }
     };
-    socket.onclose = () => {
+    ws.onclose = () => {
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;

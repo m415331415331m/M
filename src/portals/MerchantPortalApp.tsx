@@ -13,6 +13,7 @@ import {
   Package,
   Plus,
   Printer,
+  RefreshCw,
   Settings,
   ShoppingBag,
   Sun,
@@ -25,11 +26,14 @@ import {
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents, uploadFileToApi } from '../lib/apiClient';
 import { playNotificationChime } from '../lib/soundAlert';
 import { LiveMap } from '../components/LiveMap';
+import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
+import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type {
   AuthUserDto,
   CategoryDto,
   DeliveryZoneDto,
+  NotificationDto,
   OrderDto,
   ProductDto,
   ProductOptionDto,
@@ -102,6 +106,20 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   });
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [busyOrderAction, setBusyOrderAction] = useState<string | null>(null);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+
+  const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const [selectedStoreId, setSelectedStoreId] = useState<number | null>(null);
   const [storeData, setStoreData] = useState<{
@@ -215,7 +233,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     }
   }, [themeMode]);
 
-  const loadMerchantWorkspace = useCallback(async () => {
+  const loadMerchantWorkspace = useCallback(async (showFeedback = false) => {
+    if (showFeedback) setRefreshing(true);
     try {
       const [cfgRes, zonesRes, session] = await Promise.all([
         apiRequest<SiteConfigDto>('/api/public/site-config'),
@@ -233,13 +252,14 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       setUser(session.user);
 
       const storeQuery = selectedStoreId ? `?storeId=${selectedStoreId}` : '';
-      const [myStore, myOrders, kdsRes, docsRes, actRes, finRes] = await Promise.all([
+      const [myStore, myOrders, kdsRes, docsRes, actRes, finRes, notifRes] = await Promise.all([
         apiRequest<NonNullable<typeof storeData>>(`/api/merchant/my-store${storeQuery}`),
         apiRequest<{ orders: OrderDto[] }>(`/api/merchant/orders${storeQuery}`),
         apiRequest<{ orders: KdsOrderDto[] }>(`/api/merchant/kds${storeQuery}`),
         apiRequest<{ documents: typeof merchantDocs }>('/api/merchant/documents'),
         apiRequest<{ logs: typeof activityLogs }>(`/api/merchant/activity${storeQuery}`),
         apiRequest<{ settlements: typeof settlements }>(`/api/merchant/finance${storeQuery}`),
+        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
       ]);
 
       setStoreData(myStore);
@@ -248,6 +268,13 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       setMerchantDocs(docsRes.documents ?? []);
       setActivityLogs(actRes.logs ?? []);
       setSettlements(finRes.settlements ?? []);
+      setNotifications(notifRes.notifications ?? []);
+      setLastSyncedAt(new Date());
+
+      if (showFeedback) {
+        if (kdsSoundEnabled) playNotificationChime('success');
+        pushToast('success', isAr ? 'تم تحديث بيانات المتجر والطلبات بنجاح' : 'Store orders & metrics refreshed');
+      }
 
       if (myStore.store) {
         setSelectedStoreId((prev) => prev || myStore.store!.id);
@@ -267,12 +294,17 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           imageUrl: myStore.store.imageUrl || '',
         });
       }
-    } catch {
-      setUser(null);
+    } catch (err) {
+      if (showFeedback) {
+        pushToast('error', (err as Error).message);
+      } else {
+        setUser(null);
+      }
     } finally {
       setLoading(false);
+      if (showFeedback) setRefreshing(false);
     }
-  }, [selectedStoreId]);
+  }, [selectedStoreId, isAr, kdsSoundEnabled, pushToast]);
 
   useEffect(() => {
     loadMerchantWorkspace();
@@ -350,6 +382,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   };
 
   const handleOrderAction = async (orderId: number, action: 'accept' | 'reject' | 'preparing' | 'ready') => {
+    const actionKey = `${orderId}:${action}`;
+    setBusyOrderAction(actionKey);
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -359,15 +393,31 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           : action === 'reject'
             ? { reason: rejectReason[orderId] || t('اعتذر المتجر عن الطلب حالياً', 'Store unavailable') }
             : {};
-      await apiRequest(`/api/merchant/orders/${orderId}/${action}`, { method: 'POST', body });
-      setSuccessMsg(t('تم تحديث حالة الطلب بنجاح', 'Order status updated'));
+      const res = await apiRequest<{ order?: { status?: string; orderNumber?: string } }>(
+        `/api/merchant/orders/${orderId}/${action}`,
+        { method: 'POST', body },
+      );
+      const nextStatus =
+        res.order?.status ||
+        (action === 'accept' ? 'ACCEPTED' : action === 'reject' ? 'REJECTED' : action === 'preparing' ? 'PREPARING' : 'READY_FOR_PICKUP');
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o)));
+      setKdsOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o)));
+      const label = ORDER_STATUS_LABELS[nextStatus as OrderStatus]?.[lang] ?? nextStatus;
+      const ordNo = res.order?.orderNumber || `#${orderId}`;
+      const msg = t(`تم تحديث الطلب ${ordNo} إلى: ${label}`, `Order ${ordNo} updated to: ${label}`);
+      if (kdsSoundEnabled) playNotificationChime(action === 'reject' ? 'alert' : 'success');
+      pushToast(action === 'reject' ? 'warning' : 'success', msg);
       await loadMerchantWorkspace();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      pushToast('error', (err as Error).message);
+    } finally {
+      setBusyOrderAction(null);
     }
   };
 
   const reportOrderDelay = async (orderId: number, extraMinutes = 10) => {
+    const actionKey = `${orderId}:delay`;
+    setBusyOrderAction(actionKey);
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -375,10 +425,13 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         method: 'POST',
         body: { kind: 'KITCHEN_CONGESTION', extraMinutes },
       });
-      setSuccessMsg(t(`تم إرسال إشعار ضغط المطبخ للعميل والمندوب (+${extraMinutes} د)`, `Kitchen congestion alert sent (+${extraMinutes} min)`));
+      if (kdsSoundEnabled) playNotificationChime('alert');
+      pushToast('warning', t(`تم إرسال إشعار ضغط المطبخ للعميل والمندوب (+${extraMinutes} د)`, `Kitchen congestion alert sent (+${extraMinutes} min)`));
       await loadMerchantWorkspace();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      pushToast('error', (err as Error).message);
+    } finally {
+      setBusyOrderAction(null);
     }
   };
 
@@ -410,13 +463,13 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   if (!user) {
     return (
       <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col justify-between p-6 transition-colors">
-        <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#101216] dark:text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</span>
-          <div className="flex items-center gap-3 text-xs">
-            <a href="/" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
-              {t('موقع العملاء', 'Customer Website')}
+        <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-2">
+          <span className="text-base sm:text-xl font-bold whitespace-nowrap text-[#101216] dark:text-[#D4AF37]">{t('وِصَال للتجار', 'WESAL MERCHANT')}</span>
+          <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+            <a href="/" className="whitespace-nowrap text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+              {t('العملاء', 'Store')}
             </a>
-            <a href="/admin" className="text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
+            <a href="/admin" className="hidden sm:inline whitespace-nowrap text-[#697386] dark:text-[#A7B0BE] hover:text-[#101216] dark:hover:text-white">
               {t('بوابة الإدارة', 'Admin Portal')}
             </a>
             <button
@@ -430,7 +483,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             <button
               type="button"
               onClick={() => setLang(isAr ? 'en' : 'ar')}
-              className="px-3 py-1.5 rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer"
+              className="px-2.5 sm:px-3 py-1.5 whitespace-nowrap rounded border border-[#E5E7EB] dark:border-[#2A313C] cursor-pointer"
             >
               {isAr ? 'English' : 'العربية'}
             </button>
@@ -658,28 +711,82 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         onTouchStart={swipeHandlers.onTouchStart}
         onTouchEnd={swipeHandlers.onTouchEnd}
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label={t('فتح القائمة', 'Open Menu')}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#101216] text-[#D4AF37] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
             >
-              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <Menu className="w-4 h-4" />
               <span>{t('القائمة', 'Menu')}</span>
             </button>
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
             >
               <Menu className="w-4 h-4 text-[#D4AF37]" />
               <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
             </button>
+            {lastSyncedAt && (
+              <span className="hidden sm:inline-block text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                {t('آخر تحديث:', 'Synced:')} {lastSyncedAt.toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
           </div>
-          <span className="text-xs font-mono text-[#697386] dark:text-[#A7B0BE]">{currency}</span>
-        </div>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="merchant-refresh-btn"
+              disabled={refreshing}
+              onClick={() => void loadMerchantWorkspace(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-65"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? t('جاري التحديث...', 'Syncing...') : t('تحديث البيانات', 'Refresh')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotifDrawerOpen(true)}
+              aria-label={t('الإشعارات', 'Notifications')}
+              className="relative p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-[#101216] dark:text-[#D4AF37] active:scale-95 transition-transform cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {notifications.filter((n) => !n.isRead).length > 0 && (
+                <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-[#D4AF37] text-[#101216] text-[10px] font-bold flex items-center justify-center font-mono">
+                  {notifications.filter((n) => !n.isRead).length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={t('تبديل المظهر', 'Toggle theme')}
+              className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] active:scale-95 transition-transform cursor-pointer"
+            >
+              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4 text-[#20242B]" />}
+            </button>
+            <span className="hidden md:inline-block text-xs font-mono text-[#697386] dark:text-[#A7B0BE] px-1">{currency}</span>
+          </div>
+        </header>
+
+        <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
+        <PortalNotificationsDrawer
+          open={notifDrawerOpen}
+          isAr={isAr}
+          notifications={notifications}
+          onClose={() => setNotifDrawerOpen(false)}
+          onRefresh={() => loadMerchantWorkspace(false)}
+          onToast={(k, m) => pushToast(k, m)}
+          onOpenOrder={(oid) => {
+            setTab('orders');
+            const found = orders.find((o) => o.id === oid);
+            if (found) void openChat(found);
+          }}
+        />
+
         {storeData?.merchant?.verificationStatus === 'PENDING' && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm">
             {t(
@@ -788,11 +895,12 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                           />
                           <button
                             type="button"
+                            disabled={busyOrderAction === `${ord.id}:accept`}
                             onClick={() => handleOrderAction(ord.id, 'accept')}
-                            className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-60"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>{t('قبول الطلب', 'Accept Order')}</span>
+                            <span>{busyOrderAction === `${ord.id}:accept` ? t('جاري القبول...', 'Accepting...') : t('قبول الطلب', 'Accept Order')}</span>
                           </button>
                           <input
                             type="text"
@@ -803,11 +911,12 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                           />
                           <button
                             type="button"
+                            disabled={busyOrderAction === `${ord.id}:reject`}
                             onClick={() => handleOrderAction(ord.id, 'reject')}
-                            className="px-4 py-2 rounded-lg border border-red-300 text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-4 py-2 rounded-lg border border-red-300 text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-60"
                           >
                             <X className="w-3.5 h-3.5" />
-                            <span>{t('رفض', 'Reject')}</span>
+                            <span>{busyOrderAction === `${ord.id}:reject` ? t('جاري الرفض...', 'Rejecting...') : t('رفض', 'Reject')}</span>
                           </button>
                         </>
                       )}
@@ -815,30 +924,33 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                       {ord.status === 'ACCEPTED' && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ord.id}:preparing`}
                           onClick={() => handleOrderAction(ord.id, 'preparing')}
-                          className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer"
+                          className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-white dark:text-[#101216] text-xs font-bold cursor-pointer active:scale-95 transition-all disabled:opacity-60"
                         >
-                          {t('بدء التحضير', 'Start Preparing')}
+                          {busyOrderAction === `${ord.id}:preparing` ? t('جاري التحديث...', 'Updating...') : t('بدء التحضير', 'Start Preparing')}
                         </button>
                       )}
 
                       {ord.status === 'PREPARING' && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ord.id}:ready`}
                           onClick={() => handleOrderAction(ord.id, 'ready')}
-                          className="px-4 py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold cursor-pointer"
+                          className="px-4 py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold cursor-pointer active:scale-95 transition-all disabled:opacity-60"
                         >
-                          {t('جاهز للاستلام وتوجيه المندوب', 'Mark Ready & Dispatch Driver')}
+                          {busyOrderAction === `${ord.id}:ready` ? t('جاري التوجيه...', 'Dispatching...') : t('جاهز للاستلام وتوجيه المندوب', 'Mark Ready & Dispatch Driver')}
                         </button>
                       )}
 
                       {['ACCEPTED', 'PREPARING', 'READY'].includes(ord.status) && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ord.id}:delay`}
                           onClick={() => reportOrderDelay(ord.id, 10)}
-                          className="px-3 py-2 rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+                          className="px-3 py-2 rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 text-xs font-bold hover:bg-amber-100 cursor-pointer active:scale-95 transition-all disabled:opacity-60"
                         >
-                          {t('🍳 ضغط مطبخ +10د', 'Kitchen Rush +10m')}
+                          {busyOrderAction === `${ord.id}:delay` ? t('جاري الإرسال...', 'Sending...') : t('ضغط مطبخ +10د', 'Kitchen Rush +10m')}
                         </button>
                       )}
                     </div>
@@ -909,42 +1021,46 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                         {t('ملاحظة:', 'Note:')} {ko.notes}
                       </div>
                     )}
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       {ko.status === 'PENDING' && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ko.id}:accept`}
                           onClick={() => handleOrderAction(ko.id, 'accept')}
-                          className="flex-1 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
+                          className="flex-1 min-w-[100px] py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer active:scale-95 transition-transform disabled:opacity-60"
                         >
-                          {t('قبول', 'Accept')}
+                          {busyOrderAction === `${ko.id}:accept` ? t('جاري القبول...', 'Accepting...') : t('قبول', 'Accept')}
                         </button>
                       )}
                       {ko.status === 'ACCEPTED' && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ko.id}:preparing`}
                           onClick={() => handleOrderAction(ko.id, 'preparing')}
-                          className="flex-1 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer"
+                          className="flex-1 min-w-[100px] py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer active:scale-95 transition-transform disabled:opacity-60"
                         >
-                          {t('بدء التحضير', 'Start Prep')}
+                          {busyOrderAction === `${ko.id}:preparing` ? t('جاري البدء...', 'Starting...') : t('بدء التحضير', 'Start Prep')}
                         </button>
                       )}
                       {ko.status === 'PREPARING' && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ko.id}:ready`}
                           onClick={() => handleOrderAction(ko.id, 'ready')}
-                          className="flex-1 py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold cursor-pointer"
+                          className="flex-1 min-w-[120px] py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold cursor-pointer active:scale-95 transition-transform disabled:opacity-60"
                         >
-                          {t('جاهز وتوجيه المندوب', 'Ready & Dispatch')}
+                          {busyOrderAction === `${ko.id}:ready` ? t('جاري التوجيه...', 'Dispatching...') : t('جاهز وتوجيه المندوب', 'Ready & Dispatch')}
                         </button>
                       )}
                       {['ACCEPTED', 'PREPARING', 'READY'].includes(ko.status) && (
                         <button
                           type="button"
+                          disabled={busyOrderAction === `${ko.id}:delay`}
                           onClick={() => reportOrderDelay(ko.id, 10)}
                           title={t('إرسال تنبيه ضغط مطبخ +10د', 'Send Kitchen Delay Alert +10m')}
-                          className="px-2.5 py-2 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 text-[11px] font-bold cursor-pointer"
+                          className="px-2.5 py-2 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 text-[11px] font-bold cursor-pointer active:scale-95 transition-transform disabled:opacity-60"
                         >
-                          +10m
+                          {busyOrderAction === `${ko.id}:delay` ? '...' : '+10m'}
                         </button>
                       )}
                       <button

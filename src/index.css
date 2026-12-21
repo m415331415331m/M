@@ -132,6 +132,95 @@ html.dark .wesal-portal .bg-\[\#0D0E11\] {
   background-color: #171B21;
   border: 1px solid #2A313C;
 }
+html.dark .wesal-portal .bg-amber-50,
+html.dark .wesal-portal .bg-amber-100 {
+  background-color: rgba(120, 82, 12, 0.28);
+  color: #FDE68A;
+}
+html.dark .wesal-portal .bg-red-50,
+html.dark .wesal-portal .bg-red-100 {
+  background-color: rgba(127, 29, 29, 0.30);
+  color: #FECACA;
+}
+html.dark .wesal-portal .bg-emerald-50,
+html.dark .wesal-portal .bg-emerald-100 {
+  background-color: rgba(6, 78, 59, 0.32);
+  color: #A7F3D0;
+}
+html.dark .wesal-portal .bg-blue-50,
+html.dark .wesal-portal .bg-blue-100 {
+  background-color: rgba(30, 58, 138, 0.30);
+  color: #BFDBFE;
+}
+html.dark .wesal-portal .border-amber-200,
+html.dark .wesal-portal .border-amber-300 {
+  border-color: rgba(217, 119, 6, 0.45);
+}
+html.dark .wesal-portal .border-red-200,
+html.dark .wesal-portal .border-red-300 {
+  border-color: rgba(220, 38, 38, 0.45);
+}
+html.dark .wesal-portal .border-emerald-200,
+html.dark .wesal-portal .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+html.dark .wesal-portal .text-amber-950,
+html.dark .wesal-portal .text-amber-900,
+html.dark .wesal-portal .text-amber-800 {
+  color: #FDE68A;
+}
+html.dark .wesal-portal .text-red-800,
+html.dark .wesal-portal .text-red-700 {
+  color: #FCA5A5;
+}
+html.dark .wesal-portal .text-emerald-800,
+html.dark .wesal-portal .text-emerald-700 {
+  color: #6EE7B7;
+}
+html.dark .wesal-portal .hover\:bg-stone-50:hover,
+html.dark .wesal-portal .hover\:bg-stone-100:hover {
+  background-color: #252C35;
+}
+html.dark .wesal-portal .text-\[\#A67812\] {
+  color: #E6C65A;
+}
+html.dark .wesal-portal th {
+  color: #A7B0BE;
+}
+html.dark .wesal-portal td {
+  color: #E2E8F0;
+}
+
+@keyframes wesalToastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wesalToastProgress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.wesal-toast-enter {
+  animation: wesalToastSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.wesal-toast-progress {
+  transform-origin: start center;
+  animation-name: wesalToastProgress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
 
 .leaflet-container {
   font-family: inherit;

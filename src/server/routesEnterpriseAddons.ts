@@ -779,11 +779,18 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       db.select().from(deliveryZones).where(eq(deliveryZones.isActive, true)),
     ]);
 
+    const livePresence = wsHub.getPresenceSummary();
     res.json({
       activeOrders,
-      onlineDrivers: onlineDrivers.map((d) => ({ ...d.driver, fullName: d.fullName, phone: d.phone })),
+      onlineDrivers: onlineDrivers.map((d) => ({
+        ...d.driver,
+        fullName: d.fullName,
+        phone: d.phone,
+        wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
+      })),
       stores: approvedStores,
       zones,
+      livePresence,
     });
   });
 
