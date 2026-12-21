@@ -63,8 +63,13 @@ import {
   validateRefundAmount,
 } from '../core/pricingEngine.ts';
 import {
+  clearScheduledDispatchRetries,
   dispatchOrderToNextDriver,
+  getDispatchConfig,
+  getDispatchOverview,
   getDriverLatestOffers,
+  setDispatchConfig,
+  sweepExpiredOffersAndCascade,
 } from './dispatchService.ts';
 import { registerSysAdminRoutes } from './routesSysAdmin.ts';
 import { registerUploadsAndExtraAuthRoutes } from './routesUploadsAndAuthExtra.ts';
@@ -2915,8 +2920,12 @@ export function createApiRouter() {
     requireAuth,
     requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
     async (req: AuthRequest, res) => {
+      const cfg = await getDispatchConfig();
       await transitionMerchantOrder(req, res, 'READY_FOR_PICKUP', {
-        note: 'الطلب جاهز وتم إرسال إشعار لأقرب مندوب متاح',
+        note:
+          cfg.mode === 'AUTO'
+            ? 'الطلب جاهز وتم تفعيل التوجيه الذكي لأقرب مندوب متاح'
+            : 'الطلب جاهز وبانتظار التوجيه اليدوي من مركز العمليات',
         autoDispatch: true,
       });
     },
@@ -3421,6 +3430,7 @@ export function createApiRouter() {
         }
       }
 
+      clearScheduledDispatchRetries(result.order.id);
       res.json({ order: result.order });
     },
   );
@@ -4098,17 +4108,110 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Invalid order ID' });
         return;
       }
-      const driverId = (req.body as { driverId?: number })?.driverId;
+      const body = req.body as { driverId?: number; directAssign?: boolean };
+      const driverId = body?.driverId ? Number(body.driverId) : undefined;
+      const directAssign = Boolean(body?.directAssign && driverId);
       const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
       if (!order) {
         res.status(404).json({ error: 'Order not found' });
         return;
       }
 
-      const offer = await dispatchOrderToNextDriver(orderId, driverId ? Number(driverId) : undefined);
-      await logAudit(req.authUser!.id, 'ORDER_DISPATCH_REASSIGNED', 'ORDER', orderId, { driverId: driverId ?? null, offerId: offer?.id ?? null }, req.ip ?? '');
-      wsHub.broadcast('order:reassigned', { orderId, offerId: offer?.id ?? null });
-      res.json({ offer });
+      const offer = await dispatchOrderToNextDriver(orderId, driverId, {
+        force: true,
+        directAssign,
+        initiatedByUserId: req.authUser!.id,
+        initiatedByRole: req.authUser!.roleCode,
+      });
+      await logAudit(
+        req.authUser!.id,
+        'ORDER_DISPATCH_REASSIGNED',
+        'ORDER',
+        orderId,
+        { driverId: driverId ?? null, directAssign, offerId: offer?.id ?? null },
+        req.ip ?? '',
+      );
+      wsHub.broadcast('order:reassigned', { orderId, driverId: driverId ?? null, offerId: offer?.id ?? null, directAssign });
+      res.json({ offer, directAssign });
+    },
+  );
+
+  router.get(
+    '/admin/dispatch/overview',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req, res) => {
+      const focusOrderId = req.query.orderId ? Number(req.query.orderId) : undefined;
+      const overview = await getDispatchOverview(
+        focusOrderId && Number.isInteger(focusOrderId) ? focusOrderId : undefined,
+      );
+      res.json(overview);
+    },
+  );
+
+  router.post(
+    '/admin/dispatch/mode',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = req.body as {
+        mode?: string;
+        driverOfferTimeoutSec?: number;
+        maxLocationAgeMins?: number;
+        retryCooldownSec?: number;
+        maxAutoRetries?: number;
+      };
+      if (body.mode !== undefined && body.mode !== 'AUTO' && body.mode !== 'MANUAL') {
+        res.status(400).json({ error: 'mode must be AUTO or MANUAL' });
+        return;
+      }
+      const config = await setDispatchConfig(
+        {
+          mode: body.mode as 'AUTO' | 'MANUAL' | undefined,
+          driverOfferTimeoutSec: body.driverOfferTimeoutSec,
+          maxLocationAgeMins: body.maxLocationAgeMins,
+          retryCooldownSec: body.retryCooldownSec,
+          maxAutoRetries: body.maxAutoRetries,
+        },
+        req.authUser!.id,
+        req.ip ?? '',
+      );
+      res.json({ config });
+    },
+  );
+
+  router.post(
+    '/admin/dispatch/orders/:id/trigger',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) {
+        res.status(400).json({ error: 'Invalid order ID' });
+        return;
+      }
+      const body = req.body as { driverId?: number; directAssign?: boolean };
+      const driverId = body?.driverId ? Number(body.driverId) : undefined;
+      const offer = await dispatchOrderToNextDriver(orderId, driverId, {
+        force: true,
+        directAssign: Boolean(body?.directAssign && driverId),
+        initiatedByUserId: req.authUser!.id,
+        initiatedByRole: req.authUser!.roleCode,
+      });
+      res.json({
+        dispatched: Boolean(offer),
+        offer,
+      });
+    },
+  );
+
+  router.post(
+    '/admin/dispatch/sweep-expired',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (_req, res) => {
+      const result = await sweepExpiredOffersAndCascade();
+      res.json(result);
     },
   );
 

@@ -8,6 +8,7 @@ import {
   MapPin,
   Menu,
   Moon,
+  Navigation,
   Radar,
   Server,
   Settings,
@@ -24,6 +25,8 @@ import { signInWithPopup, GoogleAuthProvider } from '@firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
+import { DispatchControlCenter } from '../components/DispatchControlCenter';
+import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type { AuthUserDto, DeliveryZoneDto, OrderDto, SiteConfigDto, StoreDto, SupportTicketDto } from '../types/ecosystem';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 import { formatMoney } from '../core/i18n';
@@ -31,6 +34,7 @@ import { formatMoney } from '../core/i18n';
 type Lang = 'ar' | 'en';
 type AdminTab =
   | 'overview'
+  | 'dispatch'
   | 'live_ops'
   | 'orders'
   | 'merchants'
@@ -58,6 +62,8 @@ export function AdminPortalApp() {
     return 'light';
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [wsTick, setWsTick] = useState(0);
   const [tab, setTab] = useState<AdminTab>('overview');
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -185,6 +191,7 @@ export function AdminPortalApp() {
   const isAr = lang === 'ar';
   const currency = settingsForm.currencyCode || siteConfig?.deliveryDefaults.currencyCode || 'YER';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+  const swipeHandlers = useEdgeSwipeToOpen(isAr, () => setMobileDrawerOpen(true));
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -265,6 +272,7 @@ export function AdminPortalApp() {
   useEffect(() => {
     if (!user) return;
     const unsub = subscribeRealtimeEvents(() => {
+      setWsTick((v) => v + 1);
       loadAdminData();
     });
     return unsub;
@@ -415,6 +423,7 @@ export function AdminPortalApp() {
 
   const navItems: Array<{ id: AdminTab; ar: string; en: string; icon: React.ReactNode }> = [
     { id: 'overview', ar: 'نظرة عامة', en: 'Overview', icon: <Activity className="w-4 h-4" /> },
+    { id: 'dispatch', ar: 'مركز التوجيه الذكي', en: 'Dispatch Control', icon: <Navigation className="w-4 h-4" /> },
     { id: 'live_ops', ar: 'غرفة العمليات المباشرة', en: 'Live Ops Map', icon: <Radar className="w-4 h-4" /> },
     { id: 'orders', ar: 'الطلبات والتوجيه', en: 'Orders & Dispatch', icon: <ShoppingBag className="w-4 h-4" /> },
     { id: 'merchants', ar: 'التجار والمتاجر', en: 'Merchants & Stores', icon: <Store className="w-4 h-4" /> },
@@ -459,8 +468,12 @@ export function AdminPortalApp() {
 
   return (
     <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col lg:flex-row transition-colors">
-      {!sidebarCollapsed && (
-      <aside className="lg:w-64 bg-[#101216] text-[#F8FAFC] p-5 flex flex-col justify-between shrink-0 border-e border-[#2A313C]">
+      <ResponsivePortalDrawer
+        isAr={isAr}
+        mobileOpen={mobileDrawerOpen}
+        desktopCollapsed={sidebarCollapsed}
+        onCloseMobile={() => setMobileDrawerOpen(false)}
+      >
         <div className="space-y-6">
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
@@ -475,7 +488,10 @@ export function AdminPortalApp() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setTab(item.id);
+                  setMobileDrawerOpen(false);
+                }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
                   tab === item.id ? 'bg-[#D4AF37] text-[#101216] font-bold' : 'text-stone-300 hover:bg-white/10'
                 }`}
@@ -517,19 +533,33 @@ export function AdminPortalApp() {
             <span>{t('تسجيل الخروج', 'Sign Out')}</span>
           </button>
         </div>
-      </aside>
-      )}
+      </ResponsivePortalDrawer>
 
-      <main className="flex-1 p-6 sm:p-8 space-y-6 overflow-y-auto">
+      <main
+        className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 overflow-y-auto"
+        onTouchStart={swipeHandlers.onTouchStart}
+        onTouchEnd={swipeHandlers.onTouchEnd}
+      >
         <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
-          >
-            <Menu className="w-4 h-4 text-[#D4AF37]" />
-            <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label={t('فتح القائمة', 'Open Menu')}
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+            >
+              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <span>{t('القائمة', 'Menu')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+            >
+              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
+            </button>
+          </div>
           <span className="text-xs font-mono text-[#697386] dark:text-[#A7B0BE]">{currency}</span>
         </div>
         {(errorMsg || successMsg) && (
@@ -537,6 +567,19 @@ export function AdminPortalApp() {
             {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
             {successMsg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{successMsg}</div>}
           </div>
+        )}
+
+        {tab === 'dispatch' && (
+          <DispatchControlCenter
+            lang={lang}
+            currency={currency}
+            wsTick={wsTick}
+            onStatus={(m) => {
+              setSuccessMsg(m);
+              void loadAdminData();
+            }}
+            onError={setErrorMsg}
+          />
         )}
 
         {/* OVERVIEW */}

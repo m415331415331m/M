@@ -9,14 +9,18 @@ import {
   MapPin,
   Menu,
   MessageSquare,
+  Navigation,
   Settings,
   TicketPercent,
   Users,
 } from 'lucide-react';
 import { ApiCallFn, DesktopTheme, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
+import { DesktopDrawerLayout } from './DesktopDrawerLayout';
+import { DesktopDispatchCenter } from './DesktopDispatchCenter';
 
 type AdminTab =
   | 'overview'
+  | 'dispatch'
   | 'live-ops'
   | 'orders'
   | 'approvals'
@@ -59,7 +63,6 @@ export function AdminWorkspace({
   const defaultLng = siteConfig?.deliveryDefaults.defaultLng ?? 44.191;
 
   const [tab, setTab] = useState<AdminTab>('overview');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
   const [dashboard, setDashboard] = useState<Record<string, any> | null>(null);
   const [liveOps, setLiveOps] = useState<{
@@ -177,6 +180,7 @@ export function AdminWorkspace({
 
   const navItems: Array<{ id: AdminTab; ar: string; en: string; Icon: typeof LayoutDashboard }> = [
     { id: 'overview', ar: 'نظرة عامة', en: 'Overview', Icon: LayoutDashboard },
+    { id: 'dispatch', ar: 'مركز التوجيه الذكي', en: 'Dispatch Control', Icon: Navigation },
     { id: 'live-ops', ar: 'العمليات الحية والخريطة', en: 'Live Ops & Map', Icon: Activity },
     { id: 'orders', ar: 'الطلبات والتوجيه', en: 'Orders & Dispatch', Icon: ClipboardList },
     { id: 'approvals', ar: 'الاعتمادات ووثائق KYC', en: 'Approvals & KYC', Icon: CheckCircle2 },
@@ -189,77 +193,81 @@ export function AdminWorkspace({
     { id: 'audit', ar: 'سجل التدقيق', en: 'Audit Logs', Icon: FileText },
   ];
 
-  return (
-    <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      {!sidebarCollapsed && (
-        <aside style={{ width: 250, borderInlineEnd: `1px solid ${theme.border}`, padding: 16, display: 'grid', gap: 6, alignContent: 'start', background: theme.surface }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: theme.accent, padding: '4px 8px', textTransform: 'uppercase' }}>
-            {t('إدارة العمليات — وِصَال', 'WESAL Operations Admin')}
-          </div>
-          {navItems.map((it) => {
-            const IconComp = it.Icon;
-            const active = tab === it.id;
-            return (
-              <button
-                key={it.id}
-                type="button"
-                onClick={() => setTab(it.id)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  textAlign: 'start',
-                  padding: '9px 12px',
-                  borderRadius: 8,
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  background: active ? theme.accentHover : 'transparent',
-                  color: active ? theme.accentText : theme.text,
-                  fontWeight: active ? 700 : 500,
-                }}
-              >
-                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <IconComp size={15} />
-                  <span>{isAr ? it.ar : it.en}</span>
-                </span>
-                {it.id === 'approvals' && pendingDocs.length > 0 && (
-                  <span style={{ padding: '1px 6px', borderRadius: 99, background: active ? theme.bg : theme.accentHover, color: active ? theme.text : theme.accentText, fontSize: 11, fontWeight: 800 }}>
-                    {pendingDocs.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </aside>
-      )}
+  const sidebarBody = (
+    <>
+      <div style={{ fontSize: 11, fontWeight: 700, color: theme.accent, padding: '4px 8px', textTransform: 'uppercase' }}>
+        {t('إدارة العمليات — وِصَال', 'WESAL Operations Admin')}
+      </div>
+      {navItems.map((it) => {
+        const IconComp = it.Icon;
+        const active = tab === it.id;
+        return (
+          <button
+            key={it.id}
+            type="button"
+            onClick={() => setTab(it.id)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              textAlign: 'start',
+              padding: '9px 12px',
+              borderRadius: 8,
+              border: 'none',
+              cursor: 'pointer',
+              fontSize: 13,
+              background: active ? theme.accentHover : 'transparent',
+              color: active ? theme.accentText : theme.text,
+              fontWeight: active ? 700 : 500,
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <IconComp size={15} />
+              <span>{isAr ? it.ar : it.en}</span>
+            </span>
+            {it.id === 'approvals' && pendingDocs.length > 0 && (
+              <span style={{ padding: '1px 6px', borderRadius: 99, background: active ? theme.bg : theme.accentHover, color: active ? theme.text : theme.accentText, fontSize: 11, fontWeight: 800 }}>
+                {pendingDocs.length}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </>
+  );
 
-      <main style={{ flex: 1, padding: 24, overflowY: 'auto', display: 'grid', gap: 16, alignContent: 'start' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              style={{ padding: '6px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}
-            >
-              <Menu size={14} />
-              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Menu') : t('طي القائمة', 'Collapse')}</span>
-            </button>
-            <div style={{ fontSize: 12, color: theme.textMuted }}>{defaultCity} · {currency}</div>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" onClick={handleExportCsv} style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
-              {t('تصدير CSV', 'Export CSV')}
-            </button>
-            <button type="button" onClick={() => ((window.wesalDesktop || window.mawasilDesktop)?.print ? (window.wesalDesktop || window.mawasilDesktop)!.print() : window.print())} style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
-              {t('طباعة', 'Print')}
-            </button>
-            <button type="button" onClick={() => loadAdmin()} style={{ padding: '7px 12px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
-              {t('تحديث', 'Refresh')}
-            </button>
-          </div>
+  return (
+    <DesktopDrawerLayout
+      isAr={isAr}
+      theme={theme}
+      sidebarContent={sidebarBody}
+      topSubtitle={`${defaultCity} · ${currency}`}
+      topRightActions={
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" onClick={handleExportCsv} style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+            {t('تصدير CSV', 'Export CSV')}
+          </button>
+          <button type="button" onClick={() => ((window.wesalDesktop || window.mawasilDesktop)?.print ? (window.wesalDesktop || window.mawasilDesktop)!.print() : window.print())} style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+            {t('طباعة', 'Print')}
+          </button>
+          <button type="button" onClick={() => loadAdmin()} style={{ padding: '7px 12px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+            {t('تحديث', 'Refresh')}
+          </button>
         </div>
+      }
+    >
+      {tab === 'dispatch' && (
+        <DesktopDispatchCenter
+          lang={lang}
+          theme={theme}
+          currency={currency}
+          apiCall={apiCall}
+          wsTick={wsTick}
+          onStatus={onStatus}
+          onError={onError}
+        />
+      )}
 
         {dashboard && tab === 'overview' && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14 }}>
@@ -711,7 +719,6 @@ export function AdminWorkspace({
             ))}
           </div>
         )}
-      </main>
-    </div>
+    </DesktopDrawerLayout>
   );
 }

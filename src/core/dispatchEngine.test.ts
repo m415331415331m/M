@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectBestDriverForOrder } from './dispatchEngine';
+import {
+  estimatePickupEtaMinutes,
+  evaluateDispatchCandidates,
+  selectBestDriverForOrder,
+} from './dispatchEngine';
 
 const store = {
   id: 1,
@@ -21,6 +25,7 @@ test('selectBestDriverForOrder picks closest online approved driver in matching 
         zoneId: 10,
         currentLat: 24.712,
         currentLng: 46.675,
+        lastLocationAt: now,
         activeOrderCount: 0,
       },
       {
@@ -30,6 +35,7 @@ test('selectBestDriverForOrder picks closest online approved driver in matching 
         zoneId: 10,
         currentLat: 24.74,
         currentLng: 46.69,
+        lastLocationAt: now,
         activeOrderCount: 0,
       },
       {
@@ -39,6 +45,7 @@ test('selectBestDriverForOrder picks closest online approved driver in matching 
         zoneId: 10,
         currentLat: 24.713,
         currentLng: 46.676,
+        lastLocationAt: now,
         activeOrderCount: 0,
       },
     ],
@@ -50,6 +57,7 @@ test('selectBestDriverForOrder picks closest online approved driver in matching 
   assert.ok(candidate);
   assert.equal(candidate.driverId, 3);
   assert.equal(candidate.expiresAt.toISOString(), '2026-12-13T12:01:30.000Z');
+  assert.ok(candidate.etaMinutes >= 2);
 });
 
 test('selectBestDriverForOrder skips excluded/rejected drivers during reassignment', () => {
@@ -100,4 +108,92 @@ test('selectBestDriverForOrder ignores drivers without real GPS coordinates', ()
   );
 
   assert.equal(candidate, null);
+});
+
+test('evaluateDispatchCandidates excludes stale GPS drivers and records accurate rejection reasons', () => {
+  const now = new Date('2026-12-19T12:00:00Z');
+  const staleAt = new Date('2026-12-19T11:30:00Z'); // 30 minutes old (> 15m default)
+  const freshAt = new Date('2026-12-19T11:57:00Z'); // 3 minutes old
+
+  const evalRes = evaluateDispatchCandidates(
+    store,
+    [
+      {
+        id: 10,
+        isOnline: true,
+        verificationStatus: 'APPROVED',
+        zoneId: 10,
+        currentLat: 24.7116,
+        currentLng: 46.6746,
+        lastLocationAt: staleAt,
+        vehicleType: 'MOTORCYCLE',
+        activeOrderCount: 0,
+      },
+      {
+        id: 11,
+        isOnline: true,
+        verificationStatus: 'PENDING',
+        zoneId: 10,
+        currentLat: 24.7118,
+        currentLng: 46.6748,
+        lastLocationAt: freshAt,
+        vehicleType: 'CAR',
+        activeOrderCount: 0,
+      },
+      {
+        id: 12,
+        isOnline: true,
+        verificationStatus: 'APPROVED',
+        zoneId: 10,
+        currentLat: 24.725,
+        currentLng: 46.685,
+        lastLocationAt: freshAt,
+        vehicleType: 'MOTORCYCLE',
+        activeOrderCount: 0,
+      },
+    ],
+    [],
+    { now, maxLocationAgeMinutes: 15, requireLocationTimestamp: true },
+  );
+
+  assert.equal(evalRes.best?.driverId, 12);
+  assert.equal(evalRes.eligible.length, 1);
+  assert.equal(evalRes.excluded.find((d) => d.driverId === 10)?.reasonCode, 'STALE_GPS');
+  assert.equal(evalRes.excluded.find((d) => d.driverId === 11)?.reasonCode, 'NOT_VERIFIED');
+});
+
+test('evaluateDispatchCandidates prefers fewer active tasks then faster ETA', () => {
+  const now = new Date('2026-12-19T12:00:00Z');
+  const evalRes = evaluateDispatchCandidates(
+    store,
+    [
+      {
+        id: 21,
+        isOnline: true,
+        verificationStatus: 'APPROVED',
+        zoneId: 10,
+        currentLat: 24.7116,
+        currentLng: 46.6746,
+        lastLocationAt: now,
+        vehicleType: 'CAR',
+        activeOrderCount: 1,
+      },
+      {
+        id: 22,
+        isOnline: true,
+        verificationStatus: 'APPROVED',
+        zoneId: 10,
+        currentLat: 24.722,
+        currentLng: 46.682,
+        lastLocationAt: now,
+        vehicleType: 'MOTORCYCLE',
+        activeOrderCount: 0,
+      },
+    ],
+    [],
+    { now, requireLocationTimestamp: true },
+  );
+
+  assert.equal(evalRes.best?.driverId, 22);
+  assert.ok(estimatePickupEtaMinutes(4, 'MOTORCYCLE') < estimatePickupEtaMinutes(4, 'CAR'));
 });

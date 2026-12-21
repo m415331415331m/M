@@ -322,6 +322,8 @@ export function DriverWorkspace({
     setErrBanner('');
     try {
       await apiRequest(`/api/driver/offers/${offerId}/accept`, { method: 'POST', idempotencyKey: `acc_${offerId}_${Date.now()}` });
+      setOffers((prev) => prev.filter((o) => o.id !== offerId));
+      invalidateApiCache('/api/driver/');
       setOkBanner(t('تم قبول العرض وإسناد الطلب إليك!', 'Offer accepted! Delivery assigned.'));
       setTab('tasks');
       await loadAll();
@@ -332,11 +334,14 @@ export function DriverWorkspace({
 
   const confirmRejectOffer = async () => {
     if (!rejectOfferId) return;
+    const declinedId = rejectOfferId;
     try {
-      await apiRequest(`/api/driver/offers/${rejectOfferId}/reject`, {
+      await apiRequest(`/api/driver/offers/${declinedId}/reject`, {
         method: 'POST',
         body: { reason: rejectReason.trim() || 'Busy on another route' },
       });
+      setOffers((prev) => prev.filter((o) => o.id !== declinedId));
+      invalidateApiCache('/api/driver/');
       setRejectOfferId(null);
       setRejectReason('');
       await loadAll();
@@ -732,8 +737,8 @@ export function DriverWorkspace({
                 <Ionicons name={driver.isOnline ? 'navigate-circle-outline' : 'power-outline'} size={32} color={driver.isOnline ? c.goldTextOnBg : c.muted} />
                 <Text style={[styles.subText, { color: c.muted, textAlign: 'center' }]}>
                   {driver.isOnline
-                    ? t('لا توجد عروض حالياً — الرادار يراقب الطلبات الجاهزة من المطاعم تلقائياً.', 'No pending offers right now — radar is listening for ready orders.')
-                    : t('فعّل حالة "متصل الآن" بالأعلى لاستقبال عروض الطلبات الجاهزة.', 'Switch ONLINE above to receive nearby ready delivery offers.')}
+                    ? t('لا توجد طلبات جديدة حالياً — الرادار يراقب الطلبات الجاهزة من المطاعم تلقائياً.', 'No new delivery offers right now — radar is listening for ready orders.')
+                    : t('لا توجد طلبات جديدة حالياً — فعّل حالة "متصل الآن" بالأعلى لاستقبال العروض.', 'No new delivery offers right now — switch ONLINE above to receive offers.')}
                 </Text>
               </View>
             ) : (

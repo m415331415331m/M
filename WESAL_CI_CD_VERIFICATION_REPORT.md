@@ -23,11 +23,11 @@
 
 ## 2. CI/CD Root-Cause Fixes Applied Locally in `.github/workflows/mawasil-release.yml`
 
-1. **iOS Step 8 Unsigned Resource Bundle & Node Path Fix (`build-customer-ios` & `build-driver-ios`):**
-   - Cleaned `dist-ci` and `dist` before `npx expo prebuild --platform ios --clean --no-install` so Metro artifacts never leak into Xcode bundle phases.
-   - Created `ios/.xcode.env.local` exporting `NODE_BINARY=$(command -v node)` for React Native CocoaPods script phases.
-   - Patched `ios/Podfile` `post_install` to enforce `ENABLE_BITCODE=NO`, `SWIFT_OPTIMIZATION_LEVEL=-Osize`, and when `IOS_CERTIFICATE_BASE64` is absent, disable signing across **all Pod targets and CocoaPods resource bundles** (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `CODE_SIGN_IDENTITY=""`, `EXPANDED_CODE_SIGN_IDENTITY=""`).
-   - Added `EX_DEV_CLIENT_NETWORK_INSPECTOR=false`, `AD_HOC_CODE_SIGNING_ALLOWED=NO`, `PROVISIONING_PROFILE_SPECIFIER=""` on unsigned `xcodebuild`, plus log capture (`$RUNNER_TEMP/*-xcodebuild.log`) printing the last 100 lines on failure.
+1. **Fixed YAML Block-Scalar Syntax Error on Lines 289 & 568 (`Invalid workflow file`):**
+   - Previous inline JS multiline template strings inside `node -e "..."` steps in `build-customer-ios` (line 289) and `build-driver-ios` (line 568) broke GitHub Actions YAML block indentation.
+   - Extracted standalone scripts: `scripts/ci-patch-android-gradle.mjs` and `scripts/ci-patch-ios-podfile.mjs`.
+   - Standardized `oven-sh/setup-bun` to `bun-version: 'latest'`, added `"test:ci"` in `package.json` (31/31 unit + HTTP/SMTP tests without requiring live PostgreSQL), and fixed `sha256sum * > SHA256SUMS.txt` self-inclusion race in `publish-release`.
+   - **Validation Proof**: `npx --yes js-yaml .github/workflows/mawasil-release.yml` -> `YAML_VALID=true`, 7 jobs parsed cleanly (`verify-core-and-web`, `build-customer-android`, `build-customer-ios`, `build-driver-android`, `build-driver-ios`, `build-windows-desktop`, `publish-release`), and `npm run test:ci` -> **31/31 PASSED**.
 2. **Additional Mobile Size Reductions Applied to CI Jobs:**
    - Prunes all unused `@expo/vector-icons` `.ttf` fonts except `Ionicons.ttf` in all 4 mobile CI jobs.
    - Injects `resourceConfigurations += ["ar", "en"]`, `ndk { debugSymbolLevel = "NONE" }`, and `META-INF`/`DebugProbesKt.bin` exclusions into `android/app/build.gradle`.
@@ -36,5 +36,6 @@
 
 ---
 
-## 3. Required Next Action Outside Container
-- Because this workspace container is not a `.git` checkout and has no GitHub push token, commit & push the modified workspace files to `https://github.com/m415331415331m/M` (`main`) to trigger CI Run `#18+` and validate the patched iOS unsigned build and updated APK/AAB/EXE artifacts.
+## 3. Required Next Action Outside Container (`BLOCKED` in Sandbox)
+- Because this workspace container has no `.git/` directory, `gh` CLI, or `GITHUB_TOKEN`, pushing commits and triggering remote GitHub Actions Run `#18+` is **BLOCKED** inside the sandbox and must be executed from a git clone with push permissions to `https://github.com/m415331415331m/M`.
+

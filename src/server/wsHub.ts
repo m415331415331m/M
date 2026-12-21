@@ -18,6 +18,8 @@ export interface WsBroadcastEvent {
     | 'driver:offer_expired'
     | 'driver:location_updated'
     | 'courier:location_updated'
+    | 'dispatch:mode_changed'
+    | 'dispatch:needs_attention'
     | 'notification:created'
     | 'catalog:updated'
     | 'kyc:updated'

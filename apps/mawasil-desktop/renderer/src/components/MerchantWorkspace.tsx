@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiCallFn, DesktopTheme, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
+import { DesktopDrawerLayout } from './DesktopDrawerLayout';
 
 type MerchantTab = 'orders' | 'kds' | 'catalog' | 'coupons' | 'staff' | 'finance' | 'settings';
 
@@ -48,7 +49,6 @@ export function MerchantWorkspace({
   const currency = siteConfig?.deliveryDefaults.currencyCode || 'YER';
 
   const [tab, setTab] = useState<MerchantTab>('orders');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [selectedStoreId, setSelectedStoreId] = useState<number | null>(null);
   const [branches, setBranches] = useState<Array<{ id: number; nameAr: string; nameEn: string; city: string; isOpen: boolean }>>([]);
   const [storeInfo, setStoreInfo] = useState<Record<string, any> | null>(null);
@@ -270,108 +270,100 @@ export function MerchantWorkspace({
     { id: 'settings', ar: 'إعدادات المتجر و KYC', en: 'Store & KYC', Icon: Settings },
   ];
 
-  return (
-    <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      {!sidebarCollapsed && (
-        <aside style={{ width: 250, borderInlineEnd: `1px solid ${theme.border}`, padding: 16, display: 'grid', gap: 10, alignContent: 'start', background: theme.surface }}>
-          <div>
-            <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t('الفرع النشط', 'Active Branch')}</div>
-            <select
-              value={selectedStoreId ?? ''}
-              onChange={(e) => setSelectedStoreId(Number(e.target.value))}
-              style={{ ...inputStyle, width: '100%' }}
-            >
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {isAr ? b.nameAr : b.nameEn} ({b.city})
-                </option>
-              ))}
-            </select>
+  const sidebarContent = (
+    <>
+      <div>
+        <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t('الفرع النشط', 'Active Branch')}</div>
+        <select
+          value={selectedStoreId ?? ''}
+          onChange={(e) => setSelectedStoreId(Number(e.target.value))}
+          style={{ ...inputStyle, width: '100%' }}
+        >
+          {branches.map((b) => (
+            <option key={b.id} value={b.id}>
+              {isAr ? b.nameAr : b.nameEn} ({b.city})
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => setShowBranchForm((v) => !v)}
+          style={{ marginTop: 6, width: '100%', padding: '6px 8px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+        >
+          <Plus size={12} />
+          <span>{t('إضافة فرع جديد', 'Add New Branch')}</span>
+        </button>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setShowNotifications((v) => !v)}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '8px 12px',
+          borderRadius: 8,
+          border: `1px solid ${theme.border}`,
+          background: showNotifications ? theme.accentSoft : theme.surfaceAlt,
+          color: theme.text,
+          fontSize: 12,
+          fontWeight: 600,
+          cursor: 'pointer',
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Bell size={14} color={theme.accent} />
+          {t('الإشعارات', 'Notifications')}
+        </span>
+        {unreadCount > 0 && (
+          <span style={{ padding: '2px 7px', borderRadius: 99, background: theme.accentHover, color: theme.accentText, fontSize: 11, fontWeight: 800 }}>
+            {unreadCount}
+          </span>
+        )}
+      </button>
+
+      <div style={{ display: 'grid', gap: 6 }}>
+        {navItems.map((it) => {
+          const IconComp = it.Icon;
+          const active = tab === it.id;
+          return (
             <button
+              key={it.id}
               type="button"
-              onClick={() => setShowBranchForm((v) => !v)}
-              style={{ marginTop: 6, width: '100%', padding: '6px 8px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+              onClick={() => setTab(it.id)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                textAlign: 'start',
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 13,
+                background: active ? theme.accentHover : 'transparent',
+                color: active ? theme.accentText : theme.text,
+                fontWeight: active ? 700 : 500,
+              }}
             >
-              <Plus size={12} />
-              <span>{t('إضافة فرع جديد', 'Add New Branch')}</span>
+              <IconComp size={15} />
+              <span>{isAr ? it.ar : it.en}</span>
             </button>
-          </div>
+          );
+        })}
+      </div>
+    </>
+  );
 
-          <button
-            type="button"
-            onClick={() => setShowNotifications((v) => !v)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '8px 12px',
-              borderRadius: 8,
-              border: `1px solid ${theme.border}`,
-              background: showNotifications ? theme.accentSoft : theme.surfaceAlt,
-              color: theme.text,
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Bell size={14} color={theme.accent} />
-              {t('الإشعارات', 'Notifications')}
-            </span>
-            {unreadCount > 0 && (
-              <span style={{ padding: '2px 7px', borderRadius: 99, background: theme.accentHover, color: theme.accentText, fontSize: 11, fontWeight: 800 }}>
-                {unreadCount}
-              </span>
-            )}
-          </button>
-
-          <div style={{ display: 'grid', gap: 6 }}>
-            {navItems.map((it) => {
-              const IconComp = it.Icon;
-              const active = tab === it.id;
-              return (
-                <button
-                  key={it.id}
-                  type="button"
-                  onClick={() => setTab(it.id)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    textAlign: 'start',
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: 13,
-                    background: active ? theme.accentHover : 'transparent',
-                    color: active ? theme.accentText : theme.text,
-                    fontWeight: active ? 700 : 500,
-                  }}
-                >
-                  <IconComp size={15} />
-                  <span>{isAr ? it.ar : it.en}</span>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
-      )}
-
-      <main style={{ flex: 1, padding: 24, overflowY: 'auto', display: 'grid', gap: 16, alignContent: 'start' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            style={{ padding: '6px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}
-          >
-            <Menu size={14} />
-            <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Menu') : t('طي القائمة', 'Collapse')}</span>
-          </button>
-          <div style={{ fontSize: 12, color: theme.textMuted }}>
-            {storeInfo ? (isAr ? storeInfo.nameAr : storeInfo.nameEn) : ''} · {currency}
-          </div>
-        </div>
+  return (
+    <>
+    <DesktopDrawerLayout
+      isAr={isAr}
+      theme={theme}
+      sidebarContent={sidebarContent}
+      topSubtitle={`${storeInfo ? (isAr ? storeInfo.nameAr : storeInfo.nameEn) : ''} · ${currency}`}
+    >
         {showNotifications && (
           <div style={cardStyle}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
@@ -898,12 +890,12 @@ export function MerchantWorkspace({
             </div>
           </div>
         )}
-      </main>
+    </DesktopDrawerLayout>
 
       {chatOrder && (
         <div
           onClick={() => setChatOrder(null)}
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 50 }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 70 }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -938,6 +930,6 @@ export function MerchantWorkspace({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

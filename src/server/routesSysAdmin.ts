@@ -23,7 +23,7 @@ import {
   users,
 } from '../db/schema.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../middleware/auth.ts';
-import { expireStaleOffersForOrder } from './dispatchService.ts';
+import { sweepExpiredOffersAndCascade } from './dispatchService.ts';
 import { wsHub } from './wsHub.ts';
 
 export function registerSysAdminRoutes(router: express.Router) {
@@ -297,8 +297,12 @@ export function registerSysAdminRoutes(router: express.Router) {
     let details: Record<string, unknown> = {};
 
     if (jobName === 'expire-driver-offers') {
-      await expireStaleOffersForOrder();
-      details = { executedAt: now.toISOString(), action: 'Expired stale driver dispatch offers' };
+      const sweep = await sweepExpiredOffersAndCascade();
+      details = {
+        executedAt: now.toISOString(),
+        action: 'Expired stale driver dispatch offers & cascaded next candidates',
+        ...sweep,
+      };
     } else if (jobName === 'cleanup-expired-sessions') {
       const removed = await db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id });
       details = { executedAt: now.toISOString(), removedSessions: removed.length };

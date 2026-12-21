@@ -23,6 +23,9 @@
 5. **Cross-Portal Order Sync Gap & Duplicate Refund Protection (`src/server/routesEnterpriseAddons.ts`)**
    - Fixed `POST /api/admin/orders/:id/override-status` to include the customer `userIds` in `wsHub.broadcast('order:status_changed', ...)` so customer apps reflect operator status overrides immediately.
    - Verified atomic refund status transitions (`FAILED -> REFUND_PENDING -> REFUNDED`) rejecting duplicate concurrent settlement attempts cleanly.
+6. **Smart Dispatch SQL Offer Hygiene & Cross-Store Isolation (`src/server/dispatchService.ts` & `src/server/routes.ts`)**
+   - Hardened `getDriverLatestOffers` SQL query with an `INNER JOIN orders` enforcing `orders.status = 'READY_FOR_PICKUP'`, `orders.driverId IS NULL`, `driver_assignments.status = 'OFFERED'`, and `expiresAt > NOW()` so accepted, rejected, expired, or reassigned offers cannot reappear after reconnect/resync.
+   - Enforced `ADMIN`/`SUPER_ADMIN` RBAC on `/api/admin/dispatch/*` routes and verified cross-merchant isolation (`403 Forbidden`) across real PostgreSQL store assignments.
 
 ## Residual Risk & Dependency Audit
 - Executed `bun audit` (v1.4.5):
@@ -32,7 +35,7 @@
 
 ## PoC Verification
 
-All security and concurrency Proof-of-Concept assertions were executed against the running Express + PostgreSQL + WebSocket server via `npx tsx --test src/server/securityAudit.test.ts src/server/realtimeAndConcurrency.test.ts`:
+All security, concurrency, and smart dispatch Proof-of-Concept assertions were executed against the running Express + PostgreSQL + WebSocket server (`npm run test:ci` 31/31 + 4 live integration suites = **35 / 35 PASSED**):
 
 - `src/server/securityAudit.test.ts` (**PASSED**):
   - Verified unauthenticated requests return `401` and customer tokens attempting admin endpoints return `403`.
@@ -44,3 +47,10 @@ All security and concurrency Proof-of-Concept assertions were executed against t
   - Verified checkout `Idempotency-Key` deduplication returns the identical `order.id`.
   - Executed `Promise.all` competing driver acceptance from two active drivers on the same `READY_FOR_PICKUP` order: strictly `[200, 409]`, winning assignment marked `ACCEPTED`, losing sibling marked `EXPIRED`, and losing driver WebSocket receives `driver:offer_expired`.
   - Verified failed payment refund flow `FAILED -> REFUND_PENDING -> REFUNDED` rejects duplicate refund execution.
+- `src/server/smartDispatchAndRealStores.test.ts` (**PASSED**):
+  - Verified real PostgreSQL stores (`qasr-saba-royal-kitchen`, `aden-harbor-seafood-grill`, etc.) and confirmed absence of fabricated `"حرفي"` entries.
+  - Verified stale GPS (`lastLocationAt` 45m old), offline drivers, and unapproved drivers (`NOT_VERIFIED`) are excluded with accurate diagnostic codes in `/api/admin/dispatch/overview`.
+  - Verified driver reject cascade, offer expiry sweep cascade, `AUTO`/`MANUAL` non-conflicting mode switching, `DISPATCH_NO_ELIGIBLE_DRIVER` admin alerts, accepted offer permanent removal across WebSocket `resync`, OTP delivery, partial refund capping, and cross-store `403` isolation.
+- `tests/e2e_ecosystem.test.ts` (**PASSED**): Full ecosystem E2E suite passed cleanly.
+- **Playwright Chromium Live Inspection (`playwright-cli`)**: Verified `/` storefront and `/admin` Dispatch Control Center (fixed React Hooks order bug caught during login transition -> re-verified `0` console errors, `0` horizontal overflow, RTL `right: 390` drawer flush anchoring, and `Escape` dismissal).
+

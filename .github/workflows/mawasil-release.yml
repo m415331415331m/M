@@ -43,7 +43,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.5'
+          bun-version: 'latest'
 
       - name: Install root dependencies from bun.lock
         run: bun install --frozen-lockfile || bun install
@@ -51,10 +51,10 @@ jobs:
       - name: TypeScript & Lint verification
         run: bun run lint
 
-      - name: Run core unit tests & generate TEST_REPORT.md
+      - name: Run core & offline server unit tests & generate TEST_REPORT.md
         run: |
           set -o pipefail
-          bun x tsx --test src/core/*.test.ts src/server/*.test.ts | tee unit-test-output.txt
+          bun run test:ci | tee unit-test-output.txt
           {
             echo "# وِصَال | WESAL — CI Verification & Test Report"
             echo ""
@@ -144,44 +144,7 @@ jobs:
         run: |
           rm -rf dist-ci
           npx expo prebuild --platform android --clean --no-install
-          node -e '
-            const fs = require("fs");
-            const gpPath = "android/gradle.properties";
-            let gp = fs.readFileSync(gpPath, "utf8");
-            gp = gp.replace(/^org\.gradle\.jvmargs=.*/m, "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8");
-            const extraProps = [
-              "android.enableProguardInReleaseBuilds=true",
-              "android.enableShrinkResourcesInReleaseBuilds=true",
-              "android.enableR8.fullMode=true",
-              "android.enablePngCrunchInReleaseBuilds=true",
-              "reactNativeArchitectures=armeabi-v7a,arm64-v8a",
-              "org.gradle.daemon=false"
-            ];
-            for (const prop of extraProps) {
-              const key = prop.split("=")[0];
-              const rx = new RegExp("^" + key.replace(/\./g, "\\.") + "=.*$", "m");
-              gp = rx.test(gp) ? gp.replace(rx, prop) : gp + "\n" + prop;
-            }
-            fs.writeFileSync(gpPath, gp + "\n");
-
-            const bgPath = "android/app/build.gradle";
-            let bg = fs.readFileSync(bgPath, "utf8");
-            if (!bg.includes("resourceConfigurations")) {
-              bg = bg.replace(/defaultConfig\s*\{/, "defaultConfig {\n        resourceConfigurations += [\"ar\", \"en\"]");
-            }
-            if (!bg.includes("debugSymbolLevel")) {
-              bg = bg.replace(/buildTypes\s*\{\s*release\s*\{/, "buildTypes {\n        release {\n            ndk {\n                debugSymbolLevel = \"NONE\"\n            }");
-            }
-            if (!bg.includes("DebugProbesKt.bin")) {
-              bg = bg.replace(/android\s*\{/, "android {\n    packagingOptions {\n        resources {\n            excludes += [\"META-INF/*.kotlin_module\", \"META-INF/LICENSE*\", \"META-INF/NOTICE*\", \"DebugProbesKt.bin\"]\n        }\n    }");
-            }
-            fs.writeFileSync(bgPath, bg);
-
-            const pgPath = "android/app/proguard-rules.pro";
-            let pg = fs.existsSync(pgPath) ? fs.readFileSync(pgPath, "utf8") : "";
-            pg += "\n-keep class com.wesal.** { *; }\n-keep class expo.modules.** { *; }\n-keep class com.facebook.react.** { *; }\n-keep class com.facebook.hermes.** { *; }\n-dontwarn okhttp3.**\n-dontwarn okio.**\n";
-            fs.writeFileSync(pgPath, pg);
-          '
+          node ../../scripts/ci-patch-android-gradle.mjs
 
       - name: Assemble Customer Release APK & AAB
         working-directory: apps/mawasil-customer/android
@@ -281,29 +244,7 @@ jobs:
           rm -rf dist-ci dist
           npx expo prebuild --platform ios --clean --no-install
           echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
-          node -e '
-            const fs = require("fs");
-            const pf = "ios/Podfile";
-            let content = fs.readFileSync(pf, "utf8");
-            const snippet = `
-    installer.pods_project.targets.each do |t|
-      t.build_configurations.each do |bc|
-        bc.build_settings["ENABLE_BITCODE"] = "NO"
-        bc.build_settings["SWIFT_OPTIMIZATION_LEVEL"] = "-Osize"
-        if ENV["IOS_CERTIFICATE_BASE64"].to_s.empty?
-          bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
-          bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
-          bc.build_settings["CODE_SIGN_IDENTITY"] = ""
-          bc.build_settings["EXPANDED_CODE_SIGN_IDENTITY"] = ""
-        end
-      end
-    end
-`;
-            if (!content.includes("CODE_SIGNING_ALLOWED")) {
-              content = content.replace(/post_install do \|installer\|/, "post_install do |installer|" + snippet);
-              fs.writeFileSync(pf, content);
-            }
-          '
+          node ../../scripts/ci-patch-ios-podfile.mjs
 
       - name: Install CocoaPods dependencies (Customer)
         working-directory: apps/mawasil-customer/ios
@@ -423,44 +364,7 @@ jobs:
         run: |
           rm -rf dist-ci
           npx expo prebuild --platform android --clean --no-install
-          node -e '
-            const fs = require("fs");
-            const gpPath = "android/gradle.properties";
-            let gp = fs.readFileSync(gpPath, "utf8");
-            gp = gp.replace(/^org\.gradle\.jvmargs=.*/m, "org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8");
-            const extraProps = [
-              "android.enableProguardInReleaseBuilds=true",
-              "android.enableShrinkResourcesInReleaseBuilds=true",
-              "android.enableR8.fullMode=true",
-              "android.enablePngCrunchInReleaseBuilds=true",
-              "reactNativeArchitectures=armeabi-v7a,arm64-v8a",
-              "org.gradle.daemon=false"
-            ];
-            for (const prop of extraProps) {
-              const key = prop.split("=")[0];
-              const rx = new RegExp("^" + key.replace(/\./g, "\\.") + "=.*$", "m");
-              gp = rx.test(gp) ? gp.replace(rx, prop) : gp + "\n" + prop;
-            }
-            fs.writeFileSync(gpPath, gp + "\n");
-
-            const bgPath = "android/app/build.gradle";
-            let bg = fs.readFileSync(bgPath, "utf8");
-            if (!bg.includes("resourceConfigurations")) {
-              bg = bg.replace(/defaultConfig\s*\{/, "defaultConfig {\n        resourceConfigurations += [\"ar\", \"en\"]");
-            }
-            if (!bg.includes("debugSymbolLevel")) {
-              bg = bg.replace(/buildTypes\s*\{\s*release\s*\{/, "buildTypes {\n        release {\n            ndk {\n                debugSymbolLevel = \"NONE\"\n            }");
-            }
-            if (!bg.includes("DebugProbesKt.bin")) {
-              bg = bg.replace(/android\s*\{/, "android {\n    packagingOptions {\n        resources {\n            excludes += [\"META-INF/*.kotlin_module\", \"META-INF/LICENSE*\", \"META-INF/NOTICE*\", \"DebugProbesKt.bin\"]\n        }\n    }");
-            }
-            fs.writeFileSync(bgPath, bg);
-
-            const pgPath = "android/app/proguard-rules.pro";
-            let pg = fs.existsSync(pgPath) ? fs.readFileSync(pgPath, "utf8") : "";
-            pg += "\n-keep class com.wesal.** { *; }\n-keep class expo.modules.** { *; }\n-keep class com.facebook.react.** { *; }\n-keep class com.facebook.hermes.** { *; }\n-dontwarn okhttp3.**\n-dontwarn okio.**\n";
-            fs.writeFileSync(pgPath, pg);
-          '
+          node ../../scripts/ci-patch-android-gradle.mjs
 
       - name: Assemble Driver Release APK & AAB
         working-directory: apps/mawasil-driver/android
@@ -560,29 +464,7 @@ jobs:
           rm -rf dist-ci dist
           npx expo prebuild --platform ios --clean --no-install
           echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
-          node -e '
-            const fs = require("fs");
-            const pf = "ios/Podfile";
-            let content = fs.readFileSync(pf, "utf8");
-            const snippet = `
-    installer.pods_project.targets.each do |t|
-      t.build_configurations.each do |bc|
-        bc.build_settings["ENABLE_BITCODE"] = "NO"
-        bc.build_settings["SWIFT_OPTIMIZATION_LEVEL"] = "-Osize"
-        if ENV["IOS_CERTIFICATE_BASE64"].to_s.empty?
-          bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
-          bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
-          bc.build_settings["CODE_SIGN_IDENTITY"] = ""
-          bc.build_settings["EXPANDED_CODE_SIGN_IDENTITY"] = ""
-        end
-      end
-    end
-`;
-            if (!content.includes("CODE_SIGNING_ALLOWED")) {
-              content = content.replace(/post_install do \|installer\|/, "post_install do |installer|" + snippet);
-              fs.writeFileSync(pf, content);
-            }
-          '
+          node ../../scripts/ci-patch-ios-podfile.mjs
 
       - name: Install CocoaPods dependencies (Driver)
         working-directory: apps/mawasil-driver/ios
@@ -733,7 +615,7 @@ jobs:
             echo "$f => $SZ bytes"
             test "$SZ" -lt 262144000
           done
-          (cd final-release && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          (cd final-release && sha256sum * > /tmp/SHA256SUMS.txt && mv /tmp/SHA256SUMS.txt SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh final-release/
 
       - name: Create وِصَال | WESAL — Stable Release

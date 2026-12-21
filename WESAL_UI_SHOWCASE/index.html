@@ -348,13 +348,13 @@
     <section class="stats">
       <div class="stat-card">
         <div class="label" data-ar="لقطات الواجهات الفعلية" data-en="Captured Live Screenshots">لقطات الواجهات الفعلية</div>
-        <div class="val">17 PNG</div>
+        <div class="val">20 PNG</div>
         <div class="sub" data-ar="0 أخطاء Console • 0 Overflow أفقي" data-en="0 Console Errors • 0 Horizontal Overflow">0 أخطاء Console • 0 Overflow أفقي</div>
       </div>
       <div class="stat-card">
         <div class="label" data-ar="الاختبارات الآلية المجتازة" data-en="Automated Test Suites">الاختبارات الآلية المجتازة</div>
-        <div class="val">32 / 32</div>
-        <div class="sub" data-ar="22 نواة + 9 خادم/أمن/تزامن + 1 E2E كامل" data-en="22 Core + 9 Server/Security/Sync + 1 Full E2E">22 نواة + 9 خادم/أمن/تزامن + 1 E2E كامل</div>
+        <div class="val">35 / 35</div>
+        <div class="sub" data-ar="31 وحدة وCI + 4 تكامل حي وأمن وE2E وتوجيه ذكي" data-en="31 Unit/CI + 4 Live DB/WS Security, Dispatch & E2E">31 وحدة وCI + 4 تكامل حي وأمن وE2E وتوجيه ذكي</div>
       </div>
       <div class="stat-card">
         <div class="label" data-ar="وضعي التشغيل المزدوج للويب" data-en="Dual-Mode Web Builds">وضعي التشغيل المزدوج للويب</div>
@@ -406,6 +406,37 @@
     ];
 
     const ITEMS = [
+      {
+        src: './screenshots/admin_dispatch_center.png',
+        titleAr: 'مركز إدارة التوجيه الذكي واليدوي (/admin)',
+        titleEn: 'Smart & Manual Dispatch Control Center (/admin)',
+        descAr: 'تحكم فوري في التبديل بين AUTO وMANUAL، عتبات حداثة GPS، طوابير الطلبات، وتحليل أهلية المندوبين مع ETA الفعلي.',
+        descEn: 'Live AUTO/MANUAL mode switch, GPS freshness thresholds, dispatch queues, and real driver eligibility diagnostics with ETA.',
+        status: 'VERIFIED',
+        tags: ['ADMIN', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
+      {
+        src: './screenshots/admin_mobile_drawer_rtl.png',
+        titleAr: 'درج التنقل المتجاوب RTL على الجوال (/admin)',
+        titleEn: 'Responsive RTL Mobile Drawer (/admin 390x844)',
+        descAr: 'درج واحد متجاوب يظهر من جهة اليمين في RTL ويدعم الإغلاق بالخلفية وEscape والسحب دون أي overflow أفقي.',
+        descEn: 'Single RTL-aware mobile drawer anchored flush to the right edge with backdrop, Escape, and touch swipe dismissal.',
+        status: 'VERIFIED',
+        mobile: true,
+        tags: ['ADMIN', 'DARK_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '390x844'
+      },
+      {
+        src: './screenshots/storefront_real_restaurants.png',
+        titleAr: 'واجهة المتاجر والمطاعم المسجلة فعلياً (PostgreSQL)',
+        titleEn: 'Real Registered Stores Storefront (PostgreSQL)',
+        descAr: 'عرض المطاعم المسجلة فعلياً (قصر سبأ، بن المخا، ميناء عدن، أسواق الخير، الشفاء، التراث التعزي) دون أي مطاعم وهمية.',
+        descEn: 'Displays real registered PostgreSQL stores with live YER quotes and zero fabricated store entries.',
+        status: 'VERIFIED',
+        tags: ['WEB', 'LIGHT_MODE', 'ARABIC_RTL', 'LATEST_UPDATES'],
+        viewport: '1440x900'
+      },
       {
         src: './screenshots/web_storefront_light_rtl.png',
         titleAr: 'واجهة العملاء والمتجر — نهاري عربي',

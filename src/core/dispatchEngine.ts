@@ -7,7 +7,10 @@ export interface CandidateDriver {
   zoneId: number | null;
   currentLat: number | null;
   currentLng: number | null;
+  lastLocationAt?: Date | string | null;
+  vehicleType?: string | null;
   activeOrderCount: number;
+  ratingAvg?: number | string | null;
 }
 
 export interface DispatchStoreTarget {
@@ -20,7 +23,159 @@ export interface DispatchStoreTarget {
 export interface DispatchOfferCandidate {
   driverId: number;
   distanceKm: number;
+  etaMinutes: number;
+  locationAgeMinutes: number | null;
   expiresAt: Date;
+}
+
+export type DispatchExclusionReason =
+  | 'PREVIOUSLY_DECLINED_OR_EXPIRED'
+  | 'OFFLINE'
+  | 'NOT_VERIFIED'
+  | 'MAX_ACTIVE_TASKS'
+  | 'WRONG_ZONE'
+  | 'MISSING_GPS'
+  | 'NO_RECENT_GPS'
+  | 'STALE_GPS'
+  | 'OUT_OF_RADIUS';
+
+export interface EvaluatedDriverCandidate {
+  driverId: number;
+  eligible: boolean;
+  reasonCode: DispatchExclusionReason | null;
+  distanceKm: number | null;
+  etaMinutes: number | null;
+  locationAgeMinutes: number | null;
+  activeOrderCount: number;
+}
+
+export interface DispatchEvaluationResult {
+  best: DispatchOfferCandidate | null;
+  eligible: EvaluatedDriverCandidate[];
+  excluded: EvaluatedDriverCandidate[];
+}
+
+export interface DispatchSelectionOptions {
+  offerTimeoutSeconds?: number;
+  maxLocationAgeMinutes?: number;
+  maxActiveOrders?: number;
+  requireLocationTimestamp?: boolean;
+  now?: Date;
+}
+
+export function estimatePickupEtaMinutes(distanceKm: number, vehicleType?: string | null): number {
+  const normalized = (vehicleType || 'MOTORCYCLE').toUpperCase();
+  const speedKmh = normalized === 'BICYCLE' ? 15 : normalized === 'CAR' ? 26 : 34;
+  const prepBufferMins = normalized === 'CAR' ? 4 : 2;
+  const travelMins = (Math.max(0, distanceKm) / speedKmh) * 60 + prepBufferMins;
+  return Math.max(2, Math.round(travelMins));
+}
+
+export function computeLocationAgeMinutes(
+  lastLocationAt: Date | string | null | undefined,
+  now = new Date(),
+): number | null {
+  if (!lastLocationAt) return null;
+  const ts = lastLocationAt instanceof Date ? lastLocationAt.getTime() : new Date(lastLocationAt).getTime();
+  if (!Number.isFinite(ts)) return null;
+  return Math.max(0, Math.round(((now.getTime() - ts) / 60000) * 10) / 10);
+}
+
+export function evaluateDispatchCandidates(
+  store: DispatchStoreTarget,
+  drivers: CandidateDriver[],
+  excludedDriverIds: number[],
+  options: DispatchSelectionOptions = {},
+): DispatchEvaluationResult {
+  const now = options.now ?? new Date();
+  const offerTimeoutSeconds = options.offerTimeoutSeconds ?? 90;
+  const maxLocationAgeMinutes = options.maxLocationAgeMinutes ?? 15;
+  const maxActiveOrders = options.maxActiveOrders ?? 2;
+  const requireLocationTimestamp = options.requireLocationTimestamp ?? false;
+  const excludedSet = new Set(excludedDriverIds);
+
+  const eligible: EvaluatedDriverCandidate[] = [];
+  const excluded: EvaluatedDriverCandidate[] = [];
+
+  for (const d of drivers) {
+    const locationAgeMinutes = computeLocationAgeMinutes(d.lastLocationAt, now);
+    const hasCoords =
+      d.currentLat != null &&
+      d.currentLng != null &&
+      Number.isFinite(d.currentLat) &&
+      Number.isFinite(d.currentLng);
+    const distanceKm = hasCoords
+      ? calculateDistanceKm(store.location, { lat: d.currentLat!, lng: d.currentLng! })
+      : null;
+    const etaMinutes =
+      distanceKm != null ? estimatePickupEtaMinutes(distanceKm, d.vehicleType) : null;
+
+    let reasonCode: DispatchExclusionReason | null = null;
+
+    if (excludedSet.has(d.id)) {
+      reasonCode = 'PREVIOUSLY_DECLINED_OR_EXPIRED';
+    } else if (d.verificationStatus !== 'APPROVED') {
+      reasonCode = 'NOT_VERIFIED';
+    } else if (!d.isOnline) {
+      reasonCode = 'OFFLINE';
+    } else if (d.activeOrderCount >= maxActiveOrders) {
+      reasonCode = 'MAX_ACTIVE_TASKS';
+    } else if (store.zoneId && d.zoneId && d.zoneId !== store.zoneId) {
+      reasonCode = 'WRONG_ZONE';
+    } else if (!hasCoords) {
+      reasonCode = 'MISSING_GPS';
+    } else if (requireLocationTimestamp && locationAgeMinutes === null) {
+      reasonCode = 'NO_RECENT_GPS';
+    } else if (locationAgeMinutes !== null && locationAgeMinutes > maxLocationAgeMinutes) {
+      reasonCode = 'STALE_GPS';
+    } else if (
+      !isWithinDeliveryZone(
+        store.location,
+        { lat: d.currentLat!, lng: d.currentLng! },
+        store.deliveryRadiusKm,
+      )
+    ) {
+      reasonCode = 'OUT_OF_RADIUS';
+    }
+
+    const row: EvaluatedDriverCandidate = {
+      driverId: d.id,
+      eligible: reasonCode === null,
+      reasonCode,
+      distanceKm,
+      etaMinutes,
+      locationAgeMinutes,
+      activeOrderCount: d.activeOrderCount,
+    };
+
+    if (row.eligible) {
+      eligible.push(row);
+    } else {
+      excluded.push(row);
+    }
+  }
+
+  eligible.sort(
+    (a, b) =>
+      a.activeOrderCount - b.activeOrderCount ||
+      (a.etaMinutes ?? Number.MAX_SAFE_INTEGER) - (b.etaMinutes ?? Number.MAX_SAFE_INTEGER) ||
+      (a.distanceKm ?? Number.MAX_SAFE_INTEGER) - (b.distanceKm ?? Number.MAX_SAFE_INTEGER) ||
+      a.driverId - b.driverId,
+  );
+
+  const top = eligible[0];
+  const best: DispatchOfferCandidate | null =
+    top && top.distanceKm !== null && top.etaMinutes !== null
+      ? {
+          driverId: top.driverId,
+          distanceKm: top.distanceKm,
+          etaMinutes: top.etaMinutes,
+          locationAgeMinutes: top.locationAgeMinutes,
+          expiresAt: new Date(now.getTime() + offerTimeoutSeconds * 1000),
+        }
+      : null;
+
+  return { best, eligible, excluded };
 }
 
 export function selectBestDriverForOrder(
@@ -30,31 +185,10 @@ export function selectBestDriverForOrder(
   offerTimeoutSeconds = 90,
   now = new Date(),
 ): DispatchOfferCandidate | null {
-  const excluded = new Set(excludedDriverIds);
-
-  const eligible = drivers
-    .filter((d) => {
-      if (excluded.has(d.id)) return false;
-      if (!d.isOnline) return false;
-      if (d.verificationStatus !== 'APPROVED') return false;
-      if (d.activeOrderCount >= 2) return false;
-      if (store.zoneId && d.zoneId && d.zoneId !== store.zoneId) return false;
-      if (d.currentLat == null || d.currentLng == null) return false;
-      return isWithinDeliveryZone(store.location, { lat: d.currentLat, lng: d.currentLng }, store.deliveryRadiusKm);
-    })
-    .map((d) => ({
-      driverId: d.id,
-      distanceKm: calculateDistanceKm(store.location, { lat: d.currentLat!, lng: d.currentLng! }),
-      activeOrderCount: d.activeOrderCount,
-    }))
-    .sort((a, b) => a.activeOrderCount - b.activeOrderCount || a.distanceKm - b.distanceKm);
-
-  const best = eligible[0];
-  if (!best) return null;
-
-  return {
-    driverId: best.driverId,
-    distanceKm: best.distanceKm,
-    expiresAt: new Date(now.getTime() + offerTimeoutSeconds * 1000),
-  };
+  const { best } = evaluateDispatchCandidates(store, drivers, excludedDriverIds, {
+    offerTimeoutSeconds,
+    now,
+    requireLocationTimestamp: false,
+  });
+  return best;
 }

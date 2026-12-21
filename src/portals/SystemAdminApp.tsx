@@ -18,6 +18,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { apiRequest, setInMemoryToken } from '../lib/apiClient';
+import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type { AuthUserDto } from '../types/ecosystem';
 
 type Lang = 'ar' | 'en';
@@ -37,6 +38,7 @@ export function SystemAdminApp() {
     return 'light';
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [tab, setTab] = useState<SysTab>('health');
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -97,6 +99,7 @@ export function SystemAdminApp() {
 
   const isAr = lang === 'ar';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+  const swipeHandlers = useEdgeSwipeToOpen(isAr, () => setMobileDrawerOpen(true));
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -269,8 +272,12 @@ export function SystemAdminApp() {
 
   return (
     <div className="wesal-portal min-h-screen bg-[#F6F7F9] dark:bg-[#101216] text-[#20242B] dark:text-[#F8FAFC] flex flex-col lg:flex-row transition-colors">
-      {!sidebarCollapsed && (
-      <aside className="lg:w-64 bg-[#101216] text-[#F8FAFC] p-5 flex flex-col justify-between shrink-0 border-e border-[#2A313C]">
+      <ResponsivePortalDrawer
+        isAr={isAr}
+        mobileOpen={mobileDrawerOpen}
+        desktopCollapsed={sidebarCollapsed}
+        onCloseMobile={() => setMobileDrawerOpen(false)}
+      >
         <div className="space-y-6">
           <div>
             <div className="text-lg font-bold text-[#D4AF37] flex items-center gap-2">
@@ -285,7 +292,10 @@ export function SystemAdminApp() {
               <button
                 key={it.id}
                 type="button"
-                onClick={() => setTab(it.id)}
+                onClick={() => {
+                  setTab(it.id);
+                  setMobileDrawerOpen(false);
+                }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-medium cursor-pointer ${
                   tab === it.id ? 'bg-[#D4AF37] text-[#101216] font-bold' : 'text-stone-300 hover:bg-white/10'
                 }`}
@@ -329,21 +339,33 @@ export function SystemAdminApp() {
             <span>{t('تسجيل الخروج', 'Sign Out')}</span>
           </button>
         </div>
-      </aside>
-      )}
+      </ResponsivePortalDrawer>
 
-      <main className="flex-1 p-6 sm:p-8 space-y-6 overflow-y-auto">
+      <main
+        className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 overflow-y-auto"
+        onTouchStart={swipeHandlers.onTouchStart}
+        onTouchEnd={swipeHandlers.onTouchEnd}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label={t('فتح القائمة', 'Open Menu')}
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+            >
+              <Menu className="w-4 h-4 text-[#D4AF37]" />
+              <span>{t('القائمة', 'Menu')}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
             >
               <Menu className="w-4 h-4 text-[#D4AF37]" />
               <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse')}</span>
             </button>
-            <h1 className="text-2xl font-bold">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'Independent System Administration Console')}</h1>
+            <h1 className="text-xl sm:text-2xl font-bold">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'Independent System Administration Console')}</h1>
           </div>
           <button
             type="button"
