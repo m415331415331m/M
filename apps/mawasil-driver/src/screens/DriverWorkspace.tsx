@@ -27,6 +27,7 @@ import {
   invalidateApiCache,
   pingServerHealth,
   queueGpsPoint,
+  readCachedGet,
   subscribeRealtimeEvents,
 } from '../api/client';
 import {
@@ -56,11 +57,19 @@ import type {
   DriverEarningsSummary,
   DriverOrderRecord,
   DriverProfile,
+  DriverSettlementItem,
   OrderMessage,
   SupportTicket,
   WalletRecord,
   WalletTransaction,
 } from '../types';
+import { AnimatedSideDrawer } from '../components/AnimatedSideDrawer';
+import { LiveRouteMap } from '../components/LiveRouteMap';
+import {
+  isDriverSoundMuted,
+  setDriverSoundMuted,
+  triggerDriverAlertFeedback,
+} from '../services/alertFeedback';
 
 type DriverTab = 'radar' | 'tasks' | 'earnings' | 'account';
 
@@ -92,22 +101,39 @@ export function DriverWorkspace({
   const c = getThemeColors(themeMode);
 
   const [tab, setTab] = useState<DriverTab>('radar');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errBanner, setErrBanner] = useState('');
   const [okBanner, setOkBanner] = useState('');
   const [serverOnline, setServerOnline] = useState(true);
   const [queueCounts, setQueueCounts] = useState<{ gps: number; actions: number }>({ gps: 0, actions: 0 });
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [soundMuted, setSoundMuted] = useState(false);
+  const [delayAlarmBanner, setDelayAlarmBanner] = useState<{
+    orderId: number;
+    orderNumber: string;
+    title: string;
+    body: string;
+  } | null>(null);
+  const [sendingDelayId, setSendingDelayId] = useState<number | null>(null);
   const [notifications, setNotifications] = useState<Array<{ id: number; titleAr: string; titleEn: string; bodyAr: string; bodyEn: string; isRead: boolean; createdAt: string }>>([]);
 
   const [bgGpsActive, setBgGpsActive] = useState(false);
   const [offers, setOffers] = useState<DriverDispatchOffer[]>([]);
+  const [offerNowMs, setOfferNowMs] = useState(() => Date.now());
   const [activeOrders, setActiveOrders] = useState<DriverOrderRecord[]>([]);
   const [historyOrders, setHistoryOrders] = useState<DriverOrderRecord[]>([]);
   const [earnings, setEarnings] = useState<DriverEarningsSummary | null>(null);
   const [wallet, setWallet] = useState<WalletRecord | null>(null);
   const [walletTxs, setWalletTxs] = useState<WalletTransaction[]>([]);
+  const [settlements, setSettlements] = useState<DriverSettlementItem[]>([]);
+  const [payoutAmount, setPayoutAmount] = useState('');
+  const [payoutMethod, setPayoutMethod] = useState('BANK_TRANSFER');
+  const [payoutAccount, setPayoutAccount] = useState('');
+  const [requestingPayout, setRequestingPayout] = useState(false);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [bioAvail, setBioAvail] = useState<BiometricAvailability | null>(null);
 
@@ -175,7 +201,7 @@ export function DriverWorkspace({
         apiRequest<{ driver: DriverProfile; activeOrders: DriverOrderRecord[]; historyOrders: DriverOrderRecord[] }>('/api/driver/profile'),
         apiRequest<{ offers: DriverDispatchOffer[] }>('/api/driver/offers').catch(() => ({ offers: [] })),
         apiRequest<DriverEarningsSummary>('/api/driver/earnings').catch(() => null),
-        apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[] }>('/api/driver/wallet').catch(() => ({ wallet: null, transactions: [] })),
+        apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; settlements?: DriverSettlementItem[] }>('/api/driver/wallet').catch(() => ({ wallet: null, transactions: [], settlements: [] })),
         apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets').catch(() => ({ tickets: [] })),
         apiRequest<{ notifications: Array<{ id: number; titleAr: string; titleEn: string; bodyAr: string; bodyEn: string; isRead: boolean; createdAt: string }> }>('/api/notifications').catch(() => ({ notifications: [] })),
         apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions').catch(() => ({ sessions: [] })),
@@ -188,6 +214,7 @@ export function DriverWorkspace({
       setEarnings(earnRes);
       setWallet(walRes.wallet);
       setWalletTxs(walRes.transactions ?? []);
+      setSettlements(walRes.settlements ?? []);
       setTickets(tktRes.tickets ?? []);
       setNotifications(notifRes.notifications ?? []);
       setSessionsList((sessRes.sessions ?? []).filter((s) => !s.revokedAt).slice(0, 5));
@@ -200,32 +227,104 @@ export function DriverWorkspace({
     }
   }, [onDriverUpdated, syncQueuesAndHealth]);
 
+  // Instant frame-0 hydration from AsyncStorage/Memory cache before live response arrives
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [cProf, cOff, cEarn, cWal] = await Promise.all([
+        readCachedGet<{ driver: DriverProfile; activeOrders: DriverOrderRecord[]; historyOrders: DriverOrderRecord[] }>('/api/driver/profile'),
+        readCachedGet<{ offers: DriverDispatchOffer[] }>('/api/driver/offers'),
+        readCachedGet<DriverEarningsSummary>('/api/driver/earnings'),
+        readCachedGet<{ wallet: WalletRecord; transactions: WalletTransaction[]; settlements?: DriverSettlementItem[] }>('/api/driver/wallet'),
+      ]);
+      if (!active) return;
+      if (cProf?.activeOrders?.length) setActiveOrders((prev) => (prev.length ? prev : cProf.activeOrders));
+      if (cProf?.historyOrders?.length) setHistoryOrders((prev) => (prev.length ? prev : cProf.historyOrders));
+      if (cOff?.offers?.length) setOffers((prev) => (prev.length ? prev : cOff.offers));
+      if (cEarn) setEarnings((prev) => prev ?? cEarn);
+      if (cWal?.wallet) setWallet((prev) => prev ?? cWal.wallet);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
   useEffect(() => {
-    return subscribeRealtimeEvents((eventName) => {
-      if (
-        eventName === 'driver:offer_created' ||
-        eventName === 'driver:offer_expired' ||
-        eventName === 'order:status_changed' ||
-        eventName === 'order:reassigned' ||
-        eventName === 'order:message_created' ||
-        eventName === 'kyc:updated' ||
-        eventName === 'notification:created'
-      ) {
-        invalidateApiCache('/api/driver/');
-        invalidateApiCache('/api/notifications');
-        loadAll().catch(() => {});
-        if (chatOrder && eventName === 'order:message_created') {
-          apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${chatOrder.id}/messages`)
-            .then((r) => setChatMessages(r.messages ?? []))
-            .catch(() => {});
+    if (offers.length === 0) return;
+    setOfferNowMs(Date.now());
+    const timer = setInterval(() => setOfferNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [offers.length]);
+
+  useEffect(() => {
+    void isDriverSoundMuted().then(setSoundMuted);
+  }, []);
+
+  useEffect(() => {
+    return subscribeRealtimeEvents(
+      (eventName, payload) => {
+        if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
+          void triggerDriverAlertFeedback('alarm');
+          setDelayAlarmBanner({
+            orderId: Number(payload.orderId || 0),
+            orderNumber: String(payload.orderNumber || payload.orderId || ''),
+            title: isAr
+              ? String(payload.titleAr || 'إنذار تأخر طلب')
+              : String(payload.titleEn || 'Order Delay Alarm'),
+            body: isAr
+              ? String(payload.bodyAr || 'يرجى متابعة حالة التوصيل أو إرسال تحديث للعميل.')
+              : String(payload.bodyEn || 'Please inspect active delivery ETA or alert the customer.'),
+          });
+          invalidateApiCache('/api/driver/');
+          invalidateApiCache('/api/notifications');
+          loadAll().catch(() => {});
+          return;
         }
-      }
-    });
-  }, [chatOrder, loadAll]);
+        if (eventName === 'driver:offer_expired' || eventName === 'order:reassigned') {
+          const targetOfferId = Number(payload.offerId || payload.assignmentId || 0);
+          const targetOrderId = Number(payload.orderId || 0);
+          setOffers((prev) =>
+            prev.filter(
+              (o) => (targetOfferId ? o.id !== targetOfferId : true) && (targetOrderId ? o.orderId !== targetOrderId : true),
+            ),
+          );
+        }
+        if (
+          eventName === 'driver:offer_created' ||
+          eventName === 'driver:offer_expired' ||
+          eventName === 'order:status_changed' ||
+          eventName === 'order:reassigned' ||
+          eventName === 'order:message_created' ||
+          eventName === 'kyc:updated' ||
+          eventName === 'notification:created' ||
+          eventName === 'settlement:updated'
+        ) {
+          if (eventName === 'driver:offer_created') {
+            void triggerDriverAlertFeedback('offer');
+          } else if (eventName === 'order:message_created') {
+            void triggerDriverAlertFeedback('message');
+          } else if (eventName === 'order:status_changed' || eventName === 'notification:created') {
+            void triggerDriverAlertFeedback('status');
+          }
+          invalidateApiCache('/api/driver/');
+          invalidateApiCache('/api/notifications');
+          loadAll().catch(() => {});
+          if (chatOrder && eventName === 'order:message_created') {
+            apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${chatOrder.id}/messages`)
+              .then((r) => setChatMessages(r.messages ?? []))
+              .catch(() => {});
+          }
+        }
+      },
+      () => {
+        loadAll().catch(() => {});
+      },
+    );
+  }, [chatOrder, isAr, loadAll]);
 
   useEffect(() => {
     if (!driver.isOnline && activeOrders.length === 0) return;
@@ -237,11 +336,20 @@ export function DriverWorkspace({
           .catch(() => {});
       }
       if (driver.isOnline && Platform.OS !== 'web') {
-        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
-          .then((pos) =>
-            apiRequest('/api/driver/location', {
+        Location.getCurrentPositionAsync({
+          accuracy: activeOrders.length > 0 ? Location.Accuracy.BestForNavigation : Location.Accuracy.High,
+        })
+          .then((pos) => {
+            const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : undefined;
+            if (acc) setGpsAccuracyMeters(acc);
+            return apiRequest('/api/driver/location', {
               method: 'POST',
-              body: { lat: pos.coords.latitude, lng: pos.coords.longitude, orderId: activeOrders[0]?.id },
+              body: {
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                accuracyMeters: acc,
+                orderId: activeOrders[0]?.id,
+              },
             }).catch(() =>
               queueGpsPoint({
                 lat: pos.coords.latitude,
@@ -249,11 +357,11 @@ export function DriverWorkspace({
                 orderId: activeOrders[0]?.id,
                 recordedAt: new Date().toISOString(),
               }),
-            ),
-          )
+            );
+          })
           .catch(() => {});
       }
-    }, 8000);
+    }, 6000);
     return () => clearInterval(timer);
   }, [driver.isOnline, activeOrders, chatOrder, loadAll]);
 
@@ -277,17 +385,24 @@ export function DriverWorkspace({
         setErrBanner(t('صلاحية الموقع الجغرافي غير مفعّلة.', 'GPS permission not granted.'));
         return;
       }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.BestForNavigation });
+      const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : undefined;
+      if (acc) setGpsAccuracyMeters(acc);
       const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/location', {
         method: 'POST',
         body: {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
+          accuracyMeters: acc,
           orderId: activeOrders[0]?.id,
         },
       });
       onDriverUpdated(res.driver);
-      setOkBanner(t('تم تحديث إحداثيات GPS المباشرة.', 'Live GPS coordinates synced.'));
+      setOkBanner(
+        acc
+          ? t(`تم تحديث GPS بدقة ±${acc}م.`, `Live GPS synced (±${acc}m).`)
+          : t('تم تحديث إحداثيات GPS المباشرة.', 'Live GPS coordinates synced.'),
+      );
     } catch {
       setErrBanner(t('تعذر قراءة إحداثيات GPS الحالية من الجهاز.', 'Unable to read live GPS fix from device.'));
     }
@@ -298,16 +413,21 @@ export function DriverWorkspace({
     setOkBanner('');
     const nextOnline = !driver.isOnline;
     try {
+      let quickCoords: { lat?: number; lng?: number; accuracyMeters?: number } = {};
+      if (nextOnline && driver.currentLat !== null && driver.currentLng !== null) {
+        quickCoords = { lat: driver.currentLat, lng: driver.currentLng, accuracyMeters: gpsAccuracyMeters ?? undefined };
+      }
       const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/availability', {
         method: 'POST',
-        body: { isOnline: nextOnline },
+        body: { isOnline: nextOnline, ...quickCoords },
       });
       onDriverUpdated(res.driver);
       if (nextOnline) {
         const bgStarted = await startDriverBackgroundLocation().catch(() => false);
         setBgGpsActive(bgStarted);
         await syncSingleGpsFix();
-        setOkBanner(t('أنت الآن متصل وتستقبل طلبات التوصيل.', 'You are now ONLINE and receiving offers.'));
+        await loadAll();
+        setOkBanner(t('أنت الآن متصل وتستقبل طلبات منطقتك فوراً.', 'You are now ONLINE and receiving zone offers.'));
       } else {
         await stopDriverBackgroundLocation();
         setBgGpsActive(false);
@@ -494,14 +614,15 @@ export function DriverWorkspace({
     }
   };
 
-  const sendChatMessage = async () => {
-    if (!chatOrder || !chatDraft.trim()) return;
+  const sendChatMessage = async (presetText?: string) => {
+    const content = (presetText ?? chatDraft).trim();
+    if (!chatOrder || !content) return;
     try {
       await apiRequest(`/api/orders/${chatOrder.id}/messages`, {
         method: 'POST',
-        body: { message: chatDraft.trim() },
+        body: { message: content },
       });
-      setChatDraft('');
+      if (!presetText) setChatDraft('');
       const res = await apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${chatOrder.id}/messages`);
       setChatMessages(res.messages ?? []);
     } catch (e) {
@@ -593,6 +714,59 @@ export function DriverWorkspace({
     }
   };
 
+  const reportOrderDelay = async (
+    orderId: number,
+    kind: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION',
+    extraMinutes = 10,
+  ) => {
+    setSendingDelayId(orderId);
+    try {
+      await apiRequest(`/api/orders/${orderId}/delay-alert`, {
+        method: 'POST',
+        body: { kind, extraMinutes },
+      });
+      setOkBanner(
+        kind === 'KITCHEN_CONGESTION'
+          ? t(`تم إرسال تنبيه تأخير تحضير المتجر (+${extraMinutes}د) للعميل.`, `Kitchen rush alert (+${extraMinutes}m) sent to customer.`)
+          : t(`تم إرسال تنبيه الازدحام المروري (+${extraMinutes}د) للعميل.`, `Traffic delay alert (+${extraMinutes}m) sent to customer.`),
+      );
+      await loadAll();
+    } catch (e) {
+      setErrBanner((e as Error).message);
+    } finally {
+      setSendingDelayId(null);
+    }
+  };
+
+  const submitPayoutRequest = async () => {
+    const amt = Number(payoutAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setErrBanner(t('أدخل مبلغاً صحيحاً لطلب السحب.', 'Enter a valid payout amount.'));
+      return;
+    }
+    setRequestingPayout(true);
+    setErrBanner('');
+    try {
+      await apiRequest('/api/driver/payout-request', {
+        method: 'POST',
+        body: {
+          amount: amt,
+          method: payoutMethod,
+          accountInfo: payoutAccount.trim() || undefined,
+        },
+      });
+      setPayoutAmount('');
+      setPayoutAccount('');
+      setOkBanner(t('تم إرسال طلب سحب الأرباح بنجاح — بانتظار اعتماد المالية.', 'Payout request submitted cleanly!'));
+      invalidateApiCache('/api/driver/');
+      await loadAll();
+    } catch (e) {
+      setErrBanner((e as Error).message);
+    } finally {
+      setRequestingPayout(false);
+    }
+  };
+
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
       <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
@@ -649,12 +823,62 @@ export function DriverWorkspace({
             </Text>
           </Pressable>
         </View>
-        <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start', flex: 1 }}>
-          <Text style={[styles.brand, { color: c.goldBright }]} numberOfLines={1}>{t('وِصَال للمندوب', 'WESAL DRIVER')}</Text>
-          <Text style={styles.sub} numberOfLines={1}>
-            {user.fullName} · ★ {driver.ratingAvg}
-          </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, justifyContent: isAr ? 'flex-end' : 'flex-start' }}>
+          <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start', flex: 1 }}>
+            <Text style={[styles.brand, { color: c.goldBright }]} numberOfLines={1}>{t('وِصَال للمندوب', 'WESAL DRIVER')}</Text>
+            <Text style={styles.sub} numberOfLines={1}>
+              {user.fullName} · ★ {driver.ratingAvg}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setDrawerOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t('القائمة الجانبية', 'Side menu')}
+            style={styles.headerIconBtn}
+          >
+            <Ionicons name="menu-outline" size={20} color="#E8C962" />
+          </Pressable>
         </View>
+      </View>
+
+      {/* Top Horizontal Quick-Switch Bar (Zero Bottom Tabs) */}
+      <View style={[styles.topNavBar, { backgroundColor: c.panel, borderBottomColor: c.border }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.topNavScroll}>
+          {(
+            [
+              { key: 'radar', ar: 'الرادار', en: 'Radar', icon: 'radio-outline', badge: offers.length },
+              { key: 'tasks', ar: 'المهام', en: 'Tasks', icon: 'bicycle-outline', badge: activeOrders.length },
+              { key: 'earnings', ar: 'الأرباح', en: 'Earnings', icon: 'wallet-outline' },
+              { key: 'account', ar: 'حسابي', en: 'Profile', icon: 'person-outline' },
+            ] as Array<{ key: DriverTab; ar: string; en: string; icon: keyof typeof Ionicons.glyphMap; badge?: number }>
+          ).map((it) => {
+            const active = tab === it.key;
+            return (
+              <Pressable
+                key={it.key}
+                onPress={() => setTab(it.key)}
+                style={[
+                  styles.topNavItem,
+                  {
+                    backgroundColor: active ? c.obsidian : c.panelAlt,
+                    borderColor: active ? c.gold : c.border,
+                    flexDirection: isAr ? 'row-reverse' : 'row',
+                  },
+                ]}
+              >
+                <Ionicons name={it.icon} size={15} color={active ? c.goldBright : c.muted} />
+                <Text style={[styles.topNavLabel, { color: active ? c.goldBright : c.ink }]}>
+                  {isAr ? it.ar : it.en}
+                </Text>
+                {it.badge && it.badge > 0 ? (
+                  <View style={[styles.topNavBadge, { backgroundColor: c.gold }]}>
+                    <Text style={styles.topNavBadgeText}>{it.badge > 99 ? '99+' : it.badge}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {!serverOnline || queueCounts.gps > 0 || queueCounts.actions > 0 ? (
@@ -670,6 +894,41 @@ export function DriverWorkspace({
         </View>
       ) : null}
 
+      {delayAlarmBanner ? (
+        <View
+          style={[
+            styles.offlineBar,
+            {
+              backgroundColor: 'rgba(180,83,9,0.18)',
+              borderBottomColor: c.gold,
+              flexDirection: isAr ? 'row-reverse' : 'row',
+              gap: 8,
+            },
+          ]}
+        >
+          <Ionicons name="warning" size={18} color={c.goldBright} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: c.goldBright, fontSize: 12, fontWeight: '800', textAlign: isAr ? 'right' : 'left' }}>
+              {delayAlarmBanner.title}
+            </Text>
+            <Text style={{ color: c.ink, fontSize: 11, textAlign: isAr ? 'right' : 'left' }}>
+              {delayAlarmBanner.body}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => {
+              setDelayAlarmBanner(null);
+              setTab('tasks');
+            }}
+            style={[styles.miniSyncBtn, { backgroundColor: c.obsidian }]}
+          >
+            <Text style={{ color: c.goldBright, fontSize: 11, fontWeight: '800' }}>{t('المهام', 'Tasks')}</Text>
+          </Pressable>
+          <Pressable onPress={() => setDelayAlarmBanner(null)} style={{ padding: 4 }}>
+            <Ionicons name="close" size={16} color={c.muted} />
+          </Pressable>
+        </View>
+      ) : null}
       {errBanner ? (
         <Pressable onPress={() => setErrBanner('')} style={[styles.errBox, { backgroundColor: c.dangerBg }]}>
           <Text style={[styles.errText, { color: c.danger }]}>{errBanner}</Text>
@@ -682,10 +941,9 @@ export function DriverWorkspace({
       ) : null}
 
       <View style={[styles.body, { backgroundColor: c.bg }]}>
-        {loading ? (
+        {loading && offers.length === 0 && activeOrders.length === 0 ? (
           <View style={styles.center}>
             <ActivityIndicator size="large" color={c.gold} />
-            <Text style={[styles.subText, { color: c.muted }]}>{t('جاري تهيئة رادار المندوب...', 'Loading Driver Cockpit...')}</Text>
           </View>
         ) : tab === 'radar' ? (
           <ScrollView
@@ -700,11 +958,13 @@ export function DriverWorkspace({
                   <Text style={[styles.cardTitle, { color: c.ink }]}>{t('رادار الطلبات والتتبع الميداني', 'Dispatch Radar & Live GPS')}</Text>
                 </View>
                 <Text style={[styles.badgeGold, { backgroundColor: c.obsidian, color: !gpsIsStale ? c.success : c.warning }]}>
-                  {bgGpsActive
-                    ? t('خلفي نشط', 'BG Active')
-                    : !gpsIsStale
-                      ? t('GPS حديث', 'Live GPS')
-                      : t('GPS قديم', 'Stale GPS')}
+                  {gpsAccuracyMeters
+                    ? `${!gpsIsStale ? 'GPS' : t('قديم', 'Stale')} ±${gpsAccuracyMeters}${t('م', 'm')}`
+                    : bgGpsActive
+                      ? t('خلفي نشط', 'BG Active')
+                      : !gpsIsStale
+                        ? t('GPS حديث', 'Live GPS')
+                        : t('GPS قديم', 'Stale GPS')}
                 </Text>
               </View>
               <Text style={[styles.subText, { color: c.muted }]}>
@@ -742,36 +1002,107 @@ export function DriverWorkspace({
                 </Text>
               </View>
             ) : (
-              offers.map((of) => (
-                <View key={of.id} style={[styles.offerCard, { backgroundColor: c.panel, borderColor: c.gold }]}>
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.offerTitle, { color: c.goldTextOnBg }]}>#{of.order?.orderNumber || of.orderId}</Text>
-                    <Text style={[styles.earnBadge, { color: c.success }]}>
-                      {t('ربحك:', 'Earning:')} {formatYER(of.order?.driverEarning, lang)}
-                    </Text>
+              offers.map((of) => {
+                const secsLeft = of.expiresAt
+                  ? Math.max(0, Math.round((new Date(of.expiresAt).getTime() - offerNowMs) / 1000))
+                  : of.secondsRemaining ?? null;
+                return (
+                  <View key={of.id} style={[styles.offerCard, { backgroundColor: c.panel, borderColor: c.gold }]}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.offerTitle, { color: c.goldTextOnBg }]}>#{of.order?.orderNumber || of.orderId}</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {secsLeft !== null ? (
+                          <Text
+                            style={[
+                              styles.badgeGold,
+                              {
+                                backgroundColor: secsLeft <= 10 ? c.dangerBg : c.obsidian,
+                                color: secsLeft <= 10 ? c.danger : c.goldBright,
+                              },
+                            ]}
+                          >
+                            ⏱ {t(`${secsLeft}ث`, `${secsLeft}s`)}
+                          </Text>
+                        ) : null}
+                        <Text style={[styles.earnBadge, { color: c.success }]}>
+                          {t('ربحك:', 'Earning:')} {formatYER(of.order?.driverEarning, lang)}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="storefront-outline" size={14} color={c.goldTextOnBg} />
+                      <Text style={[styles.subText, { color: c.ink, fontWeight: '700', flex: 1 }]}>
+                        {of.store ? (isAr ? of.store.nameAr : of.store.nameEn) : '—'}
+                        {of.store?.addressText ? ` · ${of.store.addressText}` : ''}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="location-outline" size={14} color={c.muted} />
+                      <Text style={[styles.subText, { color: c.muted, flex: 1 }]}>
+                        {of.order?.deliveryAddressText || '—'}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 8 }}>
+                      {of.pickupDistanceKm !== null && of.pickupDistanceKm !== undefined ? (
+                        <Text style={{ color: c.goldTextOnBg, fontSize: 11, fontWeight: '700' }}>
+                          📍 {t(`المتجر: ${of.pickupDistanceKm} كم`, `Pickup: ${of.pickupDistanceKm} km`)}
+                        </Text>
+                      ) : null}
+                      {of.tripDistanceKm !== null && of.tripDistanceKm !== undefined ? (
+                        <Text style={{ color: c.muted, fontSize: 11, fontWeight: '700' }}>
+                          🛣 {t(`التوصيل: ${of.tripDistanceKm} كم`, `Dropoff: ${of.tripDistanceKm} km`)}
+                        </Text>
+                      ) : null}
+                      {of.itemsCount ? (
+                        <Text style={{ color: c.muted, fontSize: 11, fontWeight: '700' }}>
+                          🛍 {t(`${of.itemsCount} أصناف`, `${of.itemsCount} items`)}
+                        </Text>
+                      ) : null}
+                      {of.order?.paymentMethod ? (
+                        <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>
+                          💳 {of.order.paymentMethod === 'COD' ? t('تحصيل نقدي', 'COD Cash') : t('مدفوع مسبقاً', 'Prepaid')}
+                        </Text>
+                      ) : null}
+                      {of.tipAmount && of.tipAmount > 0 ? (
+                        <Text style={{ color: c.success, fontSize: 11, fontWeight: '800' }}>
+                          ★ +{formatYER(of.tipAmount, lang)} {t('إكرامية', 'Tip')}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {of.store?.lat || of.order?.deliveryLat ? (
+                      <LiveRouteMap
+                        theme={c}
+                        isAr={isAr}
+                        accuracyMeters={gpsAccuracyMeters}
+                        driver={
+                          driver.currentLat !== null && driver.currentLng !== null
+                            ? { lat: driver.currentLat, lng: driver.currentLng, label: t('موقعي', 'Me') }
+                            : null
+                        }
+                        store={
+                          of.store?.lat
+                            ? { lat: Number(of.store.lat), lng: Number(of.store.lng), label: isAr ? of.store.nameAr : of.store.nameEn }
+                            : null
+                        }
+                        dropoff={
+                          of.order?.deliveryLat
+                            ? { lat: Number(of.order.deliveryLat), lng: Number(of.order.deliveryLng), label: t('العميل', 'Dropoff') }
+                            : null
+                        }
+                        height={145}
+                      />
+                    ) : null}
+                    <View style={styles.rowGap}>
+                      <Pressable onPress={() => acceptOffer(of.id)} style={[styles.goldBtn, { flex: 1, backgroundColor: c.gold }]}>
+                        <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{t('قبول الطلب الآن', 'Accept Offer')}</Text>
+                      </Pressable>
+                      <Pressable onPress={() => setRejectOfferId(of.id)} style={[styles.rejectBtn, { backgroundColor: c.dangerBg }]}>
+                        <Text style={[styles.rejectBtnText, { color: c.danger }]}>{t('رفض', 'Decline')}</Text>
+                      </Pressable>
+                    </View>
                   </View>
-                  <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
-                    <Ionicons name="storefront-outline" size={14} color={c.goldTextOnBg} />
-                    <Text style={[styles.subText, { color: c.ink, fontWeight: '700', flex: 1 }]}>
-                      {of.store ? (isAr ? of.store.nameAr : of.store.nameEn) : '—'}
-                    </Text>
-                  </View>
-                  <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
-                    <Ionicons name="location-outline" size={14} color={c.muted} />
-                    <Text style={[styles.subText, { color: c.muted, flex: 1 }]}>
-                      {of.order?.deliveryAddressText || '—'}
-                    </Text>
-                  </View>
-                  <View style={styles.rowGap}>
-                    <Pressable onPress={() => acceptOffer(of.id)} style={[styles.goldBtn, { flex: 1, backgroundColor: c.gold }]}>
-                      <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{t('قبول الطلب الآن', 'Accept Offer')}</Text>
-                    </Pressable>
-                    <Pressable onPress={() => setRejectOfferId(of.id)} style={[styles.rejectBtn, { backgroundColor: c.dangerBg }]}>
-                      <Text style={[styles.rejectBtnText, { color: c.danger }]}>{t('رفض', 'Decline')}</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ))
+                );
+              })
             )}
           </ScrollView>
         ) : tab === 'tasks' ? (
@@ -838,14 +1169,58 @@ export function DriverWorkspace({
                   </View>
                   <Text style={[styles.subText, { color: c.muted }]}>
                     {t('من (الاستلام):', 'Pickup Store:')} {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : '—'}
+                    {ord.store?.phone ? ` (${ord.store.phone})` : ''}
                   </Text>
                   <Text style={[styles.subText, { color: c.muted }]}>
-                    {t('إلى (مكان التسليم):', 'Dropoff Location:')} {ord.deliveryAddressText}
+                    {t('إلى (العميل):', 'Dropoff:')} {ord.customer?.fullName ? `${ord.customer.fullName} — ` : ''}{ord.deliveryAddressText}
                   </Text>
                   <Text style={[styles.earnBadge, { color: c.success }]}>
                     {t('التحصيل:', 'Total:')} {formatYER(ord.totalAmount, lang)} ({ord.paymentMethod}) · {t('أرباحك:', 'Earning:')}{' '}
                     {formatYER(ord.driverEarning, lang)}
+                    {ord.tipAmount && ord.tipAmount > 0 ? ` · +${formatYER(ord.tipAmount, lang)} ${t('إكرامية', 'Tip')}` : ''}
                   </Text>
+                  {ord.onTimeGuarantee ? (
+                    <Text style={{ color: ord.onTimeGuarantee.isLate ? c.danger : c.goldTextOnBg, fontSize: 11, fontWeight: '700' }}>
+                      ⏱ {ord.onTimeGuarantee.isLate
+                        ? t(`تجاوز وقت ضمان كيتا (${ord.onTimeGuarantee.promisedMinutes}د)`, `Over SLA (${ord.onTimeGuarantee.promisedMinutes}m)`)
+                        : t(`ضمان كيتا: متبقي ${ord.onTimeGuarantee.remainingMinutes}د`, `SLA: ${ord.onTimeGuarantee.remainingMinutes}m left`)}
+                      {ord.scheduledSlot ? ` · 🗓 ${ord.scheduledSlot}` : ''}
+                    </Text>
+                  ) : null}
+                  {(ord.items?.length ?? 0) > 0 ? (
+                    <View style={{ backgroundColor: c.panelAlt, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: c.border, gap: 2 }}>
+                      <Text style={{ color: c.ink, fontSize: 11, fontWeight: '800' }}>
+                        {t('قائمة الأصناف للتحقق عند الاستلام:', 'Items Checklist:')}
+                      </Text>
+                      {ord.items?.map((it) => (
+                        <Text key={it.id} style={{ color: c.muted, fontSize: 11 }}>
+                          • {it.quantity}× {isAr ? it.productNameAr : it.productNameEn}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  <LiveRouteMap
+                    theme={c}
+                    isAr={isAr}
+                    accuracyMeters={gpsAccuracyMeters}
+                    driver={
+                      driver.currentLat !== null && driver.currentLng !== null
+                        ? { lat: driver.currentLat, lng: driver.currentLng, label: t('موقعي', 'Me') }
+                        : null
+                    }
+                    store={
+                      ord.store?.lat
+                        ? { lat: Number(ord.store.lat), lng: Number(ord.store.lng), label: isAr ? ord.store.nameAr : ord.store.nameEn }
+                        : null
+                    }
+                    dropoff={{
+                      lat: Number.isFinite(ord.deliveryLat) ? ord.deliveryLat : 15.3694,
+                      lng: Number.isFinite(ord.deliveryLng) ? ord.deliveryLng : 44.2066,
+                      label: ord.customer?.fullName || t('العميل', 'Customer'),
+                    }}
+                    height={175}
+                  />
+
                   <Text style={[styles.subText, { color: c.muted }]}>
                     {t(
                       'توثيق المهمة: صورة استلام من المتجر + صورة تسليم ورمز OTP عند العميل.',
@@ -873,6 +1248,22 @@ export function DriverWorkspace({
                     <Pressable onPress={() => openChat(ord)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}>
                       <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('محادثة الطلب', 'Chat')}</Text>
                     </Pressable>
+                    {ord.customer?.phone ? (
+                      <Pressable
+                        onPress={() => Linking.openURL(`tel:${ord.customer!.phone}`).catch(() => {})}
+                        style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.gold }]}
+                      >
+                        <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>📞 {t('اتصال بالعميل', 'Call Customer')}</Text>
+                      </Pressable>
+                    ) : null}
+                    {ord.store?.phone ? (
+                      <Pressable
+                        onPress={() => Linking.openURL(`tel:${ord.store!.phone}`).catch(() => {})}
+                        style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}
+                      >
+                        <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>📞 {t('اتصال بالمتجر', 'Call Store')}</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       onPress={() => {
                         setTicketForm({
@@ -899,6 +1290,20 @@ export function DriverWorkspace({
                       style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}
                     >
                       <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('خريطة العميل ↗', 'Dropoff Map ↗')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={sendingDelayId === ord.id}
+                      onPress={() => void reportOrderDelay(ord.id, 'TRAFFIC_CONGESTION', 10)}
+                      style={[styles.secondaryBtn, { backgroundColor: 'rgba(180,83,9,0.18)', borderColor: c.warning }]}
+                    >
+                      <Text style={[styles.secondaryBtnText, { color: c.warning }]}>🚦 {t('ازدحام مروري +10د', 'Traffic +10m')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={sendingDelayId === ord.id}
+                      onPress={() => void reportOrderDelay(ord.id, 'KITCHEN_CONGESTION', 10)}
+                      style={[styles.secondaryBtn, { backgroundColor: 'rgba(180,83,9,0.18)', borderColor: c.gold }]}
+                    >
+                      <Text style={[styles.secondaryBtnText, { color: c.goldTextOnBg }]}>🍳 {t('تأخير بالمطعم +10د', 'Kitchen Delay +10m')}</Text>
                     </Pressable>
                   </View>
 
@@ -944,9 +1349,123 @@ export function DriverWorkspace({
                     <Text style={styles.metricVal}>{formatYER(earnings.weekEarnings, lang)}</Text>
                   </View>
                   <View style={styles.metricBox}>
-                    <Text style={styles.sub}>{t('التوصيلات', 'Trips')}</Text>
-                    <Text style={styles.metricVal}>{earnings.totalDeliveries}</Text>
+                    <Text style={styles.sub}>{t('التحصيل النقدي COD', 'Today COD')}</Text>
+                    <Text style={styles.metricVal}>{formatYER(earnings.codCollectedToday ?? 0, lang)}</Text>
                   </View>
+                </View>
+              ) : null}
+            </View>
+
+            {/* Keeta Daily Mission & Bonus Tiers */}
+            {earnings?.dailyMission ? (
+              <View style={[styles.card, { backgroundColor: c.panel, borderColor: c.gold }]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardTitle, { color: c.ink }]}>🎯 {t('مهام الحافز اليومية — كيتا', 'Daily Mission Incentives')}</Text>
+                  <Text style={[styles.earnBadge, { color: c.goldTextOnBg }]}>
+                    {t(`مكسب إضافي: +${formatYER(earnings.dailyMission.unlockedBonus, lang)}`, `Unlocked: +${formatYER(earnings.dailyMission.unlockedBonus, lang)}`)}
+                  </Text>
+                </View>
+                <View style={{ height: 8, backgroundColor: c.panelAlt, borderRadius: 4, overflow: 'hidden' }}>
+                  <View style={{ width: `${Math.min(100, earnings.dailyMission.progressPercent)}%`, height: '100%', backgroundColor: c.gold }} />
+                </View>
+                <Text style={[styles.subText, { color: c.muted }]}>
+                  {earnings.dailyMission.nextTargetTrips
+                    ? t(
+                        `أنجزت ${earnings.dailyMission.todayTrips} رحلات اليوم · متبقي ${earnings.dailyMission.nextTargetTrips - earnings.dailyMission.todayTrips} للوصول لمكافأة +${formatYER(earnings.dailyMission.nextBonusAmount, lang)}`,
+                        `${earnings.dailyMission.todayTrips} trips today · ${earnings.dailyMission.nextTargetTrips - earnings.dailyMission.todayTrips} more for +${formatYER(earnings.dailyMission.nextBonusAmount, lang)}`,
+                      )
+                    : t(`مبارك! حققت جميع شرائح الحافز اليوم (${earnings.dailyMission.todayTrips} رحلات)`, `All daily tiers unlocked (${earnings.dailyMission.todayTrips} trips)!`)}
+                </Text>
+                <View style={styles.rowGap}>
+                  {earnings.dailyMission.tiers.map((tier) => (
+                    <View
+                      key={tier.targetTrips}
+                      style={{
+                        flex: 1,
+                        padding: 8,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        alignItems: 'center',
+                        backgroundColor: tier.completed ? 'rgba(34,197,94,0.12)' : c.panelAlt,
+                        borderColor: tier.completed ? c.success : c.border,
+                      }}
+                    >
+                      <Text style={{ color: c.ink, fontSize: 12, fontWeight: '800' }}>{tier.targetTrips} {t('رحلات', 'trips')}</Text>
+                      <Text style={{ color: tier.completed ? c.success : c.goldTextOnBg, fontSize: 11, fontWeight: '700' }}>
+                        +{formatYER(tier.bonusAmount, lang)} {tier.completed ? '✓' : ''}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {/* Driver Payout / Settlement Request */}
+            <View style={[styles.card, { backgroundColor: c.panel, borderColor: c.border }]}>
+              <Text style={[styles.cardTitle, { color: c.ink }]}>{t('طلب سحب وتحويل الأرباح', 'Request Earnings Payout')}</Text>
+              <Text style={[styles.subText, { color: c.muted }]}>
+                {t(
+                  `مبالغ قيد المراجعة: ${formatYER(earnings?.pendingSettlementAmount ?? 0, lang)} · تم صرفه: ${formatYER(earnings?.settledAmount ?? 0, lang)}`,
+                  `Pending review: ${formatYER(earnings?.pendingSettlementAmount ?? 0, lang)} · Settled: ${formatYER(earnings?.settledAmount ?? 0, lang)}`,
+                )}
+              </Text>
+              <View style={styles.rowGap}>
+                {[
+                  { key: 'BANK_TRANSFER', ar: 'تحويل بنكي / كريمي', en: 'Bank Transfer' },
+                  { key: 'CASH_OFFICE', ar: 'استلام من المركز', en: 'Cash Office' },
+                ].map((m) => (
+                  <Pressable
+                    key={m.key}
+                    onPress={() => setPayoutMethod(m.key)}
+                    style={[
+                      styles.secondaryBtn,
+                      {
+                        flex: 1,
+                        backgroundColor: payoutMethod === m.key ? c.obsidian : c.panelAlt,
+                        borderColor: payoutMethod === m.key ? c.gold : c.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.secondaryBtnText, { color: payoutMethod === m.key ? c.goldBright : c.ink }]}>
+                      {isAr ? m.ar : m.en}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <TextInput
+                value={payoutAmount}
+                onChangeText={setPayoutAmount}
+                keyboardType="numeric"
+                placeholder={t('المبلغ المطلوب سحبه', 'Amount to withdraw')}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+              />
+              <TextInput
+                value={payoutAccount}
+                onChangeText={setPayoutAccount}
+                placeholder={t('رقم الحساب أو المحفظة البنكية (اختياري)', 'Bank account / wallet reference (optional)')}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+              />
+              <Pressable onPress={submitPayoutRequest} disabled={requestingPayout} style={[styles.goldBtn, { backgroundColor: c.gold }]}>
+                <Text style={[styles.goldBtnText, { color: c.obsidian }]}>
+                  {requestingPayout ? t('جاري الإرسال...', 'Submitting...') : t('إرسال طلب السحب للمالية', 'Submit Payout Request')}
+                </Text>
+              </Pressable>
+
+              {settlements.length > 0 ? (
+                <View style={{ marginTop: 8, gap: 4 }}>
+                  <Text style={[styles.subText, { color: c.ink, fontWeight: '700' }]}>{t('سجل التسويات وطلبات السحب', 'Payout History')}</Text>
+                  {settlements.slice(0, 6).map((st) => (
+                    <View key={st.id} style={[styles.txRow, { borderTopColor: c.border }]}>
+                      <Text style={[styles.subText, { color: c.ink }]}>
+                        #{st.id} · {st.status === 'PAID' ? t('مصروف ✓', 'PAID ✓') : st.status === 'REJECTED' ? t('مرفوض', 'REJECTED') : t('قيد المراجعة', 'PENDING')}
+                      </Text>
+                      <Text style={[styles.earnBadge, { color: st.status === 'PAID' ? c.success : st.status === 'REJECTED' ? c.danger : c.goldTextOnBg }]}>
+                        {formatYER(st.netPayout, lang)}
+                      </Text>
+                    </View>
+                  ))}
                 </View>
               ) : null}
             </View>
@@ -1103,88 +1622,60 @@ export function DriverWorkspace({
         )}
       </View>
 
-      <View style={[styles.tabBar, { backgroundColor: c.tabBg, borderTopColor: c.border }]}>
-        {(
-          [
-            { key: 'radar', ar: 'الرادار', en: 'Radar', icon: 'radio-outline', activeIcon: 'radio', badge: offers.length },
-            { key: 'tasks', ar: 'المهام', en: 'Tasks', icon: 'bicycle-outline', activeIcon: 'bicycle', badge: activeOrders.length },
-            { key: 'earnings', ar: 'الأرباح', en: 'Earnings', icon: 'wallet-outline', activeIcon: 'wallet' },
-            { key: 'account', ar: 'حسابي', en: 'Profile', icon: 'person-outline', activeIcon: 'person' },
-          ] as Array<{
-            key: DriverTab;
-            ar: string;
-            en: string;
-            icon: keyof typeof Ionicons.glyphMap;
-            activeIcon: keyof typeof Ionicons.glyphMap;
-            badge?: number;
-          }>
-        ).map((it) => {
-          const active = tab === it.key;
-          return (
-            <Pressable key={it.key} onPress={() => setTab(it.key)} style={styles.tabBtn}>
-              <View style={[styles.tabActiveBar, { backgroundColor: active ? c.gold : 'transparent' }]} />
-              <View style={styles.tabIconWrap}>
-                <Ionicons
-                  name={active ? it.activeIcon : it.icon}
-                  size={20}
-                  color={active ? (c.mode === 'dark' ? c.goldBright : c.obsidian) : c.muted}
-                />
-                {it.badge && it.badge > 0 ? (
-                  <View style={styles.tabBadge}>
-                    <Text style={styles.tabBadgeText}>{it.badge > 99 ? '99+' : it.badge}</Text>
-                  </View>
-                ) : null}
-              </View>
-              <Text
-                style={[
-                  styles.tabBtnText,
-                  {
-                    color: active ? (c.mode === 'dark' ? c.goldBright : c.obsidian) : c.muted,
-                    fontWeight: active ? '800' : '600',
-                  },
-                ]}
-                numberOfLines={1}
-              >
-                {isAr ? it.ar : it.en}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      {/* Bottom tabs removed cleanly: top horizontal quick-switch strip + side drawer handle field navigation */}
 
-      {/* Driver Notifications Center Modal */}
-      <Modal visible={notifModalOpen} transparent animationType="slide" onRequestClose={() => setNotifModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setNotifModalOpen(false)} />
-          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      {/* Side-Anchored Gold Driver Notifications Drawer (Right in Arabic / Left in English, folds on backdrop tap) */}
+      <Modal visible={notifModalOpen} transparent animationType="fade" onRequestClose={() => setNotifModalOpen(false)}>
+        <View style={[styles.sideModalRoot, { justifyContent: isAr ? 'flex-end' : 'flex-start' }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('إغلاق الإشعارات', 'Close alerts')}
+            style={styles.sideBackdropScrim}
+            onPress={() => setNotifModalOpen(false)}
+          />
+          <View
+            style={[
+              styles.sideDrawerPanel,
+              {
+                backgroundColor: c.panel,
+                borderColor: c.gold,
+                borderLeftWidth: isAr ? 1.5 : 0,
+                borderRightWidth: isAr ? 0 : 1.5,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
                 <Ionicons name="notifications-outline" size={20} color={c.gold} />
                 <Text style={[styles.cardTitle, { color: c.ink }]}>
-                  {t('إشعارات المندوب والإنذارات', 'Driver Alerts & Notifications')} ({notifications.filter((n) => !n.isRead).length})
+                  {t('إشعارات المندوب والإنذارات', 'Driver Alerts')} ({notifications.filter((n) => !n.isRead).length})
                 </Text>
               </View>
-              {notifications.some((n) => !n.isRead) ? (
-                <Pressable
-                  onPress={async () => {
-                    await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
-                    setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
-                  }}
-                >
-                  <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
-                    {t('تعليم الكل كمقروء', 'Mark all read')}
-                  </Text>
-                </Pressable>
-              ) : null}
+              <Pressable onPress={() => setNotifModalOpen(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={20} color={c.goldTextOnBg} />
+              </Pressable>
             </View>
-            <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
+            {notifications.some((n) => !n.isRead) ? (
+              <Pressable
+                onPress={async () => {
+                  await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
+                  setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+                }}
+                style={{ alignSelf: isAr ? 'flex-end' : 'flex-start' }}
+              >
+                <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
+                  {t('تعليم الكل كمقروء', 'Mark all read')}
+                </Text>
+              </Pressable>
+            ) : null}
+            <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
               {notifications.length === 0 ? (
-                <View style={{ alignItems: 'center', paddingVertical: 28, gap: 8 }}>
+                <View style={{ alignItems: 'center', paddingVertical: 36, gap: 8 }}>
                   <Ionicons name="notifications-off-outline" size={30} color={c.muted} />
                   <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No alerts right now.')}</Text>
                 </View>
               ) : (
-                notifications.slice(0, 20).map((n) => (
+                notifications.slice(0, 25).map((n) => (
                   <Pressable
                     key={n.id}
                     onPress={async () => {
@@ -1201,28 +1692,112 @@ export function DriverWorkspace({
                       },
                     ]}
                   >
-                    <Text style={{ color: !n.isRead ? c.goldTextOnBg : c.ink, fontSize: 13, fontWeight: '700' }}>
+                    <Text style={{ color: !n.isRead ? c.goldTextOnBg : c.ink, fontSize: 13, fontWeight: '700', textAlign: isAr ? 'right' : 'left' }}>
                       {isAr ? n.titleAr : n.titleEn}
                     </Text>
-                    <Text style={[styles.subText, { color: c.muted, marginTop: 2 }]}>
+                    <Text style={[styles.subText, { color: c.muted, marginTop: 2, textAlign: isAr ? 'right' : 'left' }]}>
                       {isAr ? n.bodyAr : n.bodyEn}
                     </Text>
                   </Pressable>
                 ))
               )}
             </ScrollView>
-            <Pressable onPress={() => setNotifModalOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}>
-              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق', 'Close')}</Text>
-            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Courier Gold Side Support Desk Drawer */}
+      <Modal visible={supportModalOpen} transparent animationType="fade" onRequestClose={() => setSupportModalOpen(false)}>
+        <View style={[styles.sideModalRoot, { justifyContent: isAr ? 'flex-end' : 'flex-start' }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('إغلاق الدعم', 'Close support desk')}
+            style={styles.sideBackdropScrim}
+            onPress={() => setSupportModalOpen(false)}
+          />
+          <View
+            style={[
+              styles.sideDrawerPanel,
+              {
+                backgroundColor: c.panel,
+                borderColor: c.gold,
+                borderLeftWidth: isAr ? 1.5 : 0,
+                borderRightWidth: isAr ? 0 : 1.5,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="headset-outline" size={20} color={c.gold} />
+                <Text style={[styles.cardTitle, { color: c.ink }]}>{t('فريق دعم المندوبين المباشر', 'Courier Support Desk')}</Text>
+              </View>
+              <Pressable onPress={() => setSupportModalOpen(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={20} color={c.goldTextOnBg} />
+              </Pressable>
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }} showsVerticalScrollIndicator={false}>
+              <Text style={[styles.subText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
+                {isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}
+              </Text>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', gap: 8 }}>
+                <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})} style={[styles.goldBtn, { flex: 1, backgroundColor: c.gold }]}>
+                  <Text style={[styles.goldBtnText, { color: c.obsidian }]}>📞 {SUPPORT_PHONE}</Text>
+                </Pressable>
+                <Pressable onPress={() => Linking.openURL(SUPPORT_WHATSAPP).catch(() => {})} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.gold }]}>
+                  <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>WhatsApp</Text>
+                </Pressable>
+              </View>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 6 }}>
+                {[
+                  { ar: 'المطعم متأخر في التجهيز', en: 'Store prep delay' },
+                  { ar: 'العميل لا يرد على الاتصال', en: 'Customer unreachable' },
+                  { ar: 'مشكلة في المحفظة أو التسوية', en: 'Wallet/Payout issue' },
+                  { ar: 'بلاغ عطل أو ازدحام طارئ', en: 'Emergency route delay' },
+                ].map((tpl) => (
+                  <Pressable
+                    key={tpl.en}
+                    onPress={() => setTicketForm((f) => ({ ...f, subject: isAr ? tpl.ar : tpl.en }))}
+                    style={[styles.secondaryBtn, { backgroundColor: c.panelAlt, borderColor: c.gold, paddingVertical: 6, paddingHorizontal: 10 }]}
+                  >
+                    <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>{isAr ? tpl.ar : tpl.en}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <TextInput
+                value={ticketForm.subject}
+                onChangeText={(v) => setTicketForm((f) => ({ ...f, subject: v }))}
+                placeholder={t('عنوان البلاغ', 'Issue Subject')}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
+              />
+              <TextInput
+                value={ticketForm.message}
+                onChangeText={(v) => setTicketForm((f) => ({ ...f, message: v }))}
+                multiline
+                placeholder={t('تفاصيل البلاغ الميداني لإدارة الأسطول...', 'Field report details...')}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { minHeight: 84, textAlignVertical: 'top', backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
+              />
+              <Pressable
+                onPress={async () => {
+                  await submitTicket();
+                  setSupportModalOpen(false);
+                }}
+                style={[styles.goldBtn, { backgroundColor: c.gold }]}
+              >
+                <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{t('إرسال بلاغ الدعم الآن', 'Send Support Report')}</Text>
+              </Pressable>
+            </ScrollView>
           </View>
         </View>
       </Modal>
 
       {/* Pickup Proof Modal */}
-      <Modal visible={Boolean(pickupOrderModal)} transparent animationType="slide" onRequestClose={() => setPickupOrderModal(null)}>
+      <Modal visible={Boolean(pickupOrderModal)} transparent animationType="fade" onRequestClose={() => setPickupOrderModal(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setPickupOrderModal(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
               {t('توثيق استلام الطلب من المتجر', 'Confirm Pickup Proof')} #{pickupOrderModal?.orderNumber}
             </Text>
             <View style={styles.rowGap}>
@@ -1268,8 +1843,9 @@ export function DriverWorkspace({
       {/* Profile Security Password Fallback Modal */}
       <Modal visible={profileVerifyOpen} transparent animationType="fade" onRequestClose={() => setProfileVerifyOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>{t('تأكيد أمني قبل حفظ البيانات', 'Security Confirmation Required')}</Text>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setProfileVerifyOpen(false)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{t('تأكيد أمني قبل حفظ البيانات', 'Security Confirmation Required')}</Text>
             <TextInput
               value={profileVerifyPass}
               onChangeText={setProfileVerifyPass}
@@ -1293,14 +1869,15 @@ export function DriverWorkspace({
       {/* Reject Reason Modal */}
       <Modal visible={Boolean(rejectOfferId)} transparent animationType="fade" onRequestClose={() => setRejectOfferId(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>{t('سبب رفض العرض', 'Decline Offer Reason')}</Text>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setRejectOfferId(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{t('سبب رفض العرض', 'Decline Offer Reason')}</Text>
             <TextInput
               value={rejectReason}
               onChangeText={setRejectReason}
               placeholder={t('ازدحام مروري / بعيد جداً / غير متاح', 'Traffic / Too far / Unavailable')}
               placeholderTextColor="#8E94A0"
-              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
             />
             <View style={styles.rowGap}>
               <Pressable onPress={() => setRejectOfferId(null)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}>
@@ -1315,10 +1892,11 @@ export function DriverWorkspace({
       </Modal>
 
       {/* Complete Delivery Modal (OTP & Proof Upload) */}
-      <Modal visible={Boolean(deliverOrderModal)} transparent animationType="slide" onRequestClose={() => setDeliverOrderModal(null)}>
+      <Modal visible={Boolean(deliverOrderModal)} transparent animationType="fade" onRequestClose={() => setDeliverOrderModal(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDeliverOrderModal(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
               {t('تأكيد تسليم الطلب', 'Complete Delivery')} #{deliverOrderModal?.orderNumber}
             </Text>
             {deliverOrderModal ? (
@@ -1336,7 +1914,7 @@ export function DriverWorkspace({
               keyboardType="number-pad"
               placeholder={t('رمز التسليم من العميل (OTP)', 'Customer Delivery OTP Code')}
               placeholderTextColor="#8E94A0"
-              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
             />
             <View style={styles.rowGap}>
               <Pressable
@@ -1378,9 +1956,10 @@ export function DriverWorkspace({
       {/* Delete Account Confirmation Modal */}
       <Modal visible={deleteOpen} transparent animationType="fade" onRequestClose={() => setDeleteOpen(false)}>
         <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDeleteOpen(false)} />
           <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.danger }]}>
-            <Text style={[styles.cardTitle, { color: c.danger }]}>{t('تأكيد حذف حساب المندوب', 'Confirm Driver Account Deletion')}</Text>
-            <Text style={[styles.subText, { color: c.muted }]}>
+            <Text style={[styles.cardTitle, { color: c.danger, textAlign: isAr ? 'right' : 'left' }]}>{t('تأكيد حذف حساب المندوب', 'Confirm Driver Account Deletion')}</Text>
+            <Text style={[styles.subText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
               {t('سيتم تعطيل حسابك وإلغاء جميع الجلسات والبصمة بشكل فوري. اكتب DELETE للتأكيد.', 'Your account will be deactivated and all sessions revoked. Type DELETE to confirm.')}
             </Text>
             <TextInput
@@ -1419,19 +1998,37 @@ export function DriverWorkspace({
       </Modal>
 
       {/* Chat Modal */}
-      <Modal visible={Boolean(chatOrder)} transparent animationType="slide" onRequestClose={() => setChatOrder(null)}>
+      <Modal visible={Boolean(chatOrder)} transparent animationType="fade" onRequestClose={() => setChatOrder(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.border }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setChatOrder(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
               {t('محادثة الطلب', 'Order Chat')} #{chatOrder?.orderNumber}
             </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {[
+                { ar: 'وصلت للمطعم', en: 'Arrived at store' },
+                { ar: 'في الطريق إليك الآن', en: 'On my way now' },
+                { ar: 'أنا عند الموقع / الباب', en: 'I am at the location' },
+              ].map((qr) => (
+                <Pressable
+                  key={qr.en}
+                  onPress={() => void sendChatMessage(isAr ? qr.ar : qr.en)}
+                  style={[styles.secondaryBtn, { backgroundColor: c.panelAlt, borderColor: c.borderStrong, paddingVertical: 6, paddingHorizontal: 10 }]}
+                >
+                  <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>{isAr ? qr.ar : qr.en}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
             <ScrollView style={{ maxHeight: 220 }}>
               {chatMessages.length === 0 ? (
                 <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
               ) : (
                 chatMessages.map((m) => (
                   <View key={m.id} style={[styles.chatBubble, { backgroundColor: c.inputBg, borderColor: c.border }]}>
-                    <Text style={[styles.earnBadge, { color: c.goldTextOnBg }]}>{m.senderName}</Text>
+                    <Text style={[styles.earnBadge, { color: c.goldTextOnBg }]}>
+                      {m.senderName} {m.senderRole ? `(${m.senderRole})` : ''}
+                    </Text>
                     <Text style={{ color: c.ink, fontSize: 13 }}>{m.message}</Text>
                   </View>
                 ))
@@ -1443,9 +2040,9 @@ export function DriverWorkspace({
                 onChangeText={setChatDraft}
                 placeholder={t('اكتب رسالة للعميل أو المتجر...', 'Message customer or store...')}
                 placeholderTextColor="#8E94A0"
-                style={[styles.input, { flex: 1, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+                style={[styles.input, { flex: 1, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
               />
-              <Pressable onPress={sendChatMessage} style={[styles.goldBtn, { backgroundColor: c.gold }]}>
+              <Pressable onPress={() => void sendChatMessage()} style={[styles.goldBtn, { backgroundColor: c.gold }]}>
                 <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{t('إرسال', 'Send')}</Text>
               </Pressable>
             </View>
@@ -1455,6 +2052,42 @@ export function DriverWorkspace({
           </View>
         </View>
       </Modal>
+      <AnimatedSideDrawer
+        visible={drawerOpen}
+        isAr={isAr}
+        theme={c}
+        userName={user.fullName}
+        userSubtitle={`${driver.vehicleType} · ${driver.plateNumber}`}
+        isOnline={driver.isOnline}
+        stats={[
+          { label: t('عروض', 'Offers'), value: String(offers.length) },
+          { label: t('مهام', 'Tasks'), value: String(activeOrders.length) },
+          { label: t('اليوم', 'Today'), value: formatYER(earnings?.todayEarnings ?? 0, lang) },
+        ]}
+        sections={[
+          {
+            title: t('التحكم الميداني', 'Field Navigation'),
+            items: [
+              { id: 'radar', label: t('رادار الطلبات والـ GPS', 'Dispatch Radar & GPS'), icon: 'radio-outline', active: tab === 'radar', badge: offers.length, onPress: () => setTab('radar') },
+              { id: 'tasks', label: t('المهام النشطة والتسليم', 'Active Delivery Tasks'), icon: 'bicycle-outline', active: tab === 'tasks', badge: activeOrders.length, onPress: () => setTab('tasks') },
+              { id: 'earnings', label: t('الأرباح والمكافآت والسحب', 'Earnings, Missions & Payouts'), icon: 'wallet-outline', active: tab === 'earnings', onPress: () => setTab('earnings') },
+              { id: 'account', label: t('الملف الشخصي والبصمة والدعم', 'Profile, Security & Support'), icon: 'person-outline', active: tab === 'account', onPress: () => setTab('account') },
+            ],
+          },
+        ]}
+        onClose={() => setDrawerOpen(false)}
+        onToggleTheme={onToggleTheme}
+        onToggleLang={onToggleLang}
+        soundMuted={soundMuted}
+        onToggleSound={() => {
+          const next = !soundMuted;
+          setSoundMuted(next);
+          void setDriverSoundMuted(next);
+        }}
+        onOpenSupport={() => setSupportModalOpen(true)}
+        onToggleOnline={() => { void toggleOnline(); }}
+        onLogout={() => { void onLogout(); }}
+      />
     </SafeAreaView>
   );
 }
@@ -1548,32 +2181,65 @@ const styles = StyleSheet.create({
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
   logoutBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(248,113,113,0.4)' },
   logoutBtnText: { fontSize: 13, fontWeight: '800' },
-  tabBar: {
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    paddingTop: 2,
-    paddingBottom: Platform.OS === 'android' ? 12 : 8,
-    paddingHorizontal: 4,
+  topNavBar: {
+    borderBottomWidth: 1,
+    paddingVertical: 8,
   },
-  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 50, gap: 2 },
-  tabActiveBar: { width: 26, height: 3, borderRadius: 2, marginBottom: 3 },
-  tabIconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
-  tabBadge: {
-    position: 'absolute',
-    top: -4,
-    right: -10,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    backgroundColor: '#C59B27',
+  topNavScroll: {
+    paddingHorizontal: 12,
+    gap: 8,
+    alignItems: 'center',
+  },
+  topNavItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  topNavLabel: { fontSize: 12, fontWeight: '800' },
+  topNavBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tabBadgeText: { color: '#0E121A', fontSize: 9, fontWeight: '900' },
-  tabBtnText: { fontSize: 10 },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
-  modalSheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12, borderTopWidth: 1 },
+  topNavBadgeText: { color: '#0E121A', fontSize: 10, fontWeight: '900' },
+  sideModalRoot: { flex: 1, flexDirection: 'row' },
+  sideBackdropScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(6,8,12,0.58)' },
+  sideDrawerPanel: {
+    width: '84%',
+    maxWidth: 332,
+    height: '100%',
+    paddingHorizontal: 16,
+    paddingTop: Platform.OS === 'android' ? 42 : 52,
+    paddingBottom: 24,
+    gap: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.28,
+    shadowRadius: 20,
+    elevation: 18,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(8,10,14,0.62)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  modalSheet: {
+    borderRadius: 22,
+    padding: 18,
+    gap: 12,
+    borderWidth: 1,
+    width: '100%',
+    maxWidth: 460,
+  },
   chatBubble: { borderRadius: 10, padding: 10, marginBottom: 6, borderWidth: 1 },
   codBanner: { backgroundColor: 'rgba(212,175,55,0.14)', borderRadius: 10, padding: 10, borderWidth: 1 },
   codBannerText: { fontSize: 13, fontWeight: '800', textAlign: 'center' },

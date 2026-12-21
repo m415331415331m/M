@@ -7,7 +7,7 @@ import { createApiRouter } from './src/server/routes.ts';
 import { createCompressionMiddleware } from './src/server/compression.ts';
 import { rateLimit } from './src/server/rateLimit.ts';
 import { wsHub } from './src/server/wsHub.ts';
-import { sweepExpiredOffersAndCascade } from './src/server/dispatchService.ts';
+import { sweepExpiredOffersAndCascade, sweepOrderDelayAlarms } from './src/server/dispatchService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,6 +87,7 @@ async function startServer() {
 
   const dispatchSweepTimer = setInterval(() => {
     void sweepExpiredOffersAndCascade().catch(() => {});
+    void sweepOrderDelayAlarms().catch(() => {});
   }, 25_000);
   dispatchSweepTimer.unref?.();
 }

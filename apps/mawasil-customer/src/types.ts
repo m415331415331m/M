@@ -120,6 +120,26 @@ export interface OrderLineItem {
   customizationsJson?: ProductOption[];
 }
 
+export interface OrderGuarantee {
+  promisedMinutes: number;
+  promisedAtIso: string;
+  remainingMinutes: number;
+  lateMinutes: number;
+  isLate: boolean;
+  guaranteeEligible: boolean;
+  compensationAmount: number;
+  claimed?: boolean;
+}
+
+export interface OrderStatusStep {
+  id: number;
+  fromStatus: string | null;
+  toStatus: string;
+  changedByRole: string;
+  note: string | null;
+  createdAt: string;
+}
+
 export interface OrderRecord {
   id: number;
   orderNumber: string;
@@ -137,6 +157,8 @@ export interface OrderRecord {
   deliveryFee: string;
   discountAmount: string;
   totalAmount: string;
+  tipAmount?: number;
+  scheduledSlot?: string | null;
   couponCode: string | null;
   notes: string | null;
   deliveryAddressText: string;
@@ -147,10 +169,14 @@ export interface OrderRecord {
   createdAt: string;
   updatedAt: string;
   items?: OrderLineItem[];
+  history?: OrderStatusStep[];
+  onTimeGuarantee?: OrderGuarantee;
   store?: {
     id: number;
     nameAr: string;
     nameEn: string;
+    addressText?: string;
+    phone?: string;
     lat: number;
     lng: number;
     imageUrl?: string;

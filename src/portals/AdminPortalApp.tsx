@@ -24,6 +24,7 @@ import {
 import { signInWithPopup, GoogleAuthProvider } from '@firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
+import { playNotificationChime } from '../lib/soundAlert';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
 import { DispatchControlCenter } from '../components/DispatchControlCenter';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
@@ -271,12 +272,25 @@ export function AdminPortalApp() {
 
   useEffect(() => {
     if (!user) return;
-    const unsub = subscribeRealtimeEvents(() => {
+    const unsub = subscribeRealtimeEvents((eventName, payload) => {
       setWsTick((v) => v + 1);
+      if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
+        playNotificationChime('alert');
+        const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
+        const noteAr = typeof payload?.messageAr === 'string' ? payload.messageAr : '';
+        const noteEn = typeof payload?.messageEn === 'string' ? payload.messageEn : '';
+        setErrorMsg(
+          isAr
+            ? `تنبيه تأخير مباشر (${orderNo}): ${noteAr || 'تجاوز أو ازدحام يتطلب متابعة فورية'}`
+            : `Live Delay Alert (${orderNo}): ${noteEn || 'Delay or SLA breach requires attention'}`,
+        );
+      } else if (eventName === 'order:created') {
+        playNotificationChime('order');
+      }
       loadAdminData();
     });
     return unsub;
-  }, [user, loadAdminData]);
+  }, [user, isAr, loadAdminData]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,21 +373,21 @@ export function AdminPortalApp() {
           </div>
         </header>
 
-        <main className="max-w-md w-full mx-auto bg-white text-[#141519] rounded-2xl p-8 space-y-6 my-8">
+        <main className="max-w-md w-full mx-auto bg-white dark:bg-[#1C2128] text-[#141519] dark:text-[#F8FAFC] border border-[#E5E7EB] dark:border-[#2A313C] rounded-2xl p-8 space-y-6 my-8 shadow-lg">
           <div>
-            <h1 className="text-2xl font-bold text-[#0D0E11]">
+            <h1 className="text-2xl font-bold text-[#101216] dark:text-[#F8FAFC]">
               {bootstrap.needsClaim
                 ? t('إعداد كلمة مرور المدير العام لأول مرة', 'First-Run Super Admin Setup')
                 : t('دخول الإدارة العليا للمنظومة', 'Super Admin Governance Sign In')}
             </h1>
-            <p className="text-xs text-stone-500 mt-1">
+            <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
               {bootstrap.needsClaim
                 ? t('أنشئ كلمة مرور قوية لحساب المدير العام الأول ليتم حفظها مشفرة على الخادم.', 'Claim and hash the initial Super Admin password on the server.')
                 : t('صلاحية مخصصة لمراقبة المنظومة والاعتمادات والتسويات المالية.', 'Restricted governance console for live ops, KYC, and ledger.')}
             </p>
           </div>
 
-          {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
+          {errorMsg && <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-xs">{errorMsg}</div>}
 
           <form onSubmit={handleAuth} className="space-y-3">
             {bootstrap.needsClaim && (
@@ -382,7 +396,7 @@ export function AdminPortalApp() {
                 value={loginForm.fullName}
                 onChange={(e) => setLoginForm({ ...loginForm, fullName: e.target.value })}
                 placeholder={t('اسم المدير العام', 'Admin Full Name')}
-                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
               />
             )}
             <input
@@ -391,7 +405,7 @@ export function AdminPortalApp() {
               value={loginForm.email}
               onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
               placeholder={t('بريد الإدارة', 'Admin Email')}
-              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
             />
             <input
               type="password"
@@ -400,9 +414,9 @@ export function AdminPortalApp() {
               value={loginForm.password}
               onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
               placeholder={t('كلمة المرور (8 أحرف فأكثر)', 'Password (min 8 chars)')}
-              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
             />
-            <button type="submit" className="w-full py-3 rounded-xl bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+            <button type="submit" className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 transition-opacity cursor-pointer">
               {bootstrap.needsClaim ? t('تأكيد وإعداد الإدارة', 'Claim Admin Account') : t('دخول الإدارة', 'Sign In')}
             </button>
           </form>
@@ -410,7 +424,7 @@ export function AdminPortalApp() {
           <button
             type="button"
             onClick={handleGoogleAdmin}
-            className="w-full py-2.5 rounded-lg border border-stone-300 text-sm font-semibold hover:bg-stone-50 cursor-pointer"
+            className="w-full py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm font-semibold hover:bg-stone-50 dark:hover:bg-[#171B21] cursor-pointer"
           >
             {t('الدخول عبر حساب Google المعتمد', 'Sign In with Authorized Google Account')}
           </button>

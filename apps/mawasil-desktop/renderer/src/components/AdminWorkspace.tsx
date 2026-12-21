@@ -614,6 +614,83 @@ export function AdminWorkspace({
               </button>
             </form>
 
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0, marginBottom: 10 }}>{t('طلبات السحب والتسويات المالية', 'Payout Requests & Settlements')}</h3>
+              {(finance?.settlements?.length ?? 0) === 0 ? (
+                <p style={{ fontSize: 12, color: theme.textMuted }}>{t('لا توجد تسويات أو طلبات سحب حتى الآن.', 'No settlement records yet.')}</p>
+              ) : (
+                <div style={{ display: 'grid', gap: 8 }}>
+                  {finance!.settlements.map((s) => (
+                    <div
+                      key={s.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        padding: 10,
+                        borderRadius: 8,
+                        background: theme.bg,
+                        border: `1px solid ${theme.border}`,
+                        fontSize: 12,
+                      }}
+                    >
+                      <div>
+                        <strong>
+                          #{s.id} · {s.entityType || 'MERCHANT'} #{s.entityId ?? s.merchantId}
+                        </strong>
+                        <div style={{ fontSize: 11, color: theme.textMuted }}>
+                          {t('صافي الصرف:', 'Net Payout:')} {formatMoneyDesktop(s.netPayout, lang, currency)} ·{' '}
+                          {new Date(s.createdAt).toLocaleString(isAr ? 'ar-YE' : 'en-US')}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span
+                          style={{
+                            padding: '3px 8px',
+                            borderRadius: 6,
+                            fontWeight: 700,
+                            fontSize: 11,
+                            background: s.status === 'PAID' ? '#14532D' : s.status === 'REJECTED' ? '#7F1D1D' : theme.surfaceAlt,
+                            color: s.status === 'PAID' ? '#86EFAC' : s.status === 'REJECTED' ? '#FCA5A5' : theme.accent,
+                          }}
+                        >
+                          {s.status}
+                        </span>
+                        {s.status === 'PENDING' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiCall(`/api/admin/finance/settlements/${s.id}`, 'PATCH', { status: 'PAID' });
+                                await loadAdmin();
+                                onStatus(t(`تم اعتماد وصرف التسوية #${s.id}`, `Settlement #${s.id} paid`));
+                              }}
+                              style={{ padding: '5px 10px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 11 }}
+                            >
+                              {t('اعتماد وصرف', 'Approve & Pay')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiCall(`/api/admin/finance/settlements/${s.id}`, 'PATCH', { status: 'REJECTED' });
+                                await loadAdmin();
+                                onStatus(t(`تم رفض التسوية #${s.id}`, `Settlement #${s.id} rejected`));
+                              }}
+                              style={{ padding: '5px 10px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 11 }}
+                            >
+                              {t('رفض', 'Reject')}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <form
               onSubmit={async (e) => {
                 e.preventDefault();

@@ -38,6 +38,7 @@ export function DesktopDispatchCenter({
   const [overview, setOverview] = useState<Record<string, any> | null>(null);
   const [focusOrderId, setFocusOrderId] = useState<number | null>(null);
   const [selectedDriverMap, setSelectedDriverMap] = useState<Record<number, string>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [configDraft, setConfigDraft] = useState({
     mode: 'AUTO' as 'AUTO' | 'MANUAL',
     driverOfferTimeoutSec: 90,
@@ -61,6 +62,14 @@ export function DesktopDispatchCenter({
   useEffect(() => {
     loadOverview(focusOrderId);
   }, [loadOverview, focusOrderId, wsTick]);
+
+  useEffect(() => {
+    const offeredCount = overview?.queues?.offered?.length ?? 0;
+    if (offeredCount === 0) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [overview?.queues?.offered?.length]);
 
   const cardStyle: React.CSSProperties = {
     background: theme.surface,
@@ -215,7 +224,17 @@ export function DesktopDispatchCenter({
                       #{ord.orderNumber} · {isAr ? ord.storeNameAr : ord.storeNameEn}
                     </button>
                     <span style={{ fontSize: 11, color: theme.accent }}>
-                      {ord.activeOffer ? t(`معروض على ${ord.activeOffer.driverName}`, `Offered: ${ord.activeOffer.driverName}`) : t('بانتظار مندوب', 'Needs Driver')}
+                      {ord.activeOffer
+                        ? (() => {
+                            const secs = ord.activeOffer.expiresAt
+                              ? Math.max(0, Math.round((new Date(ord.activeOffer.expiresAt).getTime() - nowMs) / 1000))
+                              : null;
+                            return t(
+                              `معروض على ${ord.activeOffer.driverName}${secs !== null ? ` (⏱ ${secs}ث)` : ''}`,
+                              `Offered: ${ord.activeOffer.driverName}${secs !== null ? ` (⏱ ${secs}s)` : ''}`,
+                            );
+                          })()
+                        : t('بانتظار مندوب', 'Needs Driver')}
                     </span>
                   </div>
                   <div style={{ fontSize: 11, color: theme.textMuted }}>

@@ -14,6 +14,8 @@ export interface WsBroadcastEvent {
     | 'order:milestone'
     | 'order:reassigned'
     | 'order:message_created'
+    | 'order:delay_alert'
+    | 'order:delay_alarm'
     | 'driver:offer_created'
     | 'driver:offer_expired'
     | 'driver:location_updated'
@@ -23,7 +25,9 @@ export interface WsBroadcastEvent {
     | 'notification:created'
     | 'catalog:updated'
     | 'kyc:updated'
-    | 'maintenance:updated';
+    | 'maintenance:updated'
+    | 'settlement:requested'
+    | 'settlement:updated';
   eventId: string;
   seq: number;
   timestamp: string;
@@ -236,8 +240,9 @@ class WsHub {
         ),
       );
 
-    // Resolve customer userIds linked to active deliveries for this driver
+    // Resolve customer userIds & storeIds linked to active deliveries for this driver
     const userIds: number[] = [];
+    const storeId = activeOrderRows[0]?.storeId ?? null;
     if (activeOrderRows.length > 0) {
       const custIds = activeOrderRows.map((o) => o.customerId);
       const { customers } = await import('../db/schema.ts');
@@ -252,6 +257,7 @@ class WsHub {
 
     this.broadcast('driver:location_updated', payload, {
       driverId,
+      storeId,
       userIds,
     });
   }

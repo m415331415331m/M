@@ -25,6 +25,7 @@ import {
   getOfflineQueueCount,
   invalidateApiCache,
   pingServerHealth,
+  readCachedGet,
   subscribeRealtimeEvents,
 } from '../api/client';
 import {
@@ -64,6 +65,13 @@ import type {
   WalletTransaction,
 } from '../types';
 import { AuthGate } from './AuthGate';
+import { AnimatedSideDrawer } from '../components/AnimatedSideDrawer';
+import { LiveRouteMap } from '../components/LiveRouteMap';
+import {
+  isAlertSoundMuted,
+  setAlertSoundMuted,
+  triggerAlertFeedback,
+} from '../services/alertFeedback';
 
 type TabKey = 'home' | 'cart' | 'orders' | 'favorites' | 'account';
 
@@ -114,14 +122,24 @@ export function CustomerWorkspace({
   const c = getThemeColors(themeMode);
 
   const [tab, setTab] = useState<TabKey>('home');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
   const [serverOnline, setServerOnline] = useState(true);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
 
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [soundMuted, setSoundMuted] = useState(false);
+  const [delayAlertBanner, setDelayAlertBanner] = useState<{
+    orderId: number;
+    orderNumber: string;
+    title: string;
+    body: string;
+  } | null>(null);
 
   const [zones, setZones] = useState<DeliveryZone[]>([]);
   const [stores, setStores] = useState<StoreItem[]>([]);
@@ -153,13 +171,18 @@ export function CustomerWorkspace({
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'WALLET'>('COD');
   const [deliveryPref, setDeliveryPref] = useState<'HAND_TO_ME' | 'LEAVE_AT_DOOR'>('HAND_TO_ME');
   const [noCutlery, setNoCutlery] = useState(false);
+  const [tipAmount, setTipAmount] = useState<number>(0);
+  const [scheduledSlot, setScheduledSlot] = useState<string>('ASAP');
   const [orderNotes, setOrderNotes] = useState('');
+  const [claimingGuaranteeId, setClaimingGuaranteeId] = useState<number | null>(null);
   const [quoteData, setQuoteData] = useState<{
     distanceKm: number;
+    promisedMinutes?: number;
     pricing: {
       subtotal: number;
       deliveryFee: number;
       discountAmount: number;
+      tipAmount?: number;
       totalAmount: number;
       couponApplied?: boolean;
       couponError?: string;
@@ -313,33 +336,111 @@ export function CustomerWorkspace({
     }
   }, [syncOfflineAndHealth, loadPublicCatalog, loadCustomerData]);
 
+  // Instant frame-0 hydration from local cache before/alongside live fetch
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [cZones, cStores, cOffers] = await Promise.all([
+        readCachedGet<{ zones: DeliveryZone[] }>('/api/public/zones'),
+        readCachedGet<{ stores: StoreItem[] }>('/api/public/stores?'),
+        readCachedGet<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers'),
+      ]);
+      if (!active) return;
+      if (cZones?.zones?.length) setZones((prev) => (prev.length ? prev : cZones.zones));
+      if (cStores?.stores?.length) setStores((prev) => (prev.length ? prev : cStores.stores));
+      if (cOffers?.coupons?.length) setCoupons((prev) => (prev.length ? prev : cOffers.coupons));
+      if (cOffers?.promotions?.length) setPromos((prev) => (prev.length ? prev : cOffers.promotions));
+
+      if (user) {
+        const [cAddr, cFav, cOrd, cWal] = await Promise.all([
+          readCachedGet<{ addresses: CustomerAddress[] }>('/api/customer/addresses'),
+          readCachedGet<{ favorites: StoreItem[] }>('/api/customer/favorites'),
+          readCachedGet<{ orders: OrderRecord[] }>('/api/customer/orders'),
+          readCachedGet<{ wallet: WalletRecord; transactions: WalletTransaction[] }>('/api/customer/wallet'),
+        ]);
+        if (!active) return;
+        if (cAddr?.addresses?.length) setAddresses((prev) => (prev.length ? prev : cAddr.addresses));
+        if (cFav?.favorites?.length) setFavorites((prev) => (prev.length ? prev : cFav.favorites));
+        if (cOrd?.orders?.length) setOrders((prev) => (prev.length ? prev : cOrd.orders));
+        if (cWal?.wallet) setWallet((prev) => prev ?? cWal.wallet);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  useEffect(() => {
+    void isAlertSoundMuted().then(setSoundMuted);
+  }, []);
+
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
 
   useEffect(() => {
     if (!user) return;
-    return subscribeRealtimeEvents((eventName) => {
-      if (
-        eventName === 'order:status_changed' ||
-        eventName === 'driver:location_updated' ||
-        eventName === 'order:message_created' ||
-        eventName === 'notification:created'
-      ) {
-        invalidateApiCache('/api/customer/');
-        invalidateApiCache('/api/notifications');
-        loadCustomerData().catch(() => {});
-        if (activeOrderModal && eventName === 'order:message_created') {
-          apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`)
-            .then((r) => setOrderMessages(r.messages ?? []))
-            .catch(() => {});
+    return subscribeRealtimeEvents(
+      (eventName, payload) => {
+        if (eventName === 'order:delay_alert' || eventName === 'order:delay_alarm') {
+          void triggerAlertFeedback('alarm');
+          setDelayAlertBanner({
+            orderId: Number(payload.orderId || 0),
+            orderNumber: String(payload.orderNumber || payload.orderId || ''),
+            title: isAr
+              ? String(payload.titleAr || 'تنبيه تأخر مباشر')
+              : String(payload.titleEn || 'Live Delay Alert'),
+            body: isAr
+              ? String(payload.bodyAr || 'تم رصد ازدحام أو ضغط في التحضير على طلبك.')
+              : String(payload.bodyEn || 'Traffic or kitchen delay detected on your active order.'),
+          });
+          invalidateApiCache('/api/customer/');
+          invalidateApiCache('/api/notifications');
+          loadCustomerData().catch(() => {});
+          return;
         }
-      } else if (eventName === 'catalog:updated') {
-        invalidateApiCache('/api/public/');
-        loadPublicCatalog().catch(() => {});
-      }
-    });
-  }, [user, activeOrderModal, loadCustomerData, loadPublicCatalog]);
+        if (
+          eventName === 'order:status_changed' ||
+          eventName === 'driver:location_updated' ||
+          eventName === 'order:message_created' ||
+          eventName === 'order:reassigned' ||
+          eventName === 'notification:created'
+        ) {
+          if (eventName === 'order:message_created') {
+            void triggerAlertFeedback('message');
+          } else if (eventName === 'order:status_changed' || eventName === 'notification:created') {
+            void triggerAlertFeedback('status');
+          }
+          invalidateApiCache('/api/customer/');
+          invalidateApiCache('/api/notifications');
+          loadCustomerData().catch(() => {});
+          if (activeOrderModal && eventName === 'order:message_created') {
+            apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`)
+              .then((r) => setOrderMessages(r.messages ?? []))
+              .catch(() => {});
+          } else if (
+            activeOrderModal &&
+            eventName === 'driver:location_updated' &&
+            Number(payload.orderId || 0) === activeOrderModal.id &&
+            Number.isFinite(Number(payload.lat)) &&
+            Number.isFinite(Number(payload.lng))
+          ) {
+            setActiveOrderModal((prev) =>
+              prev && prev.driver
+                ? { ...prev, driver: { ...prev.driver, currentLat: Number(payload.lat), currentLng: Number(payload.lng) } }
+                : prev,
+            );
+          }
+        } else if (eventName === 'catalog:updated') {
+          invalidateApiCache('/api/public/');
+          loadPublicCatalog().catch(() => {});
+        }
+      },
+      () => {
+        refreshAll().catch(() => {});
+      },
+    );
+  }, [user, isAr, activeOrderModal, loadCustomerData, loadPublicCatalog, refreshAll]);
 
   // Poll active orders status while user has an active order or modal open
   useEffect(() => {
@@ -434,8 +535,10 @@ export function CustomerWorkspace({
         subtotal: quoteData.pricing.subtotal,
         deliveryFee: quoteData.pricing.deliveryFee,
         discount: quoteData.pricing.discountAmount || 0,
+        tipAmount: quoteData.pricing.tipAmount ?? tipAmount,
         total: quoteData.pricing.totalAmount,
         distanceKm: quoteData.distanceKm,
+        promisedMinutes: quoteData.promisedMinutes ?? null,
       };
     }
     const subtotal = cart.reduce((sum, line) => {
@@ -445,8 +548,8 @@ export function CustomerWorkspace({
       return sum + (Number(line.product.price) + opts) * line.quantity;
     }, 0);
     const deliveryFee = cart[0] ? Number(cart[0].store.deliveryFee || 0) : 0;
-    return { subtotal, deliveryFee, discount: 0, total: subtotal + deliveryFee, distanceKm: null as number | null };
-  }, [cart, quoteData]);
+    return { subtotal, deliveryFee, discount: 0, tipAmount, total: subtotal + deliveryFee + tipAmount, distanceKm: null as number | null, promisedMinutes: null as number | null };
+  }, [cart, quoteData, tipAmount]);
 
   useEffect(() => {
     if (cart.length === 0) {
@@ -458,10 +561,12 @@ export function CustomerWorkspace({
     const deliveryLng = chosenAddr ? chosenAddr.lng : inlineAddr.lng;
     apiRequest<{
       distanceKm: number;
+      promisedMinutes?: number;
       pricing: {
         subtotal: number;
         deliveryFee: number;
         discountAmount: number;
+        tipAmount?: number;
         totalAmount: number;
         couponApplied?: boolean;
         couponError?: string;
@@ -473,6 +578,7 @@ export function CustomerWorkspace({
         deliveryLat,
         deliveryLng,
         couponCode: appliedCoupon || undefined,
+        tipAmount,
         items: cart.map((l) => ({
           productId: l.product.id,
           quantity: l.quantity,
@@ -482,7 +588,7 @@ export function CustomerWorkspace({
     })
       .then((res) => setQuoteData(res))
       .catch(() => {});
-  }, [cart, selectedAddressId, addresses, inlineAddr.lat, inlineAddr.lng, appliedCoupon]);
+  }, [cart, selectedAddressId, addresses, inlineAddr.lat, inlineAddr.lng, appliedCoupon, tipAmount]);
 
   const displayedStores = useMemo(() => {
     let list = [...stores];
@@ -515,13 +621,19 @@ export function CustomerWorkspace({
         setBannerError(t('يرجى السماح بصلاحية الموقع لتحديد إحداثياتك.', 'Please enable Location permission to pick coordinates.'));
         return;
       }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null;
+      setGpsAccuracyMeters(acc);
       setInlineAddr((prev) => ({
         ...prev,
         lat: Number(pos.coords.latitude.toFixed(6)),
         lng: Number(pos.coords.longitude.toFixed(6)),
       }));
-      setBannerSuccess(t('تم التقاط موقعك الحالي بنجاح.', 'GPS location captured.'));
+      setBannerSuccess(
+        acc
+          ? t(`تم التقاط موقعك بدقة ±${acc} متر.`, `GPS location captured (±${acc}m accuracy).`)
+          : t('تم التقاط موقعك الحالي بنجاح.', 'GPS location captured.'),
+      );
     } catch {
       setBannerError(t('تعذر تحديد الموقع تلقائياً، تم اعتماد الإحداثيات الافتراضية.', 'Could not read GPS, keeping default coordinates.'));
     }
@@ -683,6 +795,8 @@ export function CustomerWorkspace({
       storeId: store.id,
       paymentMethod,
       couponCode: (appliedCoupon || couponInput).trim() || undefined,
+      tipAmount: tipAmount > 0 ? tipAmount : undefined,
+      scheduledSlot: scheduledSlot !== 'ASAP' ? scheduledSlot : undefined,
       notes: prefTags || undefined,
       idempotencyKey,
       items: cart.map((line) => ({
@@ -720,6 +834,8 @@ export function CustomerWorkspace({
       setCart([]);
       setCouponInput('');
       setAppliedCoupon('');
+      setTipAmount(0);
+      setScheduledSlot('ASAP');
       setOrderNotes('');
       setQuoteData(null);
       setBannerSuccess(
@@ -750,14 +866,15 @@ export function CustomerWorkspace({
     }
   };
 
-  const sendOrderChat = async () => {
-    if (!activeOrderModal || !chatText.trim()) return;
+  const sendOrderChat = async (presetText?: string) => {
+    const content = (presetText ?? chatText).trim();
+    if (!activeOrderModal || !content) return;
     try {
       await apiRequest(`/api/orders/${activeOrderModal.id}/messages`, {
         method: 'POST',
-        body: { message: chatText.trim() },
+        body: { message: content },
       });
-      setChatText('');
+      if (!presetText) setChatText('');
       const res = await apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`);
       setOrderMessages(res.messages ?? []);
     } catch (err) {
@@ -773,6 +890,35 @@ export function CustomerWorkspace({
       await loadCustomerData();
     } catch (err) {
       setBannerError((err as Error).message);
+    }
+  };
+
+  const claimOrderGuarantee = async (orderId: number) => {
+    setClaimingGuaranteeId(orderId);
+    setBannerError('');
+    try {
+      const res = await apiRequest<{ compensationAmount: number; newBalance: string; alreadyClaimed?: boolean }>(
+        `/api/customer/orders/${orderId}/guarantee-claim`,
+        { method: 'POST' },
+      );
+      setBannerSuccess(
+        res.alreadyClaimed
+          ? t('تمت إضافة تعويض التأخير لمحفظتك مسبقاً.', 'Guarantee compensation already credited.')
+          : t(
+              `تم إيداع تعويض ضمان الموعد (${formatYER(res.compensationAmount, lang)}) في محفظتك!`,
+              `On-time guarantee compensation (${formatYER(res.compensationAmount, lang)}) credited!`,
+            ),
+      );
+      await loadCustomerData();
+      setActiveOrderModal((prev) =>
+        prev && prev.id === orderId && prev.onTimeGuarantee
+          ? { ...prev, onTimeGuarantee: { ...prev.onTimeGuarantee, claimed: true } }
+          : prev,
+      );
+    } catch (err) {
+      setBannerError((err as Error).message);
+    } finally {
+      setClaimingGuaranteeId(null);
     }
   };
 
@@ -892,14 +1038,74 @@ export function CustomerWorkspace({
             </Text>
           </Pressable>
         </View>
-        <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start', flex: 1 }}>
-          <Text style={[styles.headerBrand, { color: c.goldBright }]} numberOfLines={1}>
-            {t('وِصَال | WESAL', 'WESAL | وِصَال')}
-          </Text>
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {user ? user.fullName : t('تصفح المتاجر المعتمدة', 'Verified Stores & Delivery')}
-          </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, justifyContent: isAr ? 'flex-end' : 'flex-start' }}>
+          <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start', flex: 1 }}>
+            <Text style={[styles.headerBrand, { color: c.goldBright }]} numberOfLines={1}>
+              {t('وِصَال | WESAL', 'WESAL | وِصَال')}
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              {user ? user.fullName : t('تصفح المتاجر المعتمدة', 'Verified Stores & Delivery')}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setDrawerOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t('القائمة الجانبية', 'Side menu')}
+            style={styles.headerIconBtn}
+          >
+            <Ionicons name="menu-outline" size={20} color="#E8C962" />
+          </Pressable>
         </View>
+      </View>
+
+      {/* Top Horizontal Quick-Switch Bar (Zero Bottom Tabs) */}
+      <View style={[styles.topNavBar, { backgroundColor: c.card, borderBottomColor: c.border }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.topNavScroll}>
+          {(
+            [
+              { key: 'home', ar: 'المتاجر', en: 'Stores', icon: 'storefront-outline' },
+              { key: 'cart', ar: 'السلة', en: 'Cart', icon: 'bag-handle-outline', badge: totalCartCount },
+              {
+                key: 'orders',
+                ar: 'طلباتي',
+                en: 'Orders',
+                icon: 'receipt-outline',
+                badge: orders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status)).length,
+              },
+              { key: 'favorites', ar: 'المفضلة', en: 'Saved', icon: 'heart-outline' },
+              { key: 'account', ar: 'حسابي', en: 'Account', icon: 'person-outline' },
+            ] as Array<{ key: TabKey; ar: string; en: string; icon: keyof typeof Ionicons.glyphMap; badge?: number }>
+          ).map((item) => {
+            const active = !selectedStoreSlug && tab === item.key;
+            return (
+              <Pressable
+                key={item.key}
+                onPress={() => {
+                  setSelectedStoreSlug(null);
+                  setTab(item.key);
+                }}
+                style={[
+                  styles.topNavItem,
+                  {
+                    backgroundColor: active ? c.obsidian : c.cardAlt,
+                    borderColor: active ? c.gold : c.border,
+                    flexDirection: isAr ? 'row-reverse' : 'row',
+                  },
+                ]}
+              >
+                <Ionicons name={item.icon} size={15} color={active ? c.goldBright : c.muted} />
+                <Text style={[styles.topNavLabel, { color: active ? c.goldBright : c.ink }]}>
+                  {isAr ? item.ar : item.en}
+                </Text>
+                {item.badge && item.badge > 0 ? (
+                  <View style={[styles.topNavBadge, { backgroundColor: c.gold }]}>
+                    <Text style={styles.topNavBadgeText}>{item.badge > 99 ? '99+' : item.badge}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {/* Connectivity / Queued Actions Banner */}
@@ -917,6 +1123,48 @@ export function CustomerWorkspace({
       ) : null}
 
       {/* Sleek Auto-Dismiss Toasts */}
+      {delayAlertBanner ? (
+        <View
+          style={[
+            styles.offlineBar,
+            {
+              backgroundColor: 'rgba(180,83,9,0.16)',
+              borderBottomColor: c.gold,
+              flexDirection: isAr ? 'row-reverse' : 'row',
+              gap: 8,
+            },
+          ]}
+        >
+          <Ionicons name="alert-circle" size={18} color={c.goldTextOnBg} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '800', textAlign: isAr ? 'right' : 'left' }}>
+              {delayAlertBanner.title}
+            </Text>
+            <Text style={{ color: c.ink, fontSize: 11, textAlign: isAr ? 'right' : 'left' }}>
+              {delayAlertBanner.body}
+            </Text>
+          </View>
+          {delayAlertBanner.orderId > 0 ? (
+            <Pressable
+              onPress={() => {
+                const found = orders.find((o) => o.id === delayAlertBanner.orderId);
+                setDelayAlertBanner(null);
+                if (found) {
+                  void openOrderDetails(found);
+                } else {
+                  setTab('orders');
+                }
+              }}
+              style={[styles.miniSyncBtn, { backgroundColor: c.obsidian }]}
+            >
+              <Text style={{ color: c.goldBright, fontSize: 11, fontWeight: '800' }}>{t('متابعة', 'Track')}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable onPress={() => setDelayAlertBanner(null)} style={{ padding: 4 }}>
+            <Ionicons name="close" size={16} color={c.muted} />
+          </Pressable>
+        </View>
+      ) : null}
       {bannerError ? (
         <Pressable onPress={() => setBannerError('')} style={[styles.errBanner, { backgroundColor: c.dangerBg }]}>
           <Text style={[styles.errBannerText, { color: c.danger }]}>{bannerError}</Text>
@@ -930,10 +1178,9 @@ export function CustomerWorkspace({
 
       {/* Main Content */}
       <View style={[styles.body, { backgroundColor: c.bg }]}>
-        {loading ? (
+        {loading && stores.length === 0 ? (
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={c.gold} />
-            <Text style={[styles.mutedText, { color: c.muted }]}>{t('جاري تحميل المطاعم والمتاجر...', 'Loading stores and menus...')}</Text>
           </View>
         ) : selectedStoreSlug && storeDetail ? (
           /* STORE MENU DETAIL OVERLAY */
@@ -1341,6 +1588,31 @@ export function CustomerWorkspace({
                           {t(`التقاط إحداثياتي الحالية (${inlineAddr.lat.toFixed(4)}, ${inlineAddr.lng.toFixed(4)})`, `Capture GPS (${inlineAddr.lat.toFixed(4)}, ${inlineAddr.lng.toFixed(4)})`)}
                         </Text>
                       </Pressable>
+                      <LiveRouteMap
+                        theme={c}
+                        isAr={isAr}
+                        interactivePick
+                        accuracyMeters={gpsAccuracyMeters}
+                        store={
+                          cart[0]?.store
+                            ? {
+                                lat: Number(cart[0].store.lat || 15.3547),
+                                lng: Number(cart[0].store.lng || 44.2066),
+                                label: isAr ? cart[0].store.nameAr : cart[0].store.nameEn,
+                              }
+                            : null
+                        }
+                        dropoff={{
+                          lat: inlineAddr.lat,
+                          lng: inlineAddr.lng,
+                          label: t('موقع التسليم', 'Dropoff Pin'),
+                        }}
+                        onPickCoordinate={(lat, lng) => {
+                          setInlineAddr((prev) => ({ ...prev, lat, lng }));
+                          setBannerSuccess(t('تم تحديد موقع التسليم على الخريطة بدقة.', 'Delivery pin updated on map.'));
+                        }}
+                        height={195}
+                      />
                     </View>
                   ) : null}
                 </View>
@@ -1419,6 +1691,63 @@ export function CustomerWorkspace({
                     </Text>
                   ) : null}
 
+                  {/* Delivery Timing / Scheduling (Keeta) */}
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.label, { color: c.ink }]}>{t('توقيت التوصيل', 'Delivery Timing')}</Text>
+                    <View style={styles.payRow}>
+                      {[
+                        { key: 'ASAP', ar: 'فوري الآن', en: 'ASAP' },
+                        { key: '30-45m', ar: 'بعد 30-45د', en: '30-45m' },
+                        { key: '18:00-20:00', ar: 'مساءً 6-8', en: '6-8 PM' },
+                        { key: '20:00-22:00', ar: 'ليلاً 8-10', en: '8-10 PM' },
+                      ].map((slot) => {
+                        const active = scheduledSlot === slot.key;
+                        return (
+                          <Pressable
+                            key={slot.key}
+                            onPress={() => setScheduledSlot(slot.key)}
+                            style={[
+                              styles.zoneChip,
+                              { borderColor: c.borderStrong, flex: 1, alignItems: 'center' },
+                              active && { borderColor: c.gold, backgroundColor: c.goldSoft },
+                            ]}
+                          >
+                            <Text style={[styles.zoneChipText, { color: active ? c.ink : c.muted }]}>
+                              {isAr ? slot.ar : slot.en}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {/* Courier Tipping (100% direct to driver) */}
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.label, { color: c.ink }]}>
+                      {t('إكرامية المندوب (تصل 100% للمندوب)', 'Courier Tip (100% goes to courier)')}
+                    </Text>
+                    <View style={styles.payRow}>
+                      {[0, 200, 500, 1000].map((amt) => {
+                        const active = tipAmount === amt;
+                        return (
+                          <Pressable
+                            key={amt}
+                            onPress={() => setTipAmount(amt)}
+                            style={[
+                              styles.zoneChip,
+                              { borderColor: c.borderStrong, flex: 1, alignItems: 'center' },
+                              active && { borderColor: c.gold, backgroundColor: c.goldSoft },
+                            ]}
+                          >
+                            <Text style={[styles.zoneChipText, { color: active ? c.ink : c.muted }]}>
+                              {amt === 0 ? t('بدون', 'None') : formatYER(amt, lang)}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
                   <TextInput
                     value={orderNotes}
                     onChangeText={setOrderNotes}
@@ -1428,6 +1757,16 @@ export function CustomerWorkspace({
                   />
 
                   <View style={[styles.summaryBlock, { borderTopColor: c.border }]}>
+                    {cartSummary.promisedMinutes ? (
+                      <View style={[styles.otpBox, { backgroundColor: c.goldSoft, borderColor: c.gold, marginBottom: 4 }]}>
+                        <Text style={{ color: c.ink, fontSize: 12, fontWeight: '700' }}>
+                          ⏱ {t('ضمان الموعد — كيتا:', 'On-Time Guarantee:')}
+                        </Text>
+                        <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '900' }}>
+                          {t(`خلال ${cartSummary.promisedMinutes} دقيقة`, `Within ${cartSummary.promisedMinutes} min`)}
+                        </Text>
+                      </View>
+                    ) : null}
                     <View style={styles.summaryRow}>
                       <Text style={[styles.mutedText, { color: c.muted }]}>{t('المجموع الفرعي', 'Subtotal')}</Text>
                       <Text style={[styles.priceText, { color: c.ink }]}>{formatYER(cartSummary.subtotal, lang)}</Text>
@@ -1439,6 +1778,12 @@ export function CustomerWorkspace({
                       </Text>
                       <Text style={[styles.priceText, { color: c.ink }]}>{formatYER(cartSummary.deliveryFee, lang)}</Text>
                     </View>
+                    {cartSummary.tipAmount > 0 ? (
+                      <View style={styles.summaryRow}>
+                        <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>{t('إكرامية المندوب', 'Courier Tip')}</Text>
+                        <Text style={{ color: c.goldTextOnBg, fontSize: 13, fontWeight: '800' }}>+{formatYER(cartSummary.tipAmount, lang)}</Text>
+                      </View>
+                    ) : null}
                     {cartSummary.discount > 0 ? (
                       <View style={styles.summaryRow}>
                         <Text style={{ color: c.success, fontSize: 12, fontWeight: '700' }}>{t('الخصم الفوري', 'Promo Discount')}</Text>
@@ -1531,7 +1876,41 @@ export function CustomerWorkspace({
                       ) : null}
                       <Text style={[styles.mutedText, { color: c.muted }]}>
                         {formatYER(ord.totalAmount, lang)} · {ord.paymentMethod}
+                        {ord.tipAmount && ord.tipAmount > 0 ? ` · ${t('إكرامية', 'Tip')}: ${formatYER(ord.tipAmount, lang)}` : ''}
+                        {ord.scheduledSlot ? ` · 🗓 ${ord.scheduledSlot}` : ''}
                       </Text>
+                      {ord.onTimeGuarantee ? (
+                        <View
+                          style={[
+                            styles.otpBox,
+                            {
+                              backgroundColor: ord.onTimeGuarantee.isLate ? c.warningBg : c.goldSoft,
+                              borderColor: ord.onTimeGuarantee.isLate ? c.warning : c.gold,
+                            },
+                          ]}
+                        >
+                          <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700', flex: 1 }}>
+                            {ord.onTimeGuarantee.claimed
+                              ? t('تم صرف تعويض ضمان الموعد للمحفظة ✓', 'On-Time compensation credited ✓')
+                              : ord.onTimeGuarantee.guaranteeEligible
+                                ? t(`تأخر ${ord.onTimeGuarantee.lateMinutes}د — مستحق لتعويض +${formatYER(ord.onTimeGuarantee.compensationAmount, lang)}`, `Late ${ord.onTimeGuarantee.lateMinutes}m — Eligible for +${formatYER(ord.onTimeGuarantee.compensationAmount, lang)}`)
+                                : ord.onTimeGuarantee.remainingMinutes > 0
+                                  ? t(`ضمان الموعد: متبقي ${ord.onTimeGuarantee.remainingMinutes}د`, `On-Time Guarantee: ${ord.onTimeGuarantee.remainingMinutes}m left`)
+                                  : t(`الوقت الموعود: ${ord.onTimeGuarantee.promisedMinutes}د`, `Promised ETA: ${ord.onTimeGuarantee.promisedMinutes}m`)}
+                          </Text>
+                          {ord.onTimeGuarantee.guaranteeEligible && !ord.onTimeGuarantee.claimed ? (
+                            <Pressable
+                              onPress={() => claimOrderGuarantee(ord.id)}
+                              disabled={claimingGuaranteeId === ord.id}
+                              style={[styles.browsePill, { backgroundColor: c.obsidian }]}
+                            >
+                              <Text style={[styles.browsePillText, { color: c.goldBright }]}>
+                                {claimingGuaranteeId === ord.id ? '...' : t('مطالبة بالتعويض', 'Claim')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
                       {ord.deliveryOtpCode && ord.status !== 'DELIVERED' && ord.status !== 'CANCELLED' ? (
                         <View style={[styles.otpBox, { backgroundColor: c.goldSoft, borderColor: c.gold }]}>
                           <Text style={[styles.otpLabel, { color: c.ink }]}>{t('رمز تأكيد التسليم للمندوب:', 'Delivery Verification OTP:')}</Text>
@@ -1722,6 +2101,15 @@ export function CustomerWorkspace({
                       <Pressable onPress={useCurrentGpsForAddress} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
                         <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('تحديث إحداثيات GPS الحالية', 'Update GPS Coordinates')}</Text>
                       </Pressable>
+                      <LiveRouteMap
+                        theme={c}
+                        isAr={isAr}
+                        interactivePick
+                        accuracyMeters={gpsAccuracyMeters}
+                        dropoff={{ lat: inlineAddr.lat, lng: inlineAddr.lng, label: inlineAddr.label || t('موقعي', 'Pin') }}
+                        onPickCoordinate={(lat, lng) => setInlineAddr((prev) => ({ ...prev, lat, lng }))}
+                        height={180}
+                      />
                       <Pressable onPress={saveNewAddress} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
                         <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('حفظ العنوان', 'Save Address')}</Text>
                       </Pressable>
@@ -1843,97 +2231,60 @@ export function CustomerWorkspace({
         )}
       </View>
 
-      {/* Crisp Icon Bottom Tab Navigation */}
-      <View style={[styles.tabBar, { backgroundColor: c.tabBg, borderTopColor: c.border }]}>
-        {(
-          [
-            { key: 'home', ar: 'الرئيسية', en: 'Home', icon: 'home-outline', activeIcon: 'home' },
-            { key: 'cart', ar: 'السلة', en: 'Cart', icon: 'bag-handle-outline', activeIcon: 'bag-handle', badge: totalCartCount },
-            { key: 'orders', ar: 'طلباتي', en: 'Orders', icon: 'receipt-outline', activeIcon: 'receipt' },
-            { key: 'favorites', ar: 'المفضلة', en: 'Saved', icon: 'heart-outline', activeIcon: 'heart' },
-            { key: 'account', ar: 'حسابي', en: 'Account', icon: 'person-outline', activeIcon: 'person' },
-          ] as Array<{
-            key: TabKey;
-            ar: string;
-            en: string;
-            icon: keyof typeof Ionicons.glyphMap;
-            activeIcon: keyof typeof Ionicons.glyphMap;
-            badge?: number;
-          }>
-        ).map((item) => {
-          const active = !selectedStoreSlug && tab === item.key;
-          return (
-            <Pressable
-              key={item.key}
-              onPress={() => {
-                setSelectedStoreSlug(null);
-                setTab(item.key);
-              }}
-              style={styles.tabBtn}
-            >
-              <View style={[styles.tabActiveBar, { backgroundColor: active ? c.gold : 'transparent' }]} />
-              <View style={styles.tabIconWrap}>
-                <Ionicons
-                  name={active ? item.activeIcon : item.icon}
-                  size={20}
-                  color={active ? (c.mode === 'dark' ? c.goldBright : c.obsidian) : c.muted}
-                />
-                {item.badge && item.badge > 0 ? (
-                  <View style={styles.tabBadge}>
-                    <Text style={styles.tabBadgeText}>{item.badge > 99 ? '99+' : item.badge}</Text>
-                  </View>
-                ) : null}
-              </View>
-              <Text
-                style={[
-                  styles.tabBtnText,
-                  {
-                    color: active ? (c.mode === 'dark' ? c.goldBright : c.obsidian) : c.muted,
-                    fontWeight: active ? '800' : '600',
-                  },
-                ]}
-                numberOfLines={1}
-              >
-                {isAr ? item.ar : item.en}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      {/* Bottom tabs removed cleanly: top horizontal quick-switch strip + side drawer provide instant seamless navigation */}
 
-      {/* Upgraded Notifications Center Modal */}
-      <Modal visible={notifModalOpen} transparent animationType="slide" onRequestClose={() => setNotifModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setNotifModalOpen(false)} />
-          <View style={[styles.modalSheet, { backgroundColor: c.card, borderTopWidth: 1, borderTopColor: c.border }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      {/* Side-Anchored Gold Notifications Drawer (Right in Arabic / Left in English, folds on backdrop tap) */}
+      <Modal visible={notifModalOpen} transparent animationType="fade" onRequestClose={() => setNotifModalOpen(false)}>
+        <View style={[styles.sideModalRoot, { justifyContent: isAr ? 'flex-end' : 'flex-start' }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('إغلاق الإشعارات', 'Close notifications')}
+            style={styles.sideBackdropScrim}
+            onPress={() => setNotifModalOpen(false)}
+          />
+          <View
+            style={[
+              styles.sideDrawerPanel,
+              {
+                backgroundColor: c.card,
+                borderColor: c.gold,
+                borderLeftWidth: isAr ? 1.5 : 0,
+                borderRightWidth: isAr ? 0 : 1.5,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
                 <Ionicons name="notifications-outline" size={20} color={c.gold} />
                 <Text style={[styles.cardTitle, { color: c.ink }]}>
                   {t('مركز الإشعارات', 'Notifications')} ({unreadNotifCount > 0 ? unreadNotifCount : notifications.length})
                 </Text>
               </View>
-              {unreadNotifCount > 0 ? (
-                <Pressable
-                  onPress={async () => {
-                    await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
-                    setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
-                  }}
-                >
-                  <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
-                    {t('تعليم الكل كمقروء', 'Mark all read')}
-                  </Text>
-                </Pressable>
-              ) : null}
+              <Pressable onPress={() => setNotifModalOpen(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={20} color={c.goldTextOnBg} />
+              </Pressable>
             </View>
-            <ScrollView style={{ maxHeight: 340 }} showsVerticalScrollIndicator={false}>
+            {unreadNotifCount > 0 ? (
+              <Pressable
+                onPress={async () => {
+                  await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
+                  setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+                }}
+                style={{ alignSelf: isAr ? 'flex-end' : 'flex-start' }}
+              >
+                <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
+                  {t('تعليم الكل كمقروء', 'Mark all read')}
+                </Text>
+              </Pressable>
+            ) : null}
+            <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
               {notifications.length === 0 ? (
-                <View style={{ alignItems: 'center', paddingVertical: 28, gap: 8 }}>
+                <View style={{ alignItems: 'center', paddingVertical: 36, gap: 8 }}>
                   <Ionicons name="notifications-off-outline" size={30} color={c.muted} />
                   <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No notifications yet.')}</Text>
                 </View>
               ) : (
-                notifications.slice(0, 20).map((n) => (
+                notifications.slice(0, 25).map((n) => (
                   <Pressable
                     key={n.id}
                     onPress={() => markNotifRead(n.id)}
@@ -1941,25 +2292,113 @@ export function CustomerWorkspace({
                       styles.ticketRow,
                       {
                         borderTopColor: c.border,
-                        backgroundColor: !n.isRead ? c.goldSoft : 'transparent',
-                        borderRadius: 10,
+                        backgroundColor: !n.isRead ? c.goldSoft : c.cardAlt,
+                        borderRadius: 12,
                         paddingHorizontal: 10,
                         paddingVertical: 10,
-                        marginBottom: 6,
+                        marginBottom: 8,
+                        borderWidth: 1,
+                        borderColor: !n.isRead ? c.gold : c.border,
                       },
                     ]}
                   >
-                    <Text style={[styles.addrTitle, { color: !n.isRead ? c.goldTextOnBg : c.ink }]}>
+                    <Text style={[styles.addrTitle, { color: !n.isRead ? c.goldTextOnBg : c.ink, textAlign: isAr ? 'right' : 'left' }]}>
                       {isAr ? n.titleAr : n.titleEn}
                     </Text>
-                    <Text style={[styles.mutedText, { color: c.muted }]}>{isAr ? n.bodyAr : n.bodyEn}</Text>
+                    <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>{isAr ? n.bodyAr : n.bodyEn}</Text>
                   </Pressable>
                 ))
               )}
             </ScrollView>
-            <Pressable onPress={() => setNotifModalOpen(false)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
-              <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إغلاق', 'Close')}</Text>
-            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Keeta-Style Gold Side Support & Help Desk Drawer */}
+      <Modal visible={supportModalOpen} transparent animationType="fade" onRequestClose={() => setSupportModalOpen(false)}>
+        <View style={[styles.sideModalRoot, { justifyContent: isAr ? 'flex-end' : 'flex-start' }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('إغلاق الدعم', 'Close support desk')}
+            style={styles.sideBackdropScrim}
+            onPress={() => setSupportModalOpen(false)}
+          />
+          <View
+            style={[
+              styles.sideDrawerPanel,
+              {
+                backgroundColor: c.card,
+                borderColor: c.gold,
+                borderLeftWidth: isAr ? 1.5 : 0,
+                borderRightWidth: isAr ? 0 : 1.5,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="headset-outline" size={20} color={c.gold} />
+                <Text style={[styles.cardTitle, { color: c.ink }]}>{t('مركز دعم وِصَال المباشر', 'WESAL Live Support')}</Text>
+              </View>
+              <Pressable onPress={() => setSupportModalOpen(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={20} color={c.goldTextOnBg} />
+              </Pressable>
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }} showsVerticalScrollIndicator={false}>
+              <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
+                {isAr ? SUPPORT_ATTRIBUTION_AR : SUPPORT_ATTRIBUTION_EN}
+              </Text>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', gap: 8 }}>
+                <Pressable onPress={() => Linking.openURL(SUPPORT_TEL).catch(() => {})} style={[styles.primaryBtn, { flex: 1, backgroundColor: c.gold }]}>
+                  <Text style={[styles.primaryBtnText, { color: c.obsidian, fontSize: 12 }]}>📞 {SUPPORT_PHONE}</Text>
+                </Pressable>
+                <Pressable onPress={() => Linking.openURL(SUPPORT_WHATSAPP).catch(() => {})} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderWidth: 1, borderColor: c.gold }]}>
+                  <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>WhatsApp</Text>
+                </Pressable>
+              </View>
+
+              <Text style={[styles.label, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{t('قوالب بلاغات سريعة', 'Quick Support Topics')}</Text>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 6 }}>
+                {[
+                  { ar: 'تأخر الطلب عن الموعد', en: 'Order delivery delayed' },
+                  { ar: 'صنف ناقص أو مختلف', en: 'Missing or wrong item' },
+                  { ar: 'طلب استرداد للمحفظة', en: 'Wallet refund request' },
+                  { ar: 'مشكلة في عنوان التوصيل', en: 'Delivery address issue' },
+                ].map((tpl) => (
+                  <Pressable
+                    key={tpl.en}
+                    onPress={() => setTicketForm((f) => ({ ...f, subject: isAr ? tpl.ar : tpl.en }))}
+                    style={[styles.zoneChip, { backgroundColor: c.cardAlt, borderColor: c.gold }]}
+                  >
+                    <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>{isAr ? tpl.ar : tpl.en}</Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <TextInput
+                value={ticketForm.subject}
+                onChangeText={(v) => setTicketForm((f) => ({ ...f, subject: v }))}
+                placeholder={t('عنوان التذكرة', 'Ticket Subject')}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
+              />
+              <TextInput
+                value={ticketForm.message}
+                onChangeText={(v) => setTicketForm((f) => ({ ...f, message: v }))}
+                multiline
+                placeholder={t('اشرح تفاصيل المشكلة ليتم الرد عليك فوراً...', 'Describe your issue...')}
+                placeholderTextColor="#8E94A0"
+                style={[styles.input, { minHeight: 84, textAlignVertical: 'top', backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
+              />
+              <Pressable
+                onPress={async () => {
+                  await submitTicket();
+                  setSupportModalOpen(false);
+                }}
+                style={[styles.primaryBtn, { backgroundColor: c.gold }]}
+              >
+                <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إرسال تذكرة الدعم الآن', 'Submit Support Ticket')}</Text>
+              </Pressable>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -1967,9 +2406,10 @@ export function CustomerWorkspace({
       {/* Delete Account Confirmation Modal */}
       <Modal visible={deleteOpen} transparent animationType="fade" onRequestClose={() => setDeleteOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
-            <Text style={[styles.cardTitle, { color: c.danger }]}>{t('تأكيد حذف الحساب', 'Confirm Account Deletion')}</Text>
-            <Text style={[styles.mutedText, { color: c.muted }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDeleteOpen(false)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.card, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.danger, textAlign: isAr ? 'right' : 'left' }]}>{t('تأكيد حذف الحساب', 'Confirm Account Deletion')}</Text>
+            <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
               {t('سيتم تعطيل حسابك وإلغاء جميع الجلسات والبصمة فوراً. اكتب DELETE للتأكيد.', 'Your account will be deactivated and all sessions revoked. Type DELETE to confirm.')}
             </Text>
             <TextInput
@@ -2010,8 +2450,9 @@ export function CustomerWorkspace({
       {/* Pre-Checkout Reorder Warning / Diff Modal */}
       <Modal visible={Boolean(reorderPreview)} transparent animationType="fade" onRequestClose={() => setReorderPreview(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
-            <Text style={[styles.cardTitle, { color: c.warning }]}>{t('تنبيه قبل إعادة تعبئة السلة', 'Notice Before Reordering')}</Text>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setReorderPreview(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.card, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.warning, textAlign: isAr ? 'right' : 'left' }]}>{t('تنبيه قبل إعادة تعبئة السلة', 'Notice Before Reordering')}</Text>
             {reorderPreview && !reorderPreview.storeOpen ? (
               <Text style={{ color: c.danger, fontWeight: '700', fontSize: 13 }}>
                 • {t('المتجر مغلق حالياً ولا يستقبل طلبات فورية.', 'Store is currently closed.')}
@@ -2054,9 +2495,10 @@ export function CustomerWorkspace({
       {/* Password Fallback Verification Modal for Sensitive Profile Edits */}
       <Modal visible={profileVerifyOpen} transparent animationType="fade" onRequestClose={() => setProfileVerifyOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>{t('تأكيد أمني لحفظ التعديلات', 'Security Confirmation Required')}</Text>
-            <Text style={[styles.mutedText, { color: c.muted }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setProfileVerifyOpen(false)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.card, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{t('تأكيد أمني لحفظ التعديلات', 'Security Confirmation Required')}</Text>
+            <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
               {t('أدخل كلمة المرور الحالية لتأكيد تعديل اسمك أو رقم جوالك.', 'Enter your current password to authorize profile updates.')}
             </Text>
             <TextInput
@@ -2080,11 +2522,12 @@ export function CustomerWorkspace({
       </Modal>
 
       {/* Product Options & Quantity Modal */}
-      <Modal visible={Boolean(optionProduct)} transparent animationType="slide" onRequestClose={() => setOptionProduct(null)}>
+      <Modal visible={Boolean(optionProduct)} transparent animationType="fade" onRequestClose={() => setOptionProduct(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: c.card }]}>
-            <Text style={[styles.cardTitle, { color: c.ink }]}>{isAr ? optionProduct?.nameAr : optionProduct?.nameEn}</Text>
-            <Text style={[styles.mutedText, { color: c.muted }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOptionProduct(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.card, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{isAr ? optionProduct?.nameAr : optionProduct?.nameEn}</Text>
+            <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
               {optionProduct ? (isAr ? optionProduct.descriptionAr : optionProduct.descriptionEn) : ''}
             </Text>
             {(optionProduct?.optionsJson?.length ?? 0) > 0 ? (
@@ -2126,7 +2569,7 @@ export function CustomerWorkspace({
               onChangeText={setOptionNote}
               placeholder={t('ملاحظات خاصة لهذا الصنف (مثال: بدون بصل)', 'Item instructions (optional)')}
               placeholderTextColor="#8E94A0"
-              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+              style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
             />
             <View style={styles.payRow}>
               <Pressable onPress={() => setOptionProduct(null)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
@@ -2149,17 +2592,127 @@ export function CustomerWorkspace({
       </Modal>
 
       {/* Order Detail, Live Tracking & Chat Modal */}
-      <Modal visible={Boolean(activeOrderModal)} transparent animationType="slide" onRequestClose={() => setActiveOrderModal(null)}>
+      <Modal visible={Boolean(activeOrderModal)} transparent animationType="fade" onRequestClose={() => setActiveOrderModal(null)}>
         <View style={styles.modalBackdrop}>
-          <ScrollView style={[styles.modalSheetScroll, { backgroundColor: c.card }]} contentContainerStyle={{ gap: 10 }}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setActiveOrderModal(null)} />
+          <ScrollView style={[styles.modalSheetScroll, { backgroundColor: c.card, borderColor: c.gold }]} contentContainerStyle={{ gap: 10 }}>
             <Text style={[styles.cardTitle, { color: c.ink }]}>
               {t('تفاصيل الطلب', 'Order')} #{activeOrderModal?.orderNumber}
             </Text>
             <Text style={[styles.statusBadge, { color: c.goldTextOnBg, backgroundColor: c.goldSoft }]}>
               {isAr ? STATUS_AR[activeOrderModal?.status || ''] || activeOrderModal?.status : activeOrderModal?.status}
             </Text>
-            {activeOrderModal?.driver ? (
+
+            {activeOrderModal?.onTimeGuarantee ? (
+              <View style={[styles.otpBox, { backgroundColor: c.goldSoft, borderColor: c.gold }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.addrTitle, { color: c.ink }]}>{t('ضمان الموعد — كيتا', 'Keeta On-Time Guarantee')}</Text>
+                  <Text style={[styles.mutedText, { color: c.muted }]}>
+                    {activeOrderModal.onTimeGuarantee.claimed
+                      ? t('تمت إضافة تعويض التأخير لمحفظتك بنجاح ✓', 'Compensation already added to your wallet ✓')
+                      : activeOrderModal.onTimeGuarantee.isLate
+                        ? t(
+                            `تأخر ${activeOrderModal.onTimeGuarantee.lateMinutes} دقيقة عن الموعد (${activeOrderModal.onTimeGuarantee.promisedMinutes}د)`,
+                            `${activeOrderModal.onTimeGuarantee.lateMinutes}m past promised ${activeOrderModal.onTimeGuarantee.promisedMinutes}m`,
+                          )
+                        : t(
+                            `الموعد الموعود: ${activeOrderModal.onTimeGuarantee.promisedMinutes}د · المتبقي ${activeOrderModal.onTimeGuarantee.remainingMinutes}د`,
+                            `Promised: ${activeOrderModal.onTimeGuarantee.promisedMinutes}m · ${activeOrderModal.onTimeGuarantee.remainingMinutes}m left`,
+                          )}
+                  </Text>
+                </View>
+                {activeOrderModal.onTimeGuarantee.guaranteeEligible && !activeOrderModal.onTimeGuarantee.claimed ? (
+                  <Pressable
+                    onPress={() => claimOrderGuarantee(activeOrderModal.id)}
+                    disabled={claimingGuaranteeId === activeOrderModal.id}
+                    style={[styles.browsePill, { backgroundColor: c.obsidian }]}
+                  >
+                    <Text style={[styles.browsePillText, { color: c.goldBright }]}>
+                      {claimingGuaranteeId === activeOrderModal.id
+                        ? '...'
+                        : t(`تعويض +${formatYER(activeOrderModal.onTimeGuarantee.compensationAmount, lang)}`, `Claim +${formatYER(activeOrderModal.onTimeGuarantee.compensationAmount, lang)}`)}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            {(activeOrderModal?.items?.length ?? 0) > 0 ? (
               <View style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt }]}>
+                <Text style={[styles.label, { color: c.ink }]}>{t('محتويات الطلب', 'Order Items')}</Text>
+                {activeOrderModal?.items?.map((it) => (
+                  <View key={it.id} style={styles.summaryRow}>
+                    <Text style={[styles.mutedText, { color: c.ink, flex: 1 }]}>
+                      {it.quantity}× {isAr ? it.productNameAr : it.productNameEn}
+                    </Text>
+                    <Text style={[styles.priceText, { color: c.ink }]}>{formatYER(it.lineTotal, lang)}</Text>
+                  </View>
+                ))}
+                {activeOrderModal?.tipAmount && activeOrderModal.tipAmount > 0 ? (
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.mutedText, { color: c.goldTextOnBg }]}>{t('إكرامية المندوب', 'Courier Tip')}</Text>
+                    <Text style={[styles.priceText, { color: c.goldTextOnBg }]}>+{formatYER(activeOrderModal.tipAmount, lang)}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {activeOrderModal ? (
+              <LiveRouteMap
+                theme={c}
+                isAr={isAr}
+                store={
+                  activeOrderModal.store?.lat
+                    ? {
+                        lat: Number(activeOrderModal.store.lat),
+                        lng: Number(activeOrderModal.store.lng),
+                        label: isAr ? activeOrderModal.store.nameAr : activeOrderModal.store.nameEn,
+                      }
+                    : null
+                }
+                driver={
+                  activeOrderModal.driver?.currentLat !== null && activeOrderModal.driver?.currentLat !== undefined
+                    ? {
+                        lat: Number(activeOrderModal.driver.currentLat),
+                        lng: Number(activeOrderModal.driver.currentLng),
+                        label: activeOrderModal.driver.fullName,
+                      }
+                    : null
+                }
+                dropoff={
+                  Number.isFinite(Number(activeOrderModal.deliveryLat))
+                    ? {
+                        lat: Number(activeOrderModal.deliveryLat),
+                        lng: Number(activeOrderModal.deliveryLng),
+                        label: t('موقعي', 'Dropoff'),
+                      }
+                    : null
+                }
+                height={190}
+              />
+            ) : null}
+
+            {activeOrderModal?.store?.phone ? (
+              <View style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt, flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.addrTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+                    {isAr ? activeOrderModal.store.nameAr : activeOrderModal.store.nameEn}
+                  </Text>
+                  <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
+                    {activeOrderModal.store.phone}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => Linking.openURL(`tel:${activeOrderModal.store!.phone}`).catch(() => {})}
+                  style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderWidth: 1, borderColor: c.gold }]}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>📞 {t('اتصال بالمتجر', 'Call Store')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {activeOrderModal?.driver ? (
+              <View style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt, gap: 8 }]}>
                 <Text style={[styles.addrTitle, { color: c.ink }]}>
                   {t('المندوب:', 'Courier:')} {activeOrderModal.driver.fullName} · {activeOrderModal.driver.phone}
                 </Text>
@@ -2169,17 +2722,77 @@ export function CustomerWorkspace({
                     ? ` · GPS (${activeOrderModal.driver.currentLat?.toFixed(4)}, ${activeOrderModal.driver.currentLng?.toFixed(4)})`
                     : ''}
                 </Text>
+                <View style={styles.payRow}>
+                  {activeOrderModal.driver.phone ? (
+                    <Pressable
+                      onPress={() => Linking.openURL(`tel:${activeOrderModal.driver!.phone}`).catch(() => {})}
+                      style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian }]}
+                    >
+                      <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>📞 {t('اتصال بالمندوب', 'Call Courier')}</Text>
+                    </Pressable>
+                  ) : null}
+                  {activeOrderModal.driver.currentLat !== null && activeOrderModal.driver.currentLng !== null ? (
+                    <Pressable
+                      onPress={() =>
+                        Linking.openURL(
+                          `https://www.google.com/maps/search/?api=1&query=${activeOrderModal.driver!.currentLat},${activeOrderModal.driver!.currentLng}`,
+                        ).catch(() => {})
+                      }
+                      style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.goldSoft, borderWidth: 1, borderColor: c.gold }]}
+                    >
+                      <Text style={[styles.secondaryBtnText, { color: c.ink }]}>📍 {t('فتح في الخرائطة', 'Open Maps')}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+
+            {activeOrderModal?.proofOfDeliveryUrl ? (
+              <View style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt }]}>
+                <Text style={[styles.label, { color: c.success }]}>✓ {t('صورة إثبات التسليم', 'Proof of Delivery')}</Text>
+                <Image
+                  source={resolveCatalogImage(activeOrderModal.proofOfDeliveryUrl, 'retail')}
+                  style={{ width: '100%', height: 150, borderRadius: 10 }}
+                />
+              </View>
+            ) : null}
+
+            {(activeOrderModal?.history?.length ?? 0) > 0 ? (
+              <View style={[styles.addrOption, { borderColor: c.border, backgroundColor: c.cardAlt }]}>
+                <Text style={[styles.label, { color: c.ink }]}>{t('سجل مراحل الطلب', 'Timeline')}</Text>
+                {activeOrderModal?.history?.slice(0, 6).map((h) => (
+                  <Text key={h.id} style={[styles.mutedText, { color: c.muted }]}>
+                    • {isAr ? STATUS_AR[h.toStatus] || h.toStatus : h.toStatus} {h.note ? `(${h.note})` : ''}
+                  </Text>
+                ))}
               </View>
             ) : null}
 
             <Text style={[styles.label, { color: c.ink }]}>{t('محادثة الطلب المباشرة', 'Order Chat')}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {[
+                { ar: 'وين وصلت يا كابتن؟', en: 'Where are you now?' },
+                { ar: 'أنا عند الباب', en: 'I am at the door' },
+                { ar: 'الرجاء الاتصال عند الوصول', en: 'Please call upon arrival' },
+              ].map((qr) => (
+                <Pressable
+                  key={qr.en}
+                  onPress={() => void sendOrderChat(isAr ? qr.ar : qr.en)}
+                  style={[styles.zoneChip, { backgroundColor: c.cardAlt, borderColor: c.borderStrong }]}
+                >
+                  <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>{isAr ? qr.ar : qr.en}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
             <View style={[styles.chatBox, { backgroundColor: c.cardAlt }]}>
               {orderMessages.length === 0 ? (
                 <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
               ) : (
                 orderMessages.map((m) => (
                   <View key={m.id} style={[styles.chatBubble, { backgroundColor: c.card, borderColor: c.border }]}>
-                    <Text style={[styles.chatSender, { color: c.goldTextOnBg }]}>{m.senderName}</Text>
+                    <Text style={[styles.chatSender, { color: c.goldTextOnBg }]}>
+                      {m.senderName} {m.senderRole ? `(${m.senderRole})` : ''}
+                    </Text>
                     <Text style={[styles.chatMsg, { color: c.ink }]}>{m.message}</Text>
                   </View>
                 ))
@@ -2193,7 +2806,7 @@ export function CustomerWorkspace({
                 placeholderTextColor="#8E94A0"
                 style={[styles.input, { flex: 1, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
               />
-              <Pressable onPress={sendOrderChat} style={[styles.addBtn, { backgroundColor: c.gold }]}>
+              <Pressable onPress={() => void sendOrderChat()} style={[styles.addBtn, { backgroundColor: c.gold }]}>
                 <Text style={[styles.addBtnText, { color: c.obsidian }]}>{t('إرسال', 'Send')}</Text>
               </Pressable>
             </View>
@@ -2260,6 +2873,48 @@ export function CustomerWorkspace({
           />
         </View>
       </Modal>
+      <AnimatedSideDrawer
+        visible={drawerOpen}
+        isAr={isAr}
+        theme={c}
+        userName={user ? user.fullName : t('زائر وِصَال', 'WESAL Guest')}
+        userSubtitle={user ? user.email : t('سجل الدخول لمزايا الولاء والتتبع', 'Sign in for loyalty & tracking')}
+        isGuest={!user}
+        stats={[
+          { label: t('نقاط الولاء', 'Loyalty'), value: String(loyalty?.loyaltyPoints ?? 0) },
+          { label: t('الطلبات', 'Orders'), value: String(orders.length) },
+          { label: t('السلة', 'Cart'), value: String(totalCartCount) },
+        ]}
+        sections={[
+          {
+            title: t('التنقل السريع', 'Quick Navigation'),
+            items: [
+              { id: 'home', label: t('الرئيسية والمتاجر', 'Home & Stores'), icon: 'home-outline', active: tab === 'home', onPress: () => { setSelectedStoreSlug(null); setTab('home'); } },
+              { id: 'cart', label: t('سلة المشتريات', 'Shopping Cart'), icon: 'bag-handle-outline', active: tab === 'cart', badge: totalCartCount, onPress: () => { setSelectedStoreSlug(null); setTab('cart'); } },
+              { id: 'orders', label: t('طلباتي والتتبع المباشر', 'Orders & Tracking'), icon: 'receipt-outline', active: tab === 'orders', badge: orders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status)).length, onPress: () => { setSelectedStoreSlug(null); setTab('orders'); } },
+              { id: 'favorites', label: t('المتاجر المفضلة', 'Saved Favorites'), icon: 'heart-outline', active: tab === 'favorites', onPress: () => { setSelectedStoreSlug(null); setTab('favorites'); } },
+              { id: 'account', label: t('المحفظة والولاء والأمان', 'Wallet, Loyalty & Security'), icon: 'person-outline', active: tab === 'account', onPress: () => { setSelectedStoreSlug(null); setTab('account'); } },
+            ],
+          },
+        ]}
+        onClose={() => setDrawerOpen(false)}
+        onToggleTheme={onToggleTheme}
+        onToggleLang={onToggleLang}
+        soundMuted={soundMuted}
+        onToggleSound={() => {
+          const next = !soundMuted;
+          setSoundMuted(next);
+          void setAlertSoundMuted(next);
+        }}
+        onOpenSupport={() => setSupportModalOpen(true)}
+        onAuthAction={() => {
+          if (user) {
+            void onLogout();
+          } else {
+            setShowAuthModal(true);
+          }
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -2427,33 +3082,73 @@ const styles = StyleSheet.create({
   ticketRow: { paddingVertical: 6, borderTopWidth: 1, gap: 2 },
   logoutBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(185,28,28,0.35)' },
   logoutBtnText: { fontSize: 13, fontWeight: '800' },
-  tabBar: {
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    paddingTop: 2,
-    paddingBottom: Platform.OS === 'android' ? 12 : 8,
-    paddingHorizontal: 4,
+  topNavBar: {
+    borderBottomWidth: 1,
+    paddingVertical: 8,
   },
-  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 50, gap: 2 },
-  tabActiveBar: { width: 26, height: 3, borderRadius: 2, marginBottom: 3 },
-  tabIconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
-  tabBadge: {
-    position: 'absolute',
-    top: -4,
-    right: -10,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    backgroundColor: '#C59B27',
+  topNavScroll: {
+    paddingHorizontal: 12,
+    gap: 8,
+    alignItems: 'center',
+  },
+  topNavItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  topNavLabel: { fontSize: 12, fontWeight: '800' },
+  topNavBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tabBadgeText: { color: '#0E121A', fontSize: 9, fontWeight: '900' },
-  tabBtnText: { fontSize: 10 },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
-  modalSheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 },
-  modalSheetScroll: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, maxHeight: '85%' },
+  topNavBadgeText: { color: '#0E121A', fontSize: 10, fontWeight: '900' },
+  sideModalRoot: { flex: 1, flexDirection: 'row' },
+  sideBackdropScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,12,16,0.52)' },
+  sideDrawerPanel: {
+    width: '84%',
+    maxWidth: 332,
+    height: '100%',
+    paddingHorizontal: 16,
+    paddingTop: Platform.OS === 'android' ? 42 : 52,
+    paddingBottom: 24,
+    gap: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.28,
+    shadowRadius: 20,
+    elevation: 18,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(10,12,16,0.58)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  modalSheet: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 18,
+    gap: 12,
+    width: '100%',
+    maxWidth: 460,
+  },
+  modalSheetScroll: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 18,
+    maxHeight: '86%',
+    width: '100%',
+    maxWidth: 480,
+  },
   label: { fontSize: 13, fontWeight: '800', marginTop: 4 },
   chatBox: { borderRadius: 12, padding: 10, gap: 8, minHeight: 80 },
   chatBubble: { borderRadius: 10, padding: 8, borderWidth: 1 },

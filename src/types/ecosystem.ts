@@ -114,6 +114,7 @@ export interface StoreDto {
   estimatedTotalMins?: number;
   isOpen: boolean;
   ratingAvg: string;
+  phone?: string | null;
 }
 
 export interface ProductOptionDto {
@@ -205,6 +206,18 @@ export interface OrderDto {
   merchantNetAmount: string;
   driverEarning: string;
   couponCode: string | null;
+  tipAmount?: number;
+  scheduledSlot?: string | null;
+  onTimeGuarantee?: {
+    promisedMinutes: number;
+    promisedAtIso: string;
+    remainingMinutes: number;
+    lateMinutes: number;
+    isLate: boolean;
+    guaranteeEligible: boolean;
+    compensationAmount: number;
+    claimed?: boolean;
+  };
   notes: string | null;
   deliveryAddressText: string;
   deliveryLat: number;

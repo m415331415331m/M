@@ -61,13 +61,11 @@ export function ResponsivePortalDrawer({
           <div
             role="presentation"
             onClick={onCloseMobile}
-            className="fixed inset-0 bg-black/55 backdrop-blur-[1px] transition-opacity"
+            className="fixed inset-0 bg-[#0B0D12]/52 dark:bg-[#05070A]/68 backdrop-blur-[2px] transition-opacity"
           />
           <aside
             aria-label={isAr ? 'القائمة الجانبية' : 'Sidebar Navigation'}
-            className={`relative z-10 w-72 max-w-[85vw] h-full overflow-y-auto shadow-2xl transition-transform duration-200 ${
-              isAr ? 'ms-0 border-l' : 'ms-0 border-r'
-            } ${asideClassName}`}
+            className={`relative z-10 w-72 max-w-[85vw] h-full overflow-y-auto shadow-2xl transition-transform duration-200 border-e-2 border-[#D4AF37]/60 ${asideClassName}`}
           >
             <div className="flex justify-end mb-2">
               <button

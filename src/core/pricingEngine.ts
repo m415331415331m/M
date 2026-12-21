@@ -22,6 +22,7 @@ export interface OrderPricingInput {
   distanceKm: number;
   extraPerKmFee?: number;
   minDriverEarning?: number;
+  tipAmount?: number;
   commissionRateBps: number;
   currencyCode?: string;
   coupon?: CouponRule | null;
@@ -33,11 +34,13 @@ export interface OrderPricingOutput {
   subtotal: number;
   deliveryFee: number;
   discountAmount: number;
+  tipAmount: number;
   totalAmount: number;
   commissionAmount: number;
   merchantNetAmount: number;
   courierEarning: number;
   couponApplied: boolean;
+  couponError?: string;
   couponMessageAr?: string;
   couponMessageEn?: string;
 }
@@ -82,8 +85,10 @@ export function calculateOrderPricing(input: OrderPricingInput): OrderPricingOut
         : 1.5;
 
   const deliveryFee = calculateDeliveryFee(input.baseDeliveryFee, input.distanceKm, extraPerKm);
+  const tipAmount = roundMoney(Math.max(0, Math.min(20000, Number(input.tipAmount || 0))));
   let discountAmount = 0;
   let couponApplied = false;
+  let couponError: string | undefined;
   let couponMessageAr: string | undefined;
   let couponMessageEn: string | undefined;
 
@@ -92,15 +97,19 @@ export function calculateOrderPricing(input: OrderPricingInput): OrderPricingOut
     if (!input.coupon.isActive) {
       couponMessageAr = 'كود الخصم غير مفعل حالياً';
       couponMessageEn = 'Coupon code is inactive';
+      couponError = couponMessageAr;
     } else if (input.coupon.expiresAt.getTime() < now.getTime()) {
       couponMessageAr = 'انتهت صلاحية كود الخصم';
       couponMessageEn = 'Coupon code has expired';
+      couponError = couponMessageAr;
     } else if (input.coupon.usedCount >= input.coupon.usageLimit) {
       couponMessageAr = 'تم استهلاك الحد الأقصى لاستخدام الكود';
       couponMessageEn = 'Coupon usage limit reached';
+      couponError = couponMessageAr;
     } else if (subtotal < input.coupon.minOrderAmount) {
       couponMessageAr = `الحد الأدنى للطلب لاستخدام الكود هو ${input.coupon.minOrderAmount} ${symAr}`;
       couponMessageEn = `Minimum order for this coupon is ${input.coupon.minOrderAmount} ${currencyCode}`;
+      couponError = couponMessageAr;
     } else {
       if (input.coupon.discountType === 'PERCENT') {
         const rawDiscount = (subtotal * input.coupon.discountValue) / 100;
@@ -114,7 +123,7 @@ export function calculateOrderPricing(input: OrderPricingInput): OrderPricingOut
     }
   }
 
-  const totalAmount = roundMoney(Math.max(0, subtotal + deliveryFee - discountAmount));
+  const totalAmount = roundMoney(Math.max(0, subtotal + deliveryFee - discountAmount + tipAmount));
   const commissionAmount = roundMoney((subtotal * input.commissionRateBps) / 10000);
   const merchantNetAmount = roundMoney(Math.max(0, subtotal - commissionAmount));
   const minDriverFloor =
@@ -123,20 +132,147 @@ export function calculateOrderPricing(input: OrderPricingInput): OrderPricingOut
       : currencyCode === 'YER'
         ? 500
         : 5;
-  const courierEarning = roundMoney(Math.max(minDriverFloor, deliveryFee * 0.8));
+  const courierEarning = roundMoney(Math.max(minDriverFloor, deliveryFee * 0.8) + tipAmount);
 
   return {
     currencyCode,
     subtotal,
     deliveryFee,
     discountAmount,
+    tipAmount,
     totalAmount,
     commissionAmount,
     merchantNetAmount,
     courierEarning,
     couponApplied,
+    couponError,
     couponMessageAr,
     couponMessageEn,
+  };
+}
+
+export interface OnTimeGuaranteeResult {
+  promisedMinutes: number;
+  promisedAtIso: string;
+  remainingMinutes: number;
+  lateMinutes: number;
+  isLate: boolean;
+  guaranteeEligible: boolean;
+  compensationAmount: number;
+}
+
+export function computeOnTimeGuarantee(params: {
+  createdAt: Date;
+  prepMinutes?: number | null;
+  storePrepTimeMins?: number | null;
+  distanceKm?: number;
+  status: string;
+  updatedAt?: Date;
+  currencyCode?: string;
+  now?: Date;
+}): OnTimeGuaranteeResult {
+  const prep = Number(params.prepMinutes ?? params.storePrepTimeMins ?? 20);
+  const distMins = Math.round(Math.max(0, Number(params.distanceKm ?? 3)) * 3);
+  // Promised window includes realistic kitchen prep + travel + 10m grace
+  const promisedMinutes = Math.max(30, Math.min(180, prep + distMins + 10));
+  const promisedAtMs = params.createdAt.getTime() + promisedMinutes * 60000;
+  const refMs =
+    params.status === 'DELIVERED' && params.updatedAt
+      ? params.updatedAt.getTime()
+      : (params.now ?? new Date()).getTime();
+  const diffMins = Math.round((promisedAtMs - refMs) / 60000);
+  const lateMinutes = diffMins < 0 ? Math.abs(diffMins) : 0;
+  const isTerminalCancelled = ['CANCELLED', 'REJECTED', 'REFUNDED', 'FAILED'].includes(params.status);
+  const isLate = !isTerminalCancelled && lateMinutes > 0;
+  const guaranteeEligible = !isTerminalCancelled && lateMinutes >= 5;
+  const code = (params.currencyCode || 'YER').toUpperCase();
+  const compensationAmount = code === 'YER' ? 500 : code === 'SAR' ? 5 : 2;
+
+  return {
+    promisedMinutes,
+    promisedAtIso: new Date(promisedAtMs).toISOString(),
+    remainingMinutes: Math.max(0, diffMins),
+    lateMinutes,
+    isLate,
+    guaranteeEligible,
+    compensationAmount,
+  };
+}
+
+export interface DriverDailyMissionTierItem {
+  targetTrips: number;
+  bonusAmount: number;
+  completed: boolean;
+  labelAr: string;
+  labelEn: string;
+}
+
+export interface DriverDailyMissionStatus {
+  todayTrips: number;
+  currencyCode: string;
+  currentTarget: number;
+  nextTargetTrips: number | null;
+  nextBonusAmount: number;
+  unlockedBonusAmount: number;
+  unlockedBonus: number;
+  progressPct: number;
+  progressPercent: number;
+  tierLabelAr: string;
+  tierLabelEn: string;
+  completedAllTiers: boolean;
+  tiers: DriverDailyMissionTierItem[];
+}
+
+export function computeDriverDailyMission(todayTrips: number, currencyCode = 'YER'): DriverDailyMissionStatus {
+  const trips = Math.max(0, Math.floor(Number(todayTrips) || 0));
+  const code = (currencyCode || 'YER').toUpperCase();
+  const isYer = code === 'YER';
+  const rawTiers = [
+    { target: 3, bonus: isYer ? 500 : 5, ar: 'مكافأة البداية (3 توصيلات)', en: 'Starter Bonus (3 trips)' },
+    { target: 6, bonus: isYer ? 1500 : 12, ar: 'مكافأة النخبة (6 توصيلات)', en: 'Pro Courier (6 trips)' },
+    { target: 10, bonus: isYer ? 3000 : 25, ar: 'بطل التوصيل اليومي (10 توصيلات)', en: 'Daily Champion (10 trips)' },
+  ];
+
+  let unlockedBonusAmount = 0;
+  let activeTier = rawTiers[0];
+  let nextTargetTrips: number | null = rawTiers[0].target;
+  for (const tier of rawTiers) {
+    if (trips >= tier.target) {
+      unlockedBonusAmount = tier.bonus;
+      nextTargetTrips = null;
+    } else {
+      activeTier = tier;
+      nextTargetTrips = tier.target;
+      break;
+    }
+  }
+  const completedAllTiers = trips >= rawTiers[rawTiers.length - 1].target;
+  if (completedAllTiers) {
+    activeTier = rawTiers[rawTiers.length - 1];
+    nextTargetTrips = null;
+  }
+  const progressPct = Math.min(100, Math.round((trips / activeTier.target) * 100));
+
+  return {
+    todayTrips: trips,
+    currencyCode: code,
+    currentTarget: activeTier.target,
+    nextTargetTrips,
+    nextBonusAmount: activeTier.bonus,
+    unlockedBonusAmount,
+    unlockedBonus: unlockedBonusAmount,
+    progressPct,
+    progressPercent: progressPct,
+    tierLabelAr: activeTier.ar,
+    tierLabelEn: activeTier.en,
+    completedAllTiers,
+    tiers: rawTiers.map((tier) => ({
+      targetTrips: tier.target,
+      bonusAmount: tier.bonus,
+      completed: trips >= tier.target,
+      labelAr: tier.ar,
+      labelEn: tier.en,
+    })),
   };
 }
 

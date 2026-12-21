@@ -132,9 +132,6 @@ export default function App() {
       {booting ? (
         <View style={[styles.bootWrap, { backgroundColor: theme.obsidian }]}>
           <ActivityIndicator size="large" color={theme.goldBright} />
-          <Text style={[styles.bootText, { color: theme.goldBright }]}>
-            {lang === 'ar' ? 'وِصَال للعملاء | جاري التهيئة...' : 'WESAL Customer · Loading...'}
-          </Text>
         </View>
       ) : user || guestMode ? (
         <CustomerWorkspace

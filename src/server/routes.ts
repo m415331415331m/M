@@ -60,11 +60,14 @@ import { calculateDistanceKm } from '../core/geo.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
 import {
   calculateOrderPricing,
+  computeDriverDailyMission,
+  computeOnTimeGuarantee,
   validateRefundAmount,
 } from '../core/pricingEngine.ts';
 import {
   clearScheduledDispatchRetries,
   dispatchOrderToNextDriver,
+  dispatchWaitingOrdersForZone,
   getDispatchConfig,
   getDispatchOverview,
   getDriverLatestOffers,
@@ -72,13 +75,37 @@ import {
   sweepExpiredOffersAndCascade,
 } from './dispatchService.ts';
 import { registerSysAdminRoutes } from './routesSysAdmin.ts';
-import { registerUploadsAndExtraAuthRoutes } from './routesUploadsAndAuthExtra.ts';
+import { registerUploadsAndExtraAuthRoutes, canUserAccessOrder } from './routesUploadsAndAuthExtra.ts';
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
 
 function parsePositiveId(raw: string | undefined): number | null {
   const num = Number(raw);
   return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function extractOrderMeta(notesRaw?: string | null): {
+  cleanNotes: string;
+  tipAmount: number;
+  scheduledSlot: string | null;
+} {
+  const raw = String(notesRaw || '');
+  let tipAmount = 0;
+  let scheduledSlot: string | null = null;
+  const cleaned = raw
+    .replace(/\[TIP:(\d+(?:\.\d+)?)\]/gi, (_, val) => {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) tipAmount = n;
+      return '';
+    })
+    .replace(/\[SCHEDULED:([^\]]+)\]/gi, (_, val) => {
+      scheduledSlot = String(val || '').trim() || null;
+      return '';
+    })
+    .replace(/\s*\|\s*\|\s*/g, ' | ')
+    .replace(/^[\s|]+|[\s|]+$/g, '')
+    .trim();
+  return { cleanNotes: cleaned, tipAmount, scheduledSlot };
 }
 
 function slugify(input: string): string {
@@ -1080,6 +1107,7 @@ export function createApiRouter() {
       couponCode?: string;
       deliveryLat?: number;
       deliveryLng?: number;
+      tipAmount?: number;
     };
 
     if (!body.storeId || !Array.isArray(body.items) || body.items.length === 0) {
@@ -1150,6 +1178,7 @@ export function createApiRouter() {
 
     const defaults = await getPlatformDeliveryDefaults();
     const currencyCode = store.currencyCode || defaults.currencyCode;
+    const tipAmount = Number.isFinite(Number(body.tipAmount)) ? Math.max(0, Math.min(20000, Number(body.tipAmount))) : 0;
     const pricing = calculateOrderPricing({
       currencyCode,
       items: pricedItems,
@@ -1157,13 +1186,23 @@ export function createApiRouter() {
       distanceKm,
       extraPerKmFee: defaults.extraPerKmFee,
       minDriverEarning: defaults.minDriverEarning,
+      tipAmount,
       commissionRateBps: merchant?.commissionRateBps ?? defaults.defaultCommissionBps,
       coupon: couponRule,
     });
 
+    if (body.couponCode?.trim() && !couponRule && !pricing.couponError) {
+      pricing.couponError = 'كود الخصم غير موجود أو لا ينطبق على هذا المتجر';
+      pricing.couponMessageAr = pricing.couponError;
+      pricing.couponMessageEn = 'Coupon code not found or inapplicable to this store';
+    }
+
+    const promisedMinutes = Math.max(30, Math.min(180, (store.prepTimeMins || 20) + Math.round(distanceKm * 3) + 10));
+
     res.json({
       distanceKm,
       currencyCode,
+      promisedMinutes,
       pricing,
     });
   });
@@ -1345,8 +1384,21 @@ export function createApiRouter() {
 
     const orderIds = customerOrders.map((o) => o.id);
     const items = await db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds));
+    const historyRows = await db
+      .select()
+      .from(statusHistory)
+      .where(inArray(statusHistory.orderId, orderIds))
+      .orderBy(statusHistory.createdAt);
     const storeIds = [...new Set(customerOrders.map((o) => o.storeId).filter(Boolean) as number[])];
     const storeRows = storeIds.length > 0 ? await db.select().from(stores).where(inArray(stores.id, storeIds)) : [];
+    const merchantIds = [...new Set(storeRows.map((s) => s.merchantId))];
+    const merchantRows =
+      merchantIds.length > 0 ? await db.select().from(merchants).where(inArray(merchants.id, merchantIds)) : [];
+    const ownerUserIds = [...new Set(merchantRows.map((m) => m.ownerUserId).filter(Boolean) as number[])];
+    const ownerUsers =
+      ownerUserIds.length > 0
+        ? await db.select({ id: users.id, phone: users.phone }).from(users).where(inArray(users.id, ownerUserIds))
+        : [];
     const driverIds = [...new Set(customerOrders.map((o) => o.driverId).filter(Boolean) as number[])];
     const driverRows = driverIds.length > 0
       ? await db
@@ -1360,14 +1412,55 @@ export function createApiRouter() {
           .where(inArray(drivers.id, driverIds))
       : [];
 
+    const custWallet = await ensureWalletForUser(req.authUser!.id);
+    const guaranteeTxs = await db
+      .select({ referenceId: walletTransactions.referenceId })
+      .from(walletTransactions)
+      .where(and(eq(walletTransactions.walletId, custWallet.id), eq(walletTransactions.referenceType, 'LATE_GUARANTEE')));
+    const claimedSet = new Set(guaranteeTxs.map((g) => g.referenceId));
+
     const enriched = customerOrders.map((order) => {
       const store = storeRows.find((s) => s.id === order.storeId) ?? null;
+      const merch = store ? merchantRows.find((m) => m.id === store.merchantId) : null;
+      const merchOwner = merch?.ownerUserId ? ownerUsers.find((u) => u.id === merch.ownerUserId) : null;
       const drv = driverRows.find((d) => d.driver.id === order.driverId) ?? null;
+      const meta = extractOrderMeta(order.notes);
+      const distKm = store
+        ? calculateDistanceKm({ lat: store.lat, lng: store.lng }, { lat: order.deliveryLat, lng: order.deliveryLng })
+        : 3;
+      const guarantee = computeOnTimeGuarantee({
+        createdAt: order.createdAt,
+        prepMinutes: order.prepMinutes,
+        storePrepTimeMins: store?.prepTimeMins,
+        distanceKm: distKm,
+        status: order.status,
+        updatedAt: order.updatedAt,
+        currencyCode: order.currencyCode,
+      });
+
       return {
         ...order,
+        notes: meta.cleanNotes || order.notes,
+        tipAmount: meta.tipAmount,
+        scheduledSlot: meta.scheduledSlot,
+        onTimeGuarantee: {
+          ...guarantee,
+          claimed: claimedSet.has(order.orderNumber),
+        },
         items: items.filter((it) => it.orderId === order.id),
+        history: historyRows.filter((h) => h.orderId === order.id),
         store: store
-          ? { id: store.id, nameAr: store.nameAr, nameEn: store.nameEn, slug: store.slug, lat: store.lat, lng: store.lng, imageUrl: store.imageUrl }
+          ? {
+              id: store.id,
+              nameAr: store.nameAr,
+              nameEn: store.nameEn,
+              slug: store.slug,
+              addressText: store.addressText,
+              phone: merchOwner?.phone ?? '',
+              lat: store.lat,
+              lng: store.lng,
+              imageUrl: store.imageUrl,
+            }
           : null,
         driver: drv
           ? {
@@ -1416,6 +1509,14 @@ export function createApiRouter() {
     const [store] = order.storeId
       ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
       : [null];
+    let storePhone = '';
+    if (store?.merchantId) {
+      const [merch] = await db.select().from(merchants).where(eq(merchants.id, store.merchantId)).limit(1);
+      if (merch?.ownerUserId) {
+        const [merchOwner] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, merch.ownerUserId)).limit(1);
+        storePhone = merchOwner?.phone ?? '';
+      }
+    }
 
     let driverInfo = null;
     if (order.driverId) {
@@ -1446,12 +1547,46 @@ export function createApiRouter() {
     }
 
     const [existingReview] = await db.select().from(reviews).where(eq(reviews.orderId, order.id)).limit(1);
+    const meta = extractOrderMeta(order.notes);
+    const distKm = store
+      ? calculateDistanceKm({ lat: store.lat, lng: store.lng }, { lat: order.deliveryLat, lng: order.deliveryLng })
+      : 3;
+    const guarantee = computeOnTimeGuarantee({
+      createdAt: order.createdAt,
+      prepMinutes: order.prepMinutes,
+      storePrepTimeMins: store?.prepTimeMins,
+      distanceKm: distKm,
+      status: order.status,
+      updatedAt: order.updatedAt,
+      currencyCode: order.currencyCode,
+    });
+    const custWallet = await ensureWalletForUser(req.authUser!.id);
+    const [claimedRow] = await db
+      .select({ id: walletTransactions.id })
+      .from(walletTransactions)
+      .where(
+        and(
+          eq(walletTransactions.walletId, custWallet.id),
+          eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
+          eq(walletTransactions.referenceId, order.orderNumber),
+        ),
+      )
+      .limit(1);
 
     res.json({
-      order,
+      order: {
+        ...order,
+        notes: meta.cleanNotes || order.notes,
+        tipAmount: meta.tipAmount,
+        scheduledSlot: meta.scheduledSlot,
+        onTimeGuarantee: {
+          ...guarantee,
+          claimed: Boolean(claimedRow),
+        },
+      },
       items,
       history,
-      store,
+      store: store ? { ...store, phone: storePhone } : null,
       driver: driverInfo,
       review: existingReview ?? null,
     });
@@ -1470,6 +1605,8 @@ export function createApiRouter() {
       address?: { city?: string; district?: string; street?: string; building?: string; lat?: number; lng?: number };
       paymentMethod?: string;
       couponCode?: string;
+      tipAmount?: number;
+      scheduledSlot?: string;
       notes?: string;
       idempotencyKey?: string;
       items?: Array<{ productId: number; quantity: number; selectedOptionIds?: string[] }>;
@@ -1639,6 +1776,8 @@ export function createApiRouter() {
       }
     }
 
+    const tipAmount = Number.isFinite(Number(body.tipAmount)) ? Math.max(0, Math.min(20000, Number(body.tipAmount))) : 0;
+    const scheduledSlot = String(body.scheduledSlot || '').trim().slice(0, 60);
     const pricing = calculateOrderPricing({
       currencyCode,
       items: pricedItems,
@@ -1646,6 +1785,7 @@ export function createApiRouter() {
       distanceKm,
       extraPerKmFee: defaults.extraPerKmFee,
       minDriverEarning: defaults.minDriverEarning,
+      tipAmount,
       commissionRateBps: merchant.commissionRateBps,
       coupon: couponRule,
     });
@@ -1654,6 +1794,12 @@ export function createApiRouter() {
     const paymentMethod = ['COD', 'WALLET', 'CARD'].includes(requestedMethod) ? requestedMethod : 'COD';
     const orderNumber = `MW-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
     const deliveryOtpCode = defaults.deliveryOtpRequired ? String(crypto.randomInt(1000, 9999)) : '';
+    const noteParts = [
+      String(body.notes || '').trim(),
+      tipAmount > 0 ? `[TIP:${tipAmount}]` : '',
+      scheduledSlot && scheduledSlot !== 'NOW' ? `[SCHEDULED:${scheduledSlot}]` : '',
+    ].filter(Boolean);
+    const persistedNotes = noteParts.join(' | ');
 
     if (paymentMethod === 'WALLET') {
       const custWallet = await ensureWalletForUser(authUser.id, currencyCode);
@@ -1709,7 +1855,7 @@ export function createApiRouter() {
           merchantNetAmount: pricing.merchantNetAmount.toFixed(2),
           driverEarning: pricing.courierEarning.toFixed(2),
           couponCode: pricing.couponApplied && couponRule ? couponRule.code : '',
-          notes: String(body.notes || '').trim(),
+          notes: persistedNotes,
           deliveryAddressText,
           deliveryLat,
           deliveryLng,
@@ -2018,6 +2164,115 @@ export function createApiRouter() {
     );
 
     res.json({ order: updated });
+  });
+
+  // Keeta On-Time Guarantee Compensation Claim (Idempotent Wallet Credit when SLA exceeded >= 5m)
+  router.post('/customer/orders/:id/guarantee-claim', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = parsePositiveId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const authUser = req.authUser!;
+    const customer = await ensureCustomerRow(authUser);
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customer.id)))
+      .limit(1);
+
+    if (!order) {
+      res.status(404).json({ error: 'Order not found', errorAr: 'الطلب غير موجود' });
+      return;
+    }
+
+    const [store] = order.storeId
+      ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
+      : [null];
+    const distKm = store
+      ? calculateDistanceKm({ lat: store.lat, lng: store.lng }, { lat: order.deliveryLat, lng: order.deliveryLng })
+      : 3;
+
+    const guarantee = computeOnTimeGuarantee({
+      createdAt: order.createdAt,
+      prepMinutes: order.prepMinutes,
+      storePrepTimeMins: store?.prepTimeMins,
+      distanceKm: distKm,
+      status: order.status,
+      updatedAt: order.updatedAt,
+      currencyCode: order.currencyCode,
+    });
+
+    if (!guarantee.guaranteeEligible) {
+      res.status(400).json({
+        error: 'Order is currently within its On-Time Guarantee window',
+        errorAr: 'الطلب لا يزال ضمن وقت ضمان الوصول المحدد',
+      });
+      return;
+    }
+
+    const custWallet = await ensureWalletForUser(authUser.id, order.currencyCode);
+    const txRes = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(walletTransactions)
+        .where(
+          and(
+            eq(walletTransactions.walletId, custWallet.id),
+            eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
+            eq(walletTransactions.referenceId, order.orderNumber),
+          ),
+        )
+        .limit(1);
+      if (existing) return { alreadyClaimed: true as const, wallet: custWallet };
+
+      const [freshW] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+      const nextBal = Number(freshW?.balance ?? custWallet.balance) + guarantee.compensationAmount;
+      const [updatedW] = await tx
+        .update(wallets)
+        .set({ balance: nextBal.toFixed(2), updatedAt: new Date() })
+        .where(eq(wallets.id, custWallet.id))
+        .returning();
+
+      await tx.insert(walletTransactions).values({
+        walletId: custWallet.id,
+        type: 'CREDIT',
+        amount: guarantee.compensationAmount.toFixed(2),
+        referenceType: 'LATE_GUARANTEE',
+        referenceId: order.orderNumber,
+        note: `تعويض ضمان الموعد للطلب #${order.orderNumber} (تأخر ${guarantee.lateMinutes} دقيقة)`,
+      });
+
+      await tx.insert(notifications).values({
+        userId: authUser.id,
+        titleAr: `تم إضافة تعويض ضمان الموعد — ${order.orderNumber}`,
+        titleEn: `On-Time Guarantee Credit — ${order.orderNumber}`,
+        bodyAr: `تم إيداع ${guarantee.compensationAmount} ${order.currencyCode} في محفظتك لتأخر التوصيل.`,
+        bodyEn: `${guarantee.compensationAmount} ${order.currencyCode} credited to your wallet for late delivery.`,
+        type: 'PROMO',
+      });
+
+      return { alreadyClaimed: false as const, wallet: updatedW };
+    });
+
+    if (txRes.alreadyClaimed) {
+      res.status(409).json({
+        error: 'Guarantee compensation already claimed for this order',
+        errorAr: 'تم استلام تعويض ضمان الموعد لهذا الطلب مسبقاً',
+      });
+      return;
+    }
+
+    await logAudit(
+      authUser.id,
+      'LATE_GUARANTEE_CLAIMED',
+      'ORDER',
+      order.id,
+      { orderNumber: order.orderNumber, compensation: guarantee.compensationAmount, lateMinutes: guarantee.lateMinutes },
+      req.ip ?? '',
+    );
+
+    res.json({ ok: true, compensationAmount: guarantee.compensationAmount, wallet: txRes.wallet });
   });
 
   router.post('/customer/orders/:id/review', requireAuth, async (req: AuthRequest, res) => {
@@ -3085,15 +3340,72 @@ export function createApiRouter() {
         .orderBy(desc(orders.updatedAt))
         .limit(30);
 
-      const storeIds = [...new Set([...activeOrders, ...historyOrders].map((o) => o.storeId).filter(Boolean) as number[])];
-      const storeRows = storeIds.length > 0 ? await db.select().from(stores).where(inArray(stores.id, storeIds)) : [];
+      const allOrderList = [...activeOrders, ...historyOrders];
+      const allOrderIds = allOrderList.map((o) => o.id);
+      const storeIds = [...new Set(allOrderList.map((o) => o.storeId).filter(Boolean) as number[])];
+      const customerIds = [...new Set(allOrderList.map((o) => o.customerId))];
+
+      const [storeRows, orderItemsRows, customerRows] = await Promise.all([
+        storeIds.length > 0 ? db.select().from(stores).where(inArray(stores.id, storeIds)) : Promise.resolve([]),
+        allOrderIds.length > 0 ? db.select().from(orderItems).where(inArray(orderItems.orderId, allOrderIds)) : Promise.resolve([]),
+        customerIds.length > 0
+          ? db
+              .select({ customerId: customers.id, fullName: users.fullName, phone: users.phone })
+              .from(customers)
+              .innerJoin(users, eq(customers.userId, users.id))
+              .where(inArray(customers.id, customerIds))
+          : Promise.resolve([]),
+      ]);
+
+      const merchantIds = [...new Set(storeRows.map((s) => s.merchantId))];
+      const merchantRows =
+        merchantIds.length > 0 ? await db.select().from(merchants).where(inArray(merchants.id, merchantIds)) : [];
+      const ownerUserIds = [...new Set(merchantRows.map((m) => m.ownerUserId).filter(Boolean) as number[])];
+      const ownerUsers =
+        ownerUserIds.length > 0
+          ? await db.select({ id: users.id, phone: users.phone }).from(users).where(inArray(users.id, ownerUserIds))
+          : [];
 
       const enrich = (list: typeof activeOrders) =>
         list.map((o) => {
           const s = storeRows.find((st) => st.id === o.storeId);
+          const merch = s ? merchantRows.find((m) => m.id === s.merchantId) : null;
+          const merchOwner = merch?.ownerUserId ? ownerUsers.find((u) => u.id === merch.ownerUserId) : null;
+          const cust = customerRows.find((c) => c.customerId === o.customerId) ?? null;
+          const items = orderItemsRows.filter((it) => it.orderId === o.id);
+          const meta = extractOrderMeta(o.notes);
+          const tripDistanceKm = s
+            ? Number(calculateDistanceKm({ lat: s.lat, lng: s.lng }, { lat: o.deliveryLat, lng: o.deliveryLng }).toFixed(2))
+            : null;
+          const onTimeGuarantee = computeOnTimeGuarantee({
+            createdAt: o.createdAt,
+            prepMinutes: o.prepMinutes,
+            storePrepTimeMins: s?.prepTimeMins,
+            distanceKm: tripDistanceKm ?? 3,
+            status: o.status,
+            updatedAt: o.updatedAt,
+            currencyCode: o.currencyCode,
+          });
           return {
             ...o,
-            store: s ? { id: s.id, nameAr: s.nameAr, nameEn: s.nameEn, addressText: s.addressText, lat: s.lat, lng: s.lng } : null,
+            notes: meta.cleanNotes || o.notes,
+            tipAmount: meta.tipAmount,
+            scheduledSlot: meta.scheduledSlot,
+            tripDistanceKm,
+            onTimeGuarantee,
+            items,
+            customer: cust ? { fullName: cust.fullName, phone: cust.phone } : null,
+            store: s
+              ? {
+                  id: s.id,
+                  nameAr: s.nameAr,
+                  nameEn: s.nameEn,
+                  addressText: s.addressText,
+                  phone: merchOwner?.phone ?? '',
+                  lat: s.lat,
+                  lng: s.lng,
+                }
+              : null,
           };
         });
 
@@ -3120,12 +3432,25 @@ export function createApiRouter() {
         });
         return;
       }
-      const isOnline = Boolean((req.body as { isOnline?: boolean })?.isOnline);
+      const body = req.body as { isOnline?: boolean; lat?: number; lng?: number; accuracyMeters?: number };
+      const isOnline = Boolean(body?.isOnline);
+      const patch: Partial<typeof drivers.$inferInsert> = { isOnline };
+      const lat = Number(body?.lat);
+      const lng = Number(body?.lng);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        patch.currentLat = lat;
+        patch.currentLng = lng;
+        patch.lastLocationAt = new Date();
+      }
       const [updated] = await db
         .update(drivers)
-        .set({ isOnline })
+        .set(patch)
         .where(eq(drivers.id, drv.id))
         .returning();
+
+      if (isOnline && updated.currentLat !== null && updated.currentLng !== null) {
+        void dispatchWaitingOrdersForZone(updated.zoneId).catch(() => {});
+      }
       res.json({ driver: updated });
     },
   );
@@ -3138,7 +3463,7 @@ export function createApiRouter() {
       const drv = await getOrRequireDriver(req, res);
       if (!drv) return;
 
-      const body = req.body as { lat?: number; lng?: number; heading?: number; speedKmh?: number; orderId?: number };
+      const body = req.body as { lat?: number; lng?: number; heading?: number; speedKmh?: number; accuracyMeters?: number; orderId?: number };
       const lat = Number(body.lat);
       const lng = Number(body.lng);
 
@@ -3147,6 +3472,7 @@ export function createApiRouter() {
         return;
       }
 
+      const accuracyMeters = Number.isFinite(Number(body.accuracyMeters)) ? Math.round(Number(body.accuracyMeters)) : null;
       const now = new Date();
       const [updated] = await db
         .update(drivers)
@@ -3168,10 +3494,15 @@ export function createApiRouter() {
         orderId: body.orderId ?? null,
         lat,
         lng,
+        accuracyMeters,
         recordedAt: now.toISOString(),
       });
 
-      res.json({ driver: updated });
+      if (updated.isOnline && updated.verificationStatus === 'APPROVED') {
+        void dispatchWaitingOrdersForZone(updated.zoneId).catch(() => {});
+      }
+
+      res.json({ driver: updated, accuracyMeters });
     },
   );
 
@@ -3255,15 +3586,32 @@ export function createApiRouter() {
       const orderIds = offers.map((o) => o.orderId);
       const offerOrders = await db.select().from(orders).where(inArray(orders.id, orderIds));
       const storeIds = [...new Set(offerOrders.map((o) => o.storeId).filter(Boolean) as number[])];
-      const storeRows = storeIds.length > 0 ? await db.select().from(stores).where(inArray(stores.id, storeIds)) : [];
+      const [storeRows, offerItems] = await Promise.all([
+        storeIds.length > 0 ? db.select().from(stores).where(inArray(stores.id, storeIds)) : Promise.resolve([]),
+        db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)),
+      ]);
 
+      const nowMs = Date.now();
       res.json({
         offers: offers.map((of) => {
           const order = offerOrders.find((o) => o.id === of.orderId);
           const store = order?.storeId ? storeRows.find((s) => s.id === order.storeId) : null;
+          const items = offerItems.filter((it) => it.orderId === of.orderId);
+          const itemsCount = items.reduce((sum, it) => sum + Number(it.quantity || 1), 0);
+          const tripDistanceKm =
+            store && order
+              ? Number(calculateDistanceKm({ lat: store.lat, lng: store.lng }, { lat: order.deliveryLat, lng: order.deliveryLng }).toFixed(2))
+              : null;
+          const meta = extractOrderMeta(order?.notes);
           return {
             ...of,
-            order,
+            pickupDistanceKm: Number(Number(of.distanceKm || 0).toFixed(2)),
+            tripDistanceKm,
+            itemsCount,
+            tipAmount: meta.tipAmount,
+            scheduledSlot: meta.scheduledSlot,
+            secondsRemaining: Math.max(0, Math.round((of.expiresAt.getTime() - nowMs) / 1000)),
+            order: order ? { ...order, notes: meta.cleanNotes || order.notes, tipAmount: meta.tipAmount, scheduledSlot: meta.scheduledSlot } : undefined,
             store,
           };
         }),
@@ -3754,6 +4102,148 @@ export function createApiRouter() {
     },
   );
 
+  // Real-time Traffic Congestion / Kitchen Delay Alert & ETA update
+  router.post(
+    '/orders/:id/delay-alert',
+    requireAuth,
+    requireRole('DRIVER', 'MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) {
+        res.status(400).json({ error: 'Invalid order ID' });
+        return;
+      }
+
+      const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found', errorAr: 'الطلب غير موجود' });
+        return;
+      }
+
+      const allowed = await canUserAccessOrder(req.authUser!, order);
+      if (!allowed) {
+        res.status(403).json({ error: 'Forbidden: Not an order participant' });
+        return;
+      }
+
+      if (['DELIVERED', 'CANCELLED', 'REJECTED', 'REFUNDED'].includes(order.status)) {
+        res.status(400).json({ error: 'Order already closed', errorAr: 'لا يمكن إرسال تنبيه تأخير لطلب منتهي' });
+        return;
+      }
+
+      const body = req.body as {
+        kind?: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION' | 'WEATHER_DELAY';
+        extraMinutes?: number;
+        note?: string;
+      };
+      const kind =
+        body.kind === 'KITCHEN_CONGESTION' || body.kind === 'WEATHER_DELAY'
+          ? body.kind
+          : 'TRAFFIC_CONGESTION';
+      const extraMinutes = Math.max(5, Math.min(60, Math.round(Number(body.extraMinutes) || 10)));
+      const note = String(body.note || '').trim().slice(0, 240);
+
+      const [store] = order.storeId
+        ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
+        : [null];
+
+      const currentPrep = Number(order.prepMinutes ?? store?.prepTimeMins ?? 20);
+      const nextPrep = Math.min(180, currentPrep + extraMinutes);
+
+      const [updatedOrder] = await db
+        .update(orders)
+        .set({ prepMinutes: nextPrep, updatedAt: new Date() })
+        .where(eq(orders.id, order.id))
+        .returning();
+
+      const kindAr =
+        kind === 'KITCHEN_CONGESTION'
+          ? 'ضغط في تحضير المطعم/المتجر'
+          : kind === 'WEATHER_DELAY'
+            ? 'ظروف طقس غير مستقرة'
+            : 'ازدحام مروري في الطريق';
+      const kindEn =
+        kind === 'KITCHEN_CONGESTION'
+          ? 'Kitchen prep rush'
+          : kind === 'WEATHER_DELAY'
+            ? 'Weather delay'
+            : 'Traffic congestion on route';
+
+      const reasonSummary = note ? `${kindAr} (+${extraMinutes}د): ${note}` : `${kindAr} (+${extraMinutes}د)`;
+      await db.insert(statusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: order.status,
+        changedByUserId: req.authUser!.id,
+        changedByRole: req.authUser!.roleCode,
+        note: reasonSummary,
+      });
+
+      const userIds: number[] = [];
+      const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+      if (cust?.userId) userIds.push(cust.userId);
+      if (order.driverId && req.authUser!.roleCode !== 'DRIVER') {
+        const [drv] = await db.select().from(drivers).where(eq(drivers.id, order.driverId)).limit(1);
+        if (drv?.userId) userIds.push(drv.userId);
+      }
+
+      const titleAr = `تنبيه تأخير مباشر — #${order.orderNumber}`;
+      const titleEn = `Live Delay Alert — #${order.orderNumber}`;
+      const bodyAr = `تم رصد ${kindAr}؛ الوقت الإضافي المتوقع ~${extraMinutes} دقيقة.${note ? ` (${note})` : ''}`;
+      const bodyEn = `${kindEn} reported; estimated +${extraMinutes} mins.${note ? ` (${note})` : ''}`;
+
+      if (userIds.length > 0) {
+        const uniq = [...new Set(userIds)];
+        await db.insert(notifications).values(
+          uniq.map((uid) => ({
+            userId: uid,
+            titleAr,
+            titleEn,
+            bodyAr,
+            bodyEn,
+            type: 'DELAY_ALERT',
+          })),
+        );
+        void dispatchFcmPushToUsers({
+          userIds: uniq,
+          title: titleAr,
+          body: bodyAr,
+          data: { type: 'DELAY_ALERT', orderId: order.id, kind },
+        }).catch(() => {});
+      }
+
+      wsHub.broadcast(
+        'order:delay_alert',
+        {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          kind,
+          extraMinutes,
+          note,
+          titleAr,
+          titleEn,
+          bodyAr,
+          bodyEn,
+          reportedByRole: req.authUser!.roleCode,
+          reportedByName: req.authUser!.fullName,
+          prepMinutes: nextPrep,
+        },
+        { userIds: [...new Set(userIds)], storeId: order.storeId, driverId: order.driverId },
+      );
+
+      await logAudit(
+        req.authUser!.id,
+        'ORDER_DELAY_ALERT',
+        'ORDER',
+        order.id,
+        { kind, extraMinutes, note },
+        req.ip ?? '',
+      );
+
+      res.json({ ok: true, order: updatedOrder, kind, extraMinutes });
+    },
+  );
+
   router.get(
     '/driver/earnings',
     requireAuth,
@@ -3762,7 +4252,7 @@ export function createApiRouter() {
       const drv = await getOrRequireDriver(req, res);
       if (!drv) return;
 
-      const [delivered, cancelledRows] = await Promise.all([
+      const [delivered, cancelledRows, drvSettlements] = await Promise.all([
         db
           .select()
           .from(orders)
@@ -3772,6 +4262,10 @@ export function createApiRouter() {
           .select({ cnt: sql<number>`count(*)::int` })
           .from(orders)
           .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'CANCELLED'))),
+        db
+          .select()
+          .from(settlements)
+          .where(and(eq(settlements.entityType, 'DRIVER'), eq(settlements.entityId, drv.id))),
       ]);
 
       const now = new Date();
@@ -3779,11 +4273,13 @@ export function createApiRouter() {
       const startOfWeek = startOfDay - 6 * 86400000;
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
 
+      let todayDeliveries = 0;
       let todayEarnings = 0;
       let weekEarnings = 0;
       let monthEarnings = 0;
       let totalEarnings = 0;
       let codCollected = 0;
+      let codCollectedToday = 0;
       let durationSumMins = 0;
       let durationCount = 0;
 
@@ -3791,7 +4287,11 @@ export function createApiRouter() {
         const earn = Number(o.driverEarning || 0);
         const ts = o.updatedAt.getTime();
         totalEarnings += earn;
-        if (ts >= startOfDay) todayEarnings += earn;
+        if (ts >= startOfDay) {
+          todayDeliveries += 1;
+          todayEarnings += earn;
+          if (o.paymentMethod === 'COD') codCollectedToday += Number(o.totalAmount || 0);
+        }
         if (ts >= startOfWeek) weekEarnings += earn;
         if (ts >= startOfMonth) monthEarnings += earn;
         if (o.paymentMethod === 'COD') codCollected += Number(o.totalAmount || 0);
@@ -3802,8 +4302,19 @@ export function createApiRouter() {
         }
       }
 
+      const settledAmount = drvSettlements
+        .filter((s) => s.status === 'PAID')
+        .reduce((acc, s) => acc + Number(s.netPayout || 0), 0);
+      const pendingSettlementAmount = drvSettlements
+        .filter((s) => s.status === 'PENDING')
+        .reduce((acc, s) => acc + Number(s.netPayout || 0), 0);
+
+      const defaults = await getPlatformDeliveryDefaults();
+      const dailyMission = computeDriverDailyMission(todayDeliveries, defaults.currencyCode);
+
       res.json({
         totalDeliveries: drv.totalDeliveries,
+        todayDeliveries,
         cancelledCount: cancelledRows[0]?.cnt ?? 0,
         avgDeliveryMinutes: durationCount > 0 ? Math.round(durationSumMins / durationCount) : 0,
         todayEarnings: Number(todayEarnings.toFixed(2)),
@@ -3811,6 +4322,10 @@ export function createApiRouter() {
         monthEarnings: Number(monthEarnings.toFixed(2)),
         totalEarnings: Number(totalEarnings.toFixed(2)),
         codCollected: Number(codCollected.toFixed(2)),
+        codCollectedToday: Number(codCollectedToday.toFixed(2)),
+        settledAmount: Number(settledAmount.toFixed(2)),
+        pendingSettlementAmount: Number(pendingSettlementAmount.toFixed(2)),
+        dailyMission,
         deliveries: delivered,
       });
     },

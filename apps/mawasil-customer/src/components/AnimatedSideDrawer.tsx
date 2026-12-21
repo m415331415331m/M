@@ -45,6 +45,9 @@ interface AnimatedSideDrawerProps {
   onToggleTheme: () => void;
   onToggleLang: () => void;
   onAuthAction: () => void;
+  soundMuted?: boolean;
+  onToggleSound?: () => void;
+  onOpenSupport?: () => void;
 }
 
 export function AnimatedSideDrawer({
@@ -60,9 +63,12 @@ export function AnimatedSideDrawer({
   onToggleTheme,
   onToggleLang,
   onAuthAction,
+  soundMuted = false,
+  onToggleSound,
+  onOpenSupport,
 }: AnimatedSideDrawerProps) {
   const screenWidth = Dimensions.get('window').width;
-  const drawerWidth = Math.min(312, Math.round(screenWidth * 0.82));
+  const drawerWidth = Math.min(292, Math.round(screenWidth * 0.78));
   const offscreenX = isAr ? drawerWidth : -drawerWidth;
 
   const [rendered, setRendered] = useState(visible);
@@ -93,13 +99,13 @@ export function AnimatedSideDrawer({
       Animated.parallel([
         Animated.timing(slideAnim, {
           toValue: offscreenX,
-          duration: 190,
+          duration: 165,
           easing: Easing.in(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.timing(backdropAnim, {
           toValue: 0,
-          duration: 180,
+          duration: 155,
           useNativeDriver: true,
         }),
       ]).start(() => setRendered(false));
@@ -127,7 +133,7 @@ export function AnimatedSideDrawer({
           style={[
             styles.backdrop,
             {
-              backgroundColor: isDark ? 'rgba(0,0,0,0.62)' : 'rgba(16,18,22,0.40)',
+              backgroundColor: isDark ? 'rgba(6,8,12,0.68)' : 'rgba(11,13,18,0.46)',
               opacity: backdropAnim,
             },
           ]}
@@ -146,9 +152,9 @@ export function AnimatedSideDrawer({
             {
               width: drawerWidth,
               backgroundColor: panelBg,
-              borderColor: isDark ? '#2A313C' : '#E5E7EB',
-              borderLeftWidth: isAr ? 1 : 0,
-              borderRightWidth: isAr ? 0 : 1,
+              borderColor: isDark ? 'rgba(212,175,55,0.48)' : 'rgba(184,134,11,0.38)',
+              borderLeftWidth: isAr ? 1.5 : 0,
+              borderRightWidth: isAr ? 0 : 1.5,
               right: isAr ? 0 : undefined,
               left: isAr ? undefined : 0,
               transform: [{ translateX: slideAnim }],
@@ -277,7 +283,7 @@ export function AnimatedSideDrawer({
               </View>
             ))}
 
-            {/* Quick Theme & Language Segmented Bar */}
+            {/* Quick Theme, Language & Sound Segmented Bar */}
             <View style={[styles.togglesRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
               <Pressable
                 onPress={onToggleTheme}
@@ -299,7 +305,44 @@ export function AnimatedSideDrawer({
                 <Ionicons name="globe-outline" size={17} color={isDark ? '#E5C358' : '#1E2430'} />
                 <Text style={[styles.toggleText, { color: theme.ink }]}>{isAr ? 'English' : 'العربية'}</Text>
               </Pressable>
+              {onToggleSound ? (
+                <Pressable
+                  onPress={onToggleSound}
+                  style={[styles.toggleTile, { backgroundColor: surfaceBg, borderColor: divider }]}
+                >
+                  <Ionicons
+                    name={soundMuted ? 'volume-mute-outline' : 'volume-high-outline'}
+                    size={17}
+                    color={soundMuted ? theme.muted : '#D4AF37'}
+                  />
+                  <Text style={[styles.toggleText, { color: theme.ink }]}>
+                    {soundMuted ? (isAr ? 'صامت' : 'Mute') : isAr ? 'نغمة' : 'Sound'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
+
+            {onOpenSupport ? (
+              <Pressable
+                onPress={() => {
+                  onClose();
+                  onOpenSupport();
+                }}
+                style={[
+                  styles.supportBtnFull,
+                  {
+                    flexDirection: isAr ? 'row-reverse' : 'row',
+                    backgroundColor: isDark ? 'rgba(212,175,55,0.12)' : '#FEF8E3',
+                    borderColor: isDark ? 'rgba(212,175,55,0.38)' : '#DFC77A',
+                  },
+                ]}
+              >
+                <Ionicons name="headset-outline" size={17} color="#B8860B" />
+                <Text style={[styles.toggleText, { color: isDark ? '#E5C358' : '#7C5D07' }]}>
+                  {isAr ? 'مركز دعم وِصَال المباشر' : 'WESAL Support Desk'}
+                </Text>
+              </Pressable>
+            ) : null}
 
             {/* Support Attribution Card */}
             <View
@@ -461,6 +504,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   toggleText: { fontSize: 12, fontWeight: '700' },
+  supportBtnFull: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
   supportCard: { borderRadius: 14, borderWidth: 1, padding: 12, gap: 10 },
   supportDesc: { fontSize: 11, lineHeight: 16 },
   supportBtns: { gap: 8, alignItems: 'center' },

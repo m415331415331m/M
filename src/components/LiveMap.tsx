@@ -121,7 +121,7 @@ export function LiveMap({
   return (
     <div
       data-testid="live-leaflet-map"
-      className={`relative w-full ${heightClass} overflow-hidden rounded-xl border border-stone-200 bg-stone-100`}
+      className={`relative w-full ${heightClass} overflow-hidden rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-100 dark:bg-[#14171F]`}
     >
       <div ref={containerRef} className="h-full w-full" />
     </div>

@@ -19,6 +19,7 @@ import {
   products,
   promotions,
   reviews,
+  roles,
   settlements,
   staffActivityLogs,
   statusHistory,
@@ -654,6 +655,107 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     res.json({ wallet, transactions: txList, settlements: drvSettlements, reviews: drvReviews });
   });
 
+  router.post('/driver/payout-request', ...driverGuard, async (req: AuthRequest, res) => {
+    const [drv] = await db.select().from(drivers).where(eq(drivers.userId, req.authUser!.id)).limit(1);
+    if (!drv) {
+      res.status(404).json({ error: 'Driver profile not found', errorAr: 'ملف المندوب غير موجود' });
+      return;
+    }
+    const body = req.body as { amount?: number; method?: string; accountInfo?: string };
+    const amount = Number(body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Valid positive payout amount is required', errorAr: 'يرجى إدخال مبلغ سحب صحيح' });
+      return;
+    }
+    const method = String(body?.method || 'BANK_TRANSFER').trim().slice(0, 60);
+    const accountInfo = String(body?.accountInfo || '').trim().slice(0, 120);
+
+    const wallet = await ensureWalletForUser(req.authUser!.id);
+    const txResult = await db.transaction(async (tx) => {
+      const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, wallet.id)).limit(1);
+      const pendingRows = await tx
+        .select({ netPayout: settlements.netPayout })
+        .from(settlements)
+        .where(
+          and(
+            eq(settlements.entityType, 'DRIVER'),
+            eq(settlements.entityId, drv.id),
+            eq(settlements.status, 'PENDING'),
+          ),
+        );
+      const pendingSum = pendingRows.reduce((s, r) => s + Number(r.netPayout || 0), 0);
+      const balance = Number(freshWallet?.balance ?? wallet.balance ?? 0);
+      const available = Math.max(0, Number((balance - pendingSum).toFixed(2)));
+      if (amount > available) {
+        return { error: 'INSUFFICIENT' as const, available, balance, pendingSum };
+      }
+
+      const [created] = await tx
+        .insert(settlements)
+        .values({
+          merchantId: null,
+          entityType: 'DRIVER',
+          entityId: drv.id,
+          periodStart: new Date(Date.now() - 7 * 86400000),
+          periodEnd: new Date(),
+          totalGross: amount.toFixed(2),
+          totalCommission: '0.00',
+          netPayout: amount.toFixed(2),
+          status: 'PENDING',
+        })
+        .returning();
+
+      await tx.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        action: 'DRIVER_PAYOUT_REQUESTED',
+        entityType: 'SETTLEMENT',
+        entityId: String(created.id),
+        metadataJson: { driverId: drv.id, amount, method, accountInfo },
+        ipAddress: req.ip ?? '',
+      });
+
+      return { error: null, created, availableAfter: Number((available - amount).toFixed(2)) };
+    });
+
+    if (txResult.error === 'INSUFFICIENT') {
+      res.status(400).json({
+        error: `Requested amount exceeds available withdrawable balance (${txResult.available})`,
+        errorAr: `المبلغ المطلوب يتجاوز الرصيد القابل للسحب (${txResult.available}) بعد خصم الطلبات المعلقة`,
+        availableBalance: txResult.available,
+      });
+      return;
+    }
+
+    const adminUsers = await db
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(inArray(roles.code, ['ADMIN', 'SUPER_ADMIN']));
+    if (adminUsers.length > 0) {
+      await db.insert(notifications).values(
+        adminUsers.map((adm) => ({
+          userId: adm.id,
+          titleAr: `طلب سحب أرباح جديد من المندوب #${drv.id}`,
+          titleEn: `New Driver Payout Request #${drv.id}`,
+          bodyAr: `طلب سحب بمبلغ ${amount.toFixed(0)} عبر ${method}`,
+          bodyEn: `Payout request for ${amount.toFixed(0)} via ${method}`,
+          type: 'FINANCE',
+        })),
+      );
+    }
+
+    wsHub.broadcast(
+      'settlement:requested',
+      { settlementId: txResult.created.id, entityType: 'DRIVER', entityId: drv.id, amount },
+      { userIds: adminUsers.map((u) => u.id) },
+    );
+
+    res.status(201).json({
+      settlement: txResult.created,
+      availableBalance: txResult.availableAfter,
+    });
+  });
+
   // 5. ADMIN EXTENDED PORTAL (Live Ops, Customers, Docs Review, Ticket Replies, Overrides, CSV Exports, Wallets)
   const adminGuard = [requireAuth, requireRole('ADMIN', 'SUPER_ADMIN')] as const;
 
@@ -1111,6 +1213,130 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     });
 
     res.json({ wallet: updated });
+  });
+
+  router.patch('/admin/finance/settlements/:id', ...adminGuard, async (req: AuthRequest, res) => {
+    const settlementId = Number(req.params.id);
+    if (!Number.isInteger(settlementId) || settlementId <= 0) {
+      res.status(400).json({ error: 'Invalid settlement ID', errorAr: 'معرف التسوية غير صالح' });
+      return;
+    }
+    const body = req.body as { status?: string; note?: string };
+    const nextStatus = String(body?.status || '').toUpperCase();
+    if (nextStatus !== 'PAID' && nextStatus !== 'REJECTED') {
+      res.status(400).json({ error: 'status must be PAID or REJECTED', errorAr: 'الحالة يجب أن تكون PAID أو REJECTED' });
+      return;
+    }
+    const note = String(body?.note || '').trim().slice(0, 300);
+
+    const txResult = await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(settlements).where(eq(settlements.id, settlementId)).limit(1);
+      if (!existing) {
+        return { kind: 'NOT_FOUND' as const };
+      }
+      if (existing.status !== 'PENDING') {
+        return { kind: 'ALREADY_PROCESSED' as const, existing };
+      }
+
+      const [updated] = await tx
+        .update(settlements)
+        .set({
+          status: nextStatus,
+          paidAt: nextStatus === 'PAID' ? new Date() : null,
+        })
+        .where(and(eq(settlements.id, settlementId), eq(settlements.status, 'PENDING')))
+        .returning();
+
+      if (!updated) {
+        return { kind: 'ALREADY_PROCESSED' as const, existing };
+      }
+
+      let targetUserId: number | null = null;
+      if (existing.entityType === 'DRIVER' && existing.entityId) {
+        const [drv] = await tx.select().from(drivers).where(eq(drivers.id, existing.entityId)).limit(1);
+        targetUserId = drv?.userId ?? null;
+        if (nextStatus === 'PAID' && drv?.userId) {
+          const drvWallet = await ensureWalletForUser(drv.userId);
+          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, drvWallet.id)).limit(1);
+          const payoutAmt = Number(existing.netPayout || 0);
+          const curBal = Number(freshWallet?.balance ?? drvWallet.balance ?? 0);
+          const nextBal = Math.max(0, Number((curBal - payoutAmt).toFixed(2)));
+          await tx
+            .update(wallets)
+            .set({ balance: nextBal.toFixed(2), updatedAt: new Date() })
+            .where(eq(wallets.id, drvWallet.id));
+          await tx.insert(walletTransactions).values({
+            walletId: drvWallet.id,
+            type: 'SETTLEMENT',
+            amount: payoutAmt.toFixed(2),
+            referenceType: 'SETTLEMENT',
+            referenceId: String(settlementId),
+            note: note || `صرف تسوية أرباح المندوب رقم #${settlementId}`,
+          });
+        }
+      } else if (existing.entityType === 'MERCHANT' && existing.entityId) {
+        const [m] = await tx.select().from(merchants).where(eq(merchants.id, existing.entityId)).limit(1);
+        targetUserId = m?.ownerUserId ?? null;
+      }
+
+      if (targetUserId) {
+        await tx.insert(notifications).values({
+          userId: targetUserId,
+          titleAr: nextStatus === 'PAID' ? `تم اعتماد وصرف التسوية #${settlementId}` : `تم رفض طلب التسوية #${settlementId}`,
+          titleEn: nextStatus === 'PAID' ? `Payout Settlement #${settlementId} Paid` : `Payout Request #${settlementId} Rejected`,
+          bodyAr:
+            note ||
+            (nextStatus === 'PAID'
+              ? `تم صرف مبلغ ${existing.netPayout} بنجاح من محفظتك.`
+              : `تعذر اعتماد طلب السحب رقم #${settlementId}.`),
+          bodyEn:
+            note ||
+            (nextStatus === 'PAID'
+              ? `Payout of ${existing.netPayout} has been settled.`
+              : `Settlement request #${settlementId} was declined.`),
+          type: 'FINANCE',
+        });
+      }
+
+      await tx.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        action: `SETTLEMENT_${nextStatus}`,
+        entityType: 'SETTLEMENT',
+        entityId: String(settlementId),
+        metadataJson: { entityType: existing.entityType, entityId: existing.entityId, netPayout: existing.netPayout, note },
+        ipAddress: req.ip ?? '',
+      });
+
+      return { kind: 'OK' as const, updated, targetUserId };
+    });
+
+    if (txResult.kind === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Settlement not found', errorAr: 'التسوية غير موجودة' });
+      return;
+    }
+    if (txResult.kind === 'ALREADY_PROCESSED') {
+      res.status(400).json({ error: 'Settlement is already processed', errorAr: 'تمت معالجة طلب التسوية مسبقاً' });
+      return;
+    }
+
+    if (txResult.targetUserId) {
+      wsHub.broadcast(
+        'settlement:updated',
+        { settlementId, status: nextStatus, entityType: txResult.updated.entityType, entityId: txResult.updated.entityId },
+        {
+          userIds: [txResult.targetUserId],
+          driverId: txResult.updated.entityType === 'DRIVER' ? txResult.updated.entityId ?? undefined : undefined,
+        },
+      );
+      void dispatchFcmPushToUsers({
+        userIds: [txResult.targetUserId],
+        title: nextStatus === 'PAID' ? `تم صرف التسوية #${settlementId}` : `تحديث التسوية #${settlementId}`,
+        body: nextStatus === 'PAID' ? `تم اعتماد وصرف ${txResult.updated.netPayout}` : 'يرجى مراجعة حالة طلب السحب.',
+        data: { type: 'FINANCE', settlementId, status: nextStatus },
+      }).catch(() => {});
+    }
+
+    res.json({ settlement: txResult.updated });
   });
 
   router.patch('/admin/zones/:id', ...adminGuard, async (req: AuthRequest, res) => {

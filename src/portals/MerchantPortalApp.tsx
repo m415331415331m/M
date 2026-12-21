@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents, uploadFileToApi } from '../lib/apiClient';
+import { playNotificationChime } from '../lib/soundAlert';
 import { LiveMap } from '../components/LiveMap';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type {
@@ -279,16 +280,27 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
   useEffect(() => {
     if (!user) return;
-    const unsub = subscribeRealtimeEvents((eventName) => {
+    const unsub = subscribeRealtimeEvents((eventName, payload) => {
       if (eventName === 'order:created' && kdsSoundEnabled) {
         playKdsAlertSound();
       }
-      if (['order:created', 'order:status_changed', 'order:reassigned', 'catalog:updated'].includes(eventName)) {
+      if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
+        if (kdsSoundEnabled) playNotificationChime('alert');
+        const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
+        const noteAr = typeof payload?.messageAr === 'string' ? payload.messageAr : '';
+        const noteEn = typeof payload?.messageEn === 'string' ? payload.messageEn : '';
+        setErrorMsg(
+          isAr
+            ? `تنبيه تأخير (${orderNo}): ${noteAr || 'يرجى تسريع التحضير أو إبلاغ العميل'}`
+            : `Delay Alert (${orderNo}): ${noteEn || 'Please expedite prep or notify customer'}`,
+        );
+      }
+      if (['order:created', 'order:status_changed', 'order:reassigned', 'catalog:updated', 'order:delay_alert', 'order:delay_alarm'].includes(eventName)) {
         loadMerchantWorkspace();
       }
     });
     return unsub;
-  }, [user, kdsSoundEnabled, loadMerchantWorkspace]);
+  }, [user, isAr, kdsSoundEnabled, loadMerchantWorkspace]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -355,6 +367,21 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     }
   };
 
+  const reportOrderDelay = async (orderId: number, extraMinutes = 10) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await apiRequest(`/api/orders/${orderId}/delay-alert`, {
+        method: 'POST',
+        body: { kind: 'KITCHEN_CONGESTION', extraMinutes },
+      });
+      setSuccessMsg(t(`تم إرسال إشعار ضغط المطبخ للعميل والمندوب (+${extraMinutes} د)`, `Kitchen congestion alert sent (+${extraMinutes} min)`));
+      await loadMerchantWorkspace();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
   const openChat = async (ord: OrderDto) => {
     setChatOrder(ord);
     const res = await apiRequest<{ messages: typeof chatMessages }>(`/api/orders/${ord.id}/messages`);
@@ -410,17 +437,17 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           </div>
         </header>
 
-        <main className="max-w-md w-full mx-auto bg-white text-[#141519] rounded-2xl p-8 space-y-6 my-8">
+        <main className="max-w-md w-full mx-auto bg-white dark:bg-[#1C2128] text-[#141519] dark:text-[#F8FAFC] border border-[#E5E7EB] dark:border-[#2A313C] rounded-2xl p-8 space-y-6 my-8 shadow-lg">
           <div>
-            <h1 className="text-2xl font-bold text-[#0D0E11]">
+            <h1 className="text-2xl font-bold text-[#101216] dark:text-[#F8FAFC]">
               {authMode === 'login' ? t('دخول لوحة التاجر والمطبخ', 'Merchant & KDS Portal Sign In') : t('تسجيل متجر شريك جديد', 'Register Partner Store')}
             </h1>
-            <p className="text-xs text-stone-500 mt-1">
+            <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
               {t('بوابة مستقلة لإدارة الفروع، شاشة المطبخ (KDS)، المنتجات، والتسويات المالية', 'Dedicated store, KDS kitchen display, catalog, and ledger portal')}
             </p>
           </div>
 
-          {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
+          {errorMsg && <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-xs">{errorMsg}</div>}
 
           <form onSubmit={handleAuth} className="space-y-3">
             {authMode === 'register' && (
@@ -430,33 +457,33 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                   value={authForm.fullName}
                   onChange={(e) => setAuthForm({ ...authForm, fullName: e.target.value })}
                   placeholder={t('اسم المسؤول الكامل', 'Owner Full Name')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
                 <input
                   required
                   value={authForm.phone}
                   onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
                   placeholder={t('رقم الجوال (+967...)', 'Phone (+967...)')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
                 <input
                   required
                   value={authForm.storeNameAr}
                   onChange={(e) => setAuthForm({ ...authForm, storeNameAr: e.target.value })}
                   placeholder={t('اسم المتجر (بالعربية)', 'Store Name (Arabic)')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
                 <input
                   value={authForm.storeNameEn}
                   onChange={(e) => setAuthForm({ ...authForm, storeNameEn: e.target.value })}
                   placeholder={t('اسم المتجر (بالإنجليزية)', 'Store Name (English)')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <select
                     value={authForm.storeType}
                     onChange={(e) => setAuthForm({ ...authForm, storeType: e.target.value })}
-                    className="px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                    className="px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                   >
                     <option value="restaurant">{t('مطعم', 'Restaurant')}</option>
                     <option value="grocery">{t('تموينات', 'Grocery')}</option>
@@ -467,21 +494,21 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     value={authForm.city}
                     onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })}
                     placeholder={t('المدينة (مثل: صنعاء)', 'City')}
-                    className="px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                    className="px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                   />
                 </div>
                 <input
                   value={authForm.crNumber}
                   onChange={(e) => setAuthForm({ ...authForm, crNumber: e.target.value })}
                   placeholder={t('رقم السجل التجاري / الرخصة', 'Commercial Registration')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
                 <input
                   required
                   value={authForm.addressText}
                   onChange={(e) => setAuthForm({ ...authForm, addressText: e.target.value })}
                   placeholder={t('العنوان التفصيلي للمتجر', 'Store Address')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
               </>
             )}
@@ -492,7 +519,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               value={authForm.email}
               onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
               placeholder={t('البريد الإلكتروني للتاجر', 'Merchant Email')}
-              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
             />
             <input
               type="password"
@@ -501,15 +528,15 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               value={authForm.password}
               onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
               placeholder={t('كلمة المرور', 'Password')}
-              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-sm"
+              className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
             />
 
-            <button type="submit" className="w-full py-3 rounded-xl bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+            <button type="submit" className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 transition-opacity cursor-pointer">
               {authMode === 'login' ? t('دخول التاجر', 'Sign In to Store') : t('إنشاء حساب المتجر', 'Register Store')}
             </button>
           </form>
 
-          <div className="text-center text-xs text-stone-600">
+          <div className="text-center text-xs text-stone-600 dark:text-stone-300">
             <button
               type="button"
               onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
@@ -804,6 +831,16 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                           {t('جاهز للاستلام وتوجيه المندوب', 'Mark Ready & Dispatch Driver')}
                         </button>
                       )}
+
+                      {['ACCEPTED', 'PREPARING', 'READY'].includes(ord.status) && (
+                        <button
+                          type="button"
+                          onClick={() => reportOrderDelay(ord.id, 10)}
+                          className="px-3 py-2 rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+                        >
+                          {t('🍳 ضغط مطبخ +10د', 'Kitchen Rush +10m')}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -898,6 +935,16 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                           className="flex-1 py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold cursor-pointer"
                         >
                           {t('جاهز وتوجيه المندوب', 'Ready & Dispatch')}
+                        </button>
+                      )}
+                      {['ACCEPTED', 'PREPARING', 'READY'].includes(ko.status) && (
+                        <button
+                          type="button"
+                          onClick={() => reportOrderDelay(ko.id, 10)}
+                          title={t('إرسال تنبيه ضغط مطبخ +10د', 'Send Kitchen Delay Alert +10m')}
+                          className="px-2.5 py-2 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 text-[11px] font-bold cursor-pointer"
+                        >
+                          +10m
                         </button>
                       )}
                       <button

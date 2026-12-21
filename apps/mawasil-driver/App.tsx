@@ -167,9 +167,6 @@ export default function App() {
       {booting ? (
         <View style={[styles.bootWrap, { backgroundColor: theme.obsidian }]}>
           <ActivityIndicator size="large" color={theme.goldBright} />
-          <Text style={[styles.bootText, { color: theme.goldBright }]}>
-            {lang === 'ar' ? 'وِصَال للمندوب' : 'WESAL Driver'}
-          </Text>
         </View>
       ) : !user ? (
         <AuthGate
@@ -199,12 +196,7 @@ export default function App() {
               </View>
             </>
           ) : (
-            <>
-              <ActivityIndicator size="large" color={theme.goldBright} />
-              <Text style={[styles.bootText, { color: theme.goldBright }]}>
-                {lang === 'ar' ? 'جاري فتح مساحة المندوب...' : 'Opening courier workspace...'}
-              </Text>
-            </>
+            <ActivityIndicator size="large" color={theme.goldBright} />
           )}
         </View>
       ) : driver.verificationStatus !== 'APPROVED' ? (

@@ -440,7 +440,7 @@ export function subscribeRealtimeEvents(
     try {
       socket = new WebSocket(wsUrl);
     } catch {
-      const delay = Math.min(30_000, 2000 * Math.pow(2, attempt));
+      const delay = Math.min(15_000, 600 * Math.pow(2, attempt));
       attempt += 1;
       retryTimer = setTimeout(() => void connect(), delay);
       return;
@@ -453,8 +453,11 @@ export function subscribeRealtimeEvents(
         if (socket && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: 'ping' }));
         }
-      }, 25_000);
+      }, 20_000);
       if (hasConnectedOnce && onResync) {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'resync' }));
+        }
         onResync();
       }
       hasConnectedOnce = true;
@@ -481,7 +484,7 @@ export function subscribeRealtimeEvents(
         pingTimer = null;
       }
       if (!closed) {
-        const delay = Math.min(30_000, 2000 * Math.pow(2, attempt));
+        const delay = Math.min(15_000, 600 * Math.pow(2, attempt));
         attempt += 1;
         retryTimer = setTimeout(() => void connect(), delay);
       }

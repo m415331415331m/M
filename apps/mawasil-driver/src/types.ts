@@ -32,6 +32,16 @@ export interface DriverProfile {
   ratingAvg: string;
 }
 
+export interface DriverOrderItem {
+  id: number;
+  productId: number | null;
+  productNameAr: string;
+  productNameEn: string;
+  quantity: number;
+  unitPrice: string;
+  lineTotal: string;
+}
+
 export interface DriverOrderRecord {
   id: number;
   orderNumber: string;
@@ -44,6 +54,21 @@ export interface DriverOrderRecord {
   deliveryLat: number;
   deliveryLng: number;
   notes?: string | null;
+  tipAmount?: number;
+  scheduledSlot?: string | null;
+  tripDistanceKm?: number | null;
+  items?: DriverOrderItem[];
+  customer?: {
+    fullName: string;
+    phone: string;
+  } | null;
+  onTimeGuarantee?: {
+    promisedMinutes: number;
+    promisedAtIso: string;
+    remainingMinutes: number;
+    lateMinutes: number;
+    isLate: boolean;
+  };
   createdAt: string;
   updatedAt: string;
   store?: {
@@ -51,6 +76,7 @@ export interface DriverOrderRecord {
     nameAr: string;
     nameEn: string;
     addressText?: string;
+    phone?: string;
     lat: number;
     lng: number;
   } | null;
@@ -61,12 +87,19 @@ export interface DriverDispatchOffer {
   orderId: number;
   status: string;
   expiresAt?: string;
+  secondsRemaining?: number;
+  pickupDistanceKm?: number | null;
+  tripDistanceKm?: number | null;
+  itemsCount?: number;
+  tipAmount?: number;
+  scheduledSlot?: string | null;
   order?: DriverOrderRecord;
   store?: {
     id: number;
     nameAr: string;
     nameEn: string;
     addressText?: string;
+    phone?: string;
     lat: number;
     lng: number;
   } | null;
@@ -81,15 +114,48 @@ export interface DriverDocumentItem {
   createdAt: string;
 }
 
+export interface DriverDailyMissionTier {
+  targetTrips: number;
+  bonusAmount: number;
+  completed: boolean;
+}
+
+export interface DriverDailyMission {
+  todayTrips: number;
+  currencyCode: string;
+  unlockedBonus: number;
+  nextTargetTrips: number | null;
+  nextBonusAmount: number;
+  progressPercent: number;
+  tiers: DriverDailyMissionTier[];
+}
+
 export interface DriverEarningsSummary {
   totalDeliveries: number;
   totalEarnings: number;
   todayEarnings: number;
+  todayDeliveries?: number;
   weekEarnings: number;
   monthEarnings: number;
   avgDeliveryMinutes: number;
+  codCollectedToday?: number;
+  settledAmount?: number;
+  pendingSettlementAmount?: number;
+  dailyMission?: DriverDailyMission;
   ratingAvg: string;
   recentOrders: DriverOrderRecord[];
+}
+
+export interface DriverSettlementItem {
+  id: number;
+  entityType: string;
+  entityId: number | null;
+  totalGross: string;
+  totalCommission: string;
+  netPayout: string;
+  status: 'PENDING' | 'PAID' | 'REJECTED' | string;
+  paidAt?: string | null;
+  createdAt: string;
 }
 
 export interface OrderMessage {

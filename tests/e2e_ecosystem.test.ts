@@ -30,6 +30,7 @@ import {
   reviews,
   roles,
   sessions,
+  settlements,
   statusHistory,
   stores,
   supportTickets,
@@ -79,6 +80,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
   const createdTicketIds: number[] = [];
   const createdDocIds: number[] = [];
   const createdBackupIds: number[] = [];
+  const createdSettlementIds: number[] = [];
   const createdUploadFiles: string[] = [];
 
   let wsAdmin: WebSocket | null = null;
@@ -1174,6 +1176,109 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       .from(auditLogs)
       .where(eq(auditLogs.actorUserId, custCReg.data.user.id));
     assert.ok(deletedAudit, 'Account deletion must leave an audit_logs entry');
+
+    // 12. Keeta Features & Payout Settlement E2E (Tip Forwarding, Scheduled Slot, On-Time Guarantee Claim, Driver Daily Mission & Payout Approval)
+    const tipQuote = await api<{
+      promisedMinutes: number;
+      pricing: { tipAmount: number; subtotal: number; deliveryFee: number; totalAmount: number; courierEarning: number };
+    }>('/api/public/quote', {
+      method: 'POST',
+      body: {
+        storeId: merchReg.data.store.id,
+        deliveryLat: 15.3547,
+        deliveryLng: 44.2066,
+        tipAmount: 500,
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(tipQuote.status, 200);
+    assert.ok(tipQuote.data.promisedMinutes >= 30);
+    assert.equal(tipQuote.data.pricing.tipAmount, 500);
+    assert.equal(
+      tipQuote.data.pricing.totalAmount,
+      tipQuote.data.pricing.subtotal + tipQuote.data.pricing.deliveryFee + 500,
+    );
+
+    const tipOrderRes = await api<{ order: { id: number; tipAmount?: number; scheduledSlot?: string } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'COD',
+        tipAmount: 500,
+        scheduledSlot: '30-45m',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(tipOrderRes.status, 201);
+    const tipOrderId = tipOrderRes.data.order.id;
+    createdOrderIds.push(tipOrderId);
+
+    // Backdate createdAt by 120 mins to test late On-Time Guarantee claim idempotency
+    await db
+      .update(orders)
+      .set({ createdAt: new Date(Date.now() - 120 * 60000) })
+      .where(eq(orders.id, tipOrderId));
+
+    const detailWithGuarantee = await api<{
+      order: {
+        tipAmount?: number;
+        scheduledSlot?: string;
+        onTimeGuarantee: { isLate: boolean; guaranteeEligible: boolean; compensationAmount: number; claimed: boolean };
+      };
+    }>(`/api/customer/orders/${tipOrderId}`, { token: custAToken });
+    assert.equal(detailWithGuarantee.status, 200);
+    assert.equal(detailWithGuarantee.data.order.tipAmount, 500);
+    assert.equal(detailWithGuarantee.data.order.scheduledSlot, '30-45m');
+    assert.equal(detailWithGuarantee.data.order.onTimeGuarantee.isLate, true);
+    assert.equal(detailWithGuarantee.data.order.onTimeGuarantee.guaranteeEligible, true);
+    assert.equal(detailWithGuarantee.data.order.onTimeGuarantee.claimed, false);
+
+    const claim1 = await api<{ compensationAmount: number; alreadyClaimed?: boolean }>(
+      `/api/customer/orders/${tipOrderId}/guarantee-claim`,
+      { method: 'POST', token: custAToken },
+    );
+    assert.equal(claim1.status, 200);
+    assert.ok(claim1.data.compensationAmount > 0);
+    assert.equal(Boolean(claim1.data.alreadyClaimed), false);
+
+    const claim2 = await api<{ error?: string }>(
+      `/api/customer/orders/${tipOrderId}/guarantee-claim`,
+      { method: 'POST', token: custAToken },
+    );
+    assert.equal(claim2.status, 409, 'Duplicate guarantee claim must be blocked with 409');
+
+    const drvEarn = await api<{
+      todayDeliveries: number;
+      dailyMission: { todayTrips: number; tiers: Array<{ targetTrips: number; bonusAmount: number }> };
+    }>('/api/driver/earnings', { token: drvToken });
+    assert.equal(drvEarn.status, 200);
+    assert.ok(drvEarn.data.todayDeliveries >= 1);
+    assert.equal(drvEarn.data.dailyMission.tiers.length, 3);
+
+    const drvWalBefore = await api<{ wallet: { balance: string } }>('/api/driver/wallet', { token: drvToken });
+    const drvBal = Number(drvWalBefore.data.wallet.balance);
+    if (drvBal >= 100) {
+      const payoutReq = await api<{ settlement: { id: number; status: string } }>('/api/driver/payout-request', {
+        method: 'POST',
+        token: drvToken,
+        body: { amount: 100, method: 'BANK_TRANSFER', accountInfo: 'YE99TEST' },
+      });
+      assert.equal(payoutReq.status, 201);
+      assert.equal(payoutReq.data.settlement.status, 'PENDING');
+      createdSettlementIds.push(payoutReq.data.settlement.id);
+
+      const payoutApprove = await api<{ settlement: { status: string } }>(
+        `/api/admin/finance/settlements/${payoutReq.data.settlement.id}`,
+        { method: 'PATCH', token: adminToken, body: { status: 'PAID' } },
+      );
+      assert.equal(payoutApprove.status, 200);
+      assert.equal(payoutApprove.data.settlement.status, 'PAID');
+
+      const drvWalAfter = await api<{ wallet: { balance: string } }>('/api/driver/wallet', { token: drvToken });
+      assert.equal(Number(drvWalAfter.data.wallet.balance), Number((drvBal - 100).toFixed(2)));
+    }
   } finally {
     wsAdmin?.close();
     wsCustB?.close();
@@ -1190,6 +1295,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     for (const fname of createdUploadFiles) {
       await fs.unlink(path.resolve(process.cwd(), 'uploads', fname)).catch(() => {});
     }
+    if (createdSettlementIds.length > 0) await db.delete(settlements).where(inArray(settlements.id, createdSettlementIds));
     if (createdBackupIds.length > 0) await db.delete(systemBackups).where(inArray(systemBackups.id, createdBackupIds));
     if (createdDocIds.length > 0) await db.delete(documents).where(inArray(documents.id, createdDocIds));
     if (createdTicketIds.length > 0) await db.delete(supportTickets).where(inArray(supportTickets.id, createdTicketIds));

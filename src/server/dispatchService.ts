@@ -19,6 +19,7 @@ import {
   estimatePickupEtaMinutes,
   evaluateDispatchCandidates,
 } from '../core/dispatchEngine.ts';
+import { computeOnTimeGuarantee } from '../core/pricingEngine.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
 import { wsHub } from './wsHub.ts';
@@ -44,6 +45,7 @@ const DEFAULT_DISPATCH_CONFIG: DispatchConfig = {
 const pendingRetryTimers = new Map<number, NodeJS.Timeout>();
 const retryAttemptsByOrder = new Map<number, number>();
 const lastNoDriverAlertAt = new Map<number, number>();
+const lastDelayAlarmAt = new Map<number, number>();
 
 export function clearScheduledDispatchRetries(orderId: number): void {
   const existing = pendingRetryTimers.get(orderId);
@@ -636,6 +638,37 @@ export async function dispatchOrderToNextDriver(
   return created;
 }
 
+export async function dispatchWaitingOrdersForZone(zoneId?: number | null) {
+  const config = await getDispatchConfig();
+  if (config.mode !== 'AUTO') return [];
+
+  const readyRows = await db
+    .select({ id: orders.id, storeId: orders.storeId })
+    .from(orders)
+    .where(and(eq(orders.status, 'READY_FOR_PICKUP'), isNull(orders.driverId)))
+    .orderBy(orders.createdAt)
+    .limit(20);
+
+  if (readyRows.length === 0) return [];
+
+  let targetIds = readyRows.map((r) => r.id);
+  if (zoneId) {
+    const zoneStores = await db
+      .select({ id: stores.id })
+      .from(stores)
+      .where(eq(stores.zoneId, zoneId));
+    const storeIdSet = new Set(zoneStores.map((s) => s.id));
+    targetIds = readyRows.filter((r) => r.storeId && storeIdSet.has(r.storeId)).map((r) => r.id);
+  }
+
+  const dispatched = [];
+  for (const oid of targetIds) {
+    const created = await dispatchOrderToNextDriver(oid);
+    if (created) dispatched.push(created);
+  }
+  return dispatched;
+}
+
 async function notifyDriverOffer(
   driverUserId: number,
   driverId: number,
@@ -938,3 +971,131 @@ export async function getDispatchOverview(focusOrderId?: number) {
     })),
   };
 }
+
+const ACTIVE_DELAY_MONITOR_STATUSES = [
+  'PENDING',
+  'ACCEPTED',
+  'PREPARING',
+  'READY',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+];
+
+export async function sweepOrderDelayAlarms(): Promise<{ alarmedOrderIds: number[] }> {
+  const now = new Date();
+  const activeOrders = await db
+    .select()
+    .from(orders)
+    .where(inArray(orders.status, ACTIVE_DELAY_MONITOR_STATUSES))
+    .orderBy(desc(orders.createdAt))
+    .limit(120);
+
+  if (activeOrders.length === 0) {
+    return { alarmedOrderIds: [] };
+  }
+
+  const storeIds = [...new Set(activeOrders.map((o) => o.storeId).filter((id): id is number => Boolean(id)))];
+  const custIds = [...new Set(activeOrders.map((o) => o.customerId))];
+  const drvIds = [...new Set(activeOrders.map((o) => o.driverId).filter((id): id is number => Boolean(id)))];
+
+  const [storeRows, custRows, drvRows, adminRoles] = await Promise.all([
+    storeIds.length ? db.select().from(stores).where(inArray(stores.id, storeIds)) : Promise.resolve([]),
+    custIds.length ? db.select().from(customers).where(inArray(customers.id, custIds)) : Promise.resolve([]),
+    drvIds.length ? db.select().from(drivers).where(inArray(drivers.id, drvIds)) : Promise.resolve([]),
+    db.select({ id: roles.id }).from(roles).where(inArray(roles.code, ['ADMIN', 'SUPER_ADMIN'])),
+  ]);
+
+  const adminRoleIds = adminRoles.map((r) => r.id);
+  const adminUsers = adminRoleIds.length
+    ? await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(inArray(users.roleId, adminRoleIds), eq(users.isActive, true)))
+    : [];
+
+  const storeMap = new Map(storeRows.map((s) => [s.id, s]));
+  const custMap = new Map(custRows.map((c) => [c.id, c]));
+  const drvMap = new Map(drvRows.map((d) => [d.id, d]));
+  const alarmedOrderIds: number[] = [];
+
+  for (const order of activeOrders) {
+    const store = order.storeId ? storeMap.get(order.storeId) : undefined;
+    const distKm = store
+      ? calculateDistanceKm({ lat: store.lat, lng: store.lng }, { lat: order.deliveryLat, lng: order.deliveryLng })
+      : 3;
+    const guarantee = computeOnTimeGuarantee({
+      createdAt: order.createdAt,
+      prepMinutes: order.prepMinutes,
+      storePrepTimeMins: store?.prepTimeMins,
+      distanceKm: distKm,
+      status: order.status,
+      updatedAt: order.updatedAt,
+      currencyCode: order.currencyCode,
+      now,
+    });
+
+    if (!guarantee.isLate || guarantee.lateMinutes < 5) continue;
+    const lastSent = lastDelayAlarmAt.get(order.id) ?? 0;
+    if (now.getTime() - lastSent < 15 * 60_000) continue;
+    lastDelayAlarmAt.set(order.id, now.getTime());
+    alarmedOrderIds.push(order.id);
+
+    const cust = custMap.get(order.customerId);
+    const drv = order.driverId ? drvMap.get(order.driverId) : undefined;
+    const targetUserIds = [
+      ...(cust?.userId ? [cust.userId] : []),
+      ...(drv?.userId ? [drv.userId] : []),
+      ...adminUsers.map((a) => a.id),
+    ];
+
+    const titleAr = `إنذار تأخر الطلب #${order.orderNumber} (${guarantee.lateMinutes}د)`;
+    const titleEn = `Order Delay Alarm #${order.orderNumber} (+${guarantee.lateMinutes}m)`;
+    const bodyAr = `تجاوز الطلب وقت ضمان الوصول المقدر بـ ${guarantee.lateMinutes} دقيقة — قد يُعزى للزحام أو ضغط التحضير.`;
+    const bodyEn = `Order exceeded promised delivery window by ${guarantee.lateMinutes} mins due to prep or traffic delay.`;
+
+    if (targetUserIds.length > 0) {
+      const uniq = [...new Set(targetUserIds)];
+      await db.insert(notifications).values(
+        uniq.map((uid) => ({
+          userId: uid,
+          titleAr,
+          titleEn,
+          bodyAr,
+          bodyEn,
+          type: 'DELAY_ALARM',
+        })),
+      );
+      void dispatchFcmPushToUsers({
+        userIds: uniq,
+        title: titleAr,
+        body: bodyAr,
+        data: { orderId: order.id, kind: 'DELAY_ALARM' },
+      }).catch(() => {});
+    }
+
+    wsHub.broadcast(
+      'order:delay_alarm',
+      {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        lateMinutes: guarantee.lateMinutes,
+        promisedMinutes: guarantee.promisedMinutes,
+        status: order.status,
+        storeNameAr: store?.nameAr ?? '',
+        storeNameEn: store?.nameEn ?? '',
+        titleAr,
+        titleEn,
+        bodyAr,
+        bodyEn,
+      },
+      {
+        userIds: [...new Set(targetUserIds)],
+        storeId: order.storeId,
+        driverId: order.driverId,
+      },
+    );
+  }
+
+  return { alarmedOrderIds };
+}
+

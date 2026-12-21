@@ -19,6 +19,7 @@ if (Platform.OS !== 'web') {
           lng: latest.coords.longitude,
           heading: latest.coords.heading ?? 0,
           speedKmh: latest.coords.speed ? Math.max(0, Math.round(latest.coords.speed * 3.6)) : 0,
+          accuracyMeters: latest.coords.accuracy ? Math.round(latest.coords.accuracy) : undefined,
           recordedAt: new Date().toISOString(),
         };
 
@@ -48,13 +49,13 @@ export async function startDriverBackgroundLocation(): Promise<boolean> {
   const started = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_GPS_TASK).catch(() => false);
   if (!started) {
     await Location.startLocationUpdatesAsync(BACKGROUND_GPS_TASK, {
-      accuracy: Location.Accuracy.Balanced,
-      timeInterval: 15000,
-      distanceInterval: 30,
+      accuracy: Location.Accuracy.BestForNavigation,
+      timeInterval: 5000,
+      distanceInterval: 10,
       foregroundService: {
-        notificationTitle: 'وِصَال للمندوبين — التتبع الميداني نشط',
-        notificationBody: 'يتم مشاركة موقعك المباشر لاستلام الطلبات وتحديث حالة التوصيل.',
-        notificationColor: '#C59B27',
+        notificationTitle: 'وِصَال للمندوبين — التتبع الميداني عالي الدقة نشط',
+        notificationBody: 'يتم مشاركة موقعك الدقيق لاستلام أقرب الطلبات وتحديث مسار التوصيل.',
+        notificationColor: '#D4AF37',
       },
       pausesUpdatesAutomatically: false,
       showsBackgroundLocationIndicator: true,
