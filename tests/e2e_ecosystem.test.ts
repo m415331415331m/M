@@ -185,15 +185,18 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.data.token;
 
-    // Consolidated portal isolation checks on Super Admin (Customer, Driver, Mobile & Web gates)
+    // Consolidated portal isolation checks on Super Admin (must return generic non-enumerating error)
+    const forbiddenRoleWords = /admin|super_admin|driver|merchant|customer|مسؤول|إدارة|مندوب|سائق|تاجر|عميل/i;
     for (const portal of ['CUSTOMER_APP', 'DRIVER_APP', 'MOBILE'] as const) {
-      const adminMobAttempt = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
+      const adminMobAttempt = await api<{ errorCode?: string; error?: string; errorAr?: string }>('/api/auth/login', {
         method: 'POST',
         body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: portal },
       });
       assert.equal(adminMobAttempt.status, 403, `Management role must be rejected by ${portal} login gate`);
-      assert.equal(adminMobAttempt.data.errorCode, 'ADMIN_ACCOUNT_DESKTOP_ONLY');
-      assert.ok(adminMobAttempt.data.errorAr?.includes('للمسؤول'));
+      assert.equal(adminMobAttempt.data.errorCode, 'PORTAL_ROLE_MISMATCH');
+      assert.equal(adminMobAttempt.data.errorAr, 'هذا الحساب ليس من نفس النوع المخصص لهذه البوابة.');
+      assert.equal(forbiddenRoleWords.test(adminMobAttempt.data.errorAr || ''), false);
+      assert.equal(forbiddenRoleWords.test(adminMobAttempt.data.error || ''), false);
     }
 
     assert.equal(
@@ -368,12 +371,13 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(bioLoginRes.status, 200, 'Biometric quick sign-in in Customer App must succeed');
     assert.equal(bioLoginRes.data.user.id, custAReg.data.user.id);
 
-    const bioWrongAppRes = await api<{ errorCode?: string }>('/api/auth/biometric/login', {
+    const bioWrongAppRes = await api<{ errorCode?: string; error?: string; errorAr?: string }>('/api/auth/biometric/login', {
       method: 'POST',
       body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'DRIVER_APP' },
     });
     assert.equal(bioWrongAppRes.status, 403, 'Customer biometric credential must be rejected in Driver App');
-    assert.equal(bioWrongAppRes.data.errorCode, 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY');
+    assert.equal(bioWrongAppRes.data.errorCode, 'PORTAL_ROLE_MISMATCH');
+    assert.equal(bioWrongAppRes.data.errorAr, 'هذا الحساب ليس من نفس النوع المخصص لهذه البوابة.');
 
     const bioResetRes = await api<{ ok: boolean; token: string }>('/api/auth/biometric/reset-password', {
       method: 'POST',
@@ -513,12 +517,13 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'CUSTOMER_APP' } })).status,
       200,
     );
-    const custInDrvApp = await api<{ errorCode?: string }>('/api/auth/login', {
+    const custInDrvApp = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
       method: 'POST',
       body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'DRIVER_APP' },
     });
     assert.equal(custInDrvApp.status, 403, 'Customer MUST be rejected by separated Driver App');
-    assert.equal(custInDrvApp.data.errorCode, 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY');
+    assert.equal(custInDrvApp.data.errorCode, 'PORTAL_ROLE_MISMATCH');
+    assert.equal(custInDrvApp.data.errorAr, 'هذا الحساب ليس من نفس النوع المخصص لهذه البوابة.');
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'WEB' } })).status,
       200,
@@ -648,12 +653,13 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DRIVER_APP' } })).status,
       200,
     );
-    const drvInCustApp = await api<{ errorCode?: string }>('/api/auth/login', {
+    const drvInCustApp = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
       method: 'POST',
       body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'CUSTOMER_APP' },
     });
     assert.equal(drvInCustApp.status, 403, 'Driver MUST be rejected by separated Customer App');
-    assert.equal(drvInCustApp.data.errorCode, 'DRIVER_ACCOUNT_DRIVER_APP_ONLY');
+    assert.equal(drvInCustApp.data.errorCode, 'PORTAL_ROLE_MISMATCH');
+    assert.equal(drvInCustApp.data.errorAr, 'هذا الحساب ليس من نفس النوع المخصص لهذه البوابة.');
     assert.equal(
       (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DESKTOP' } })).status,
       403,

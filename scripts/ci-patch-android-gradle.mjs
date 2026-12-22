@@ -16,6 +16,12 @@ const extraProps = [
   'android.enablePngCrunchInReleaseBuilds=true',
   'reactNativeArchitectures=armeabi-v7a,arm64-v8a',
   'org.gradle.daemon=false',
+  'org.gradle.parallel=false',
+  'org.gradle.workers.max=2',
+  'systemProp.org.gradle.internal.http.connectionTimeout=120000',
+  'systemProp.org.gradle.internal.http.socketTimeout=120000',
+  'systemProp.org.gradle.internal.repository.max.retries=5',
+  'systemProp.org.gradle.internal.repository.initial.backoff=2000',
 ];
 
 for (const prop of extraProps) {
@@ -24,6 +30,18 @@ for (const prop of extraProps) {
   gp = rx.test(gp) ? gp.replace(rx, prop) : `${gp}\n${prop}`;
 }
 fs.writeFileSync(gpPath, `${gp.trimEnd()}\n`, 'utf8');
+
+// Audit settings.gradle & root build.gradle for duplicate Maven repository entries
+for (const rel of ['android/settings.gradle', 'android/build.gradle']) {
+  const full = path.join(cwd, rel);
+  if (!fs.existsSync(full)) continue;
+  const content = fs.readFileSync(full, 'utf8');
+  const mavenCentralCount = (content.match(/\bmavenCentral\s*\(\s*\)/g) || []).length;
+  const googleCount = (content.match(/\bgoogle\s*\(\s*\)/g) || []).length;
+  if (mavenCentralCount > 2 || googleCount > 2) {
+    console.warn(`[Gradle Audit] Note: ${rel} declares google()=${googleCount}, mavenCentral()=${mavenCentralCount}`);
+  }
+}
 
 const bgPath = path.join(cwd, 'android', 'app', 'build.gradle');
 let bg = fs.readFileSync(bgPath, 'utf8');

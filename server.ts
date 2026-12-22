@@ -57,11 +57,12 @@ async function startServer() {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
-  const authLimiter = rateLimit(40, 60_000, 'auth');
-  app.use('/api/auth/login', authLimiter);
-  app.use('/api/auth/register', authLimiter);
-  app.use('/api/auth/forgot-password', authLimiter);
-  app.use('/api/auth/biometric/login', authLimiter);
+  const loginLimiter = rateLimit(120, 60_000, 'auth-login');
+  const authWriteLimiter = rateLimit(40, 60_000, 'auth-write');
+  app.use('/api/auth/login', loginLimiter);
+  app.use('/api/auth/biometric/login', loginLimiter);
+  app.use('/api/auth/register', authWriteLimiter);
+  app.use('/api/auth/forgot-password', authWriteLimiter);
   app.use('/api', rateLimit(300, 60_000, 'api'), createApiRouter());
 
   wsHub.attach(server);

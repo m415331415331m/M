@@ -336,6 +336,7 @@ export function CustomerWebsiteApp() {
   const [resetForm, setResetForm] = useState({ email: '', token: '', newPassword: '' });
   const [resetRequestedMsg, setResetRequestedMsg] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
   const [reorderPreview, setReorderPreview] = useState<{
@@ -805,19 +806,25 @@ export function CustomerWebsiteApp() {
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setAuthError('');
+    setAuthSubmitting(true);
     try {
-      if (authMode === 'login') {
+      const activeMode = view === 'register' ? 'register' : view === 'login' ? 'login' : authMode;
+      if (activeMode === 'login') {
+        setInMemoryToken(null);
         const res = await apiRequest<{ token: string; user: AuthUserDto }>('/api/auth/login', {
           method: 'POST',
-          body: { email: authForm.email, password: authForm.password, expectedPortal: 'WEB' },
+          body: { email: authForm.email.trim(), password: authForm.password, expectedPortal: 'WEB' },
         });
+        if (!res?.token) throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مجدداً.', 'Unable to complete sign in right now.'));
         setInMemoryToken(res.token);
       } else {
+        setInMemoryToken(null);
         const res = await apiRequest<{ token: string; user: AuthUserDto }>('/api/auth/register', {
           method: 'POST',
           body: {
-            email: authForm.email,
+            email: authForm.email.trim(),
             password: authForm.password,
             fullName: authForm.fullName,
             phone: authForm.phone,
@@ -825,32 +832,50 @@ export function CustomerWebsiteApp() {
             preferredLang: lang,
           },
         });
+        if (!res?.token) throw new Error(t('تعذر إنشاء الحساب حالياً، يرجى المحاولة مجدداً.', 'Unable to create account right now.'));
         setInMemoryToken(res.token);
       }
       setAuthModalOpen(false);
       await loadSession();
       if (view === 'login' || view === 'register' || view === 'forgot-password') navigate('/', 'home');
     } catch (err) {
-      setAuthError((err as Error).message);
+      setInMemoryToken(null);
+      setAuthError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر إتمام العملية، يرجى المحاولة مرة أخرى.', 'Unable to complete request. Please try again.'),
+      );
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
   const handleGoogleLogin = async () => {
+    if (authSubmitting) return;
     setAuthError('');
+    setAuthSubmitting(true);
     try {
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(firebaseAuth, provider);
       const idToken = await cred.user.getIdToken();
       const res = await apiRequest<{ token: string }>('/api/auth/firebase', {
         method: 'POST',
-        body: { idToken },
+        body: { idToken, expectedPortal: 'WEB' },
       });
+      if (!res?.token) throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مجدداً.', 'Unable to complete sign in right now.'));
       setInMemoryToken(res.token);
       setAuthModalOpen(false);
       await loadSession();
       if (view === 'login' || view === 'register' || view === 'forgot-password') navigate('/', 'home');
     } catch (err) {
-      setAuthError((err as Error).message);
+      setInMemoryToken(null);
+      setAuthError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر تسجيل الدخول عبر Google، يرجى المحاولة مرة أخرى.', 'Unable to sign in with Google. Please try again.'),
+      );
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
@@ -3328,7 +3353,7 @@ export function CustomerWebsiteApp() {
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={view === 'register' ? 6 : undefined}
                 value={authForm.password}
                 onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
                 placeholder={t('كلمة المرور', 'Password')}
@@ -3336,10 +3361,15 @@ export function CustomerWebsiteApp() {
               />
               <button
                 type="submit"
+                disabled={authSubmitting}
                 onClick={() => setAuthMode(view === 'register' ? 'register' : 'login')}
-                className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 transition-opacity cursor-pointer"
+                className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 disabled:opacity-60 transition-opacity cursor-pointer"
               >
-                {view === 'login' ? t('تسجيل الدخول', 'Sign In') : t('إنشاء الحساب', 'Create Account')}
+                {authSubmitting
+                  ? t('جاري التحقق...', 'Verifying...')
+                  : view === 'login'
+                    ? t('تسجيل الدخول', 'Sign In')
+                    : t('إنشاء الحساب', 'Create Account')}
               </button>
             </form>
             <button
@@ -4568,14 +4598,22 @@ export function CustomerWebsiteApp() {
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={authMode === 'register' ? 6 : undefined}
                 value={authForm.password}
                 onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
                 placeholder={t('كلمة المرور', 'Password')}
                 className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
-              <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
-                {authMode === 'login' ? t('دخول', 'Sign In') : t('إنشاء الحساب', 'Register')}
+              <button
+                type="submit"
+                disabled={authSubmitting}
+                className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm disabled:opacity-60 cursor-pointer"
+              >
+                {authSubmitting
+                  ? t('جاري التحقق...', 'Verifying...')
+                  : authMode === 'login'
+                    ? t('دخول', 'Sign In')
+                    : t('إنشاء الحساب', 'Register')}
               </button>
             </form>
 

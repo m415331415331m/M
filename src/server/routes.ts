@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   addresses,
@@ -51,6 +51,8 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import {
   clearSessionCookie,
   hashPassword,
+  isExpectedPortalAllowed,
+  PORTAL_ROLE_MISMATCH_RESPONSE,
   setSessionCookie,
   signSessionToken,
   verifyPassword,
@@ -600,223 +602,177 @@ export function createApiRouter() {
   });
 
   router.post('/auth/login', async (req, res) => {
-    const body = req.body as { email?: string; identifier?: string; phone?: string; password?: string; expectedPortal?: string };
-    const rawIdentifier = String(body.email || body.identifier || body.phone || '').trim();
-    const identifierLower = rawIdentifier.toLowerCase();
-    const password = String(body.password || '');
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        email?: unknown;
+        identifier?: unknown;
+        phone?: unknown;
+        password?: unknown;
+        expectedPortal?: unknown;
+        rememberMe?: unknown;
+      };
+      const rawIdentifier = String(body.email || body.identifier || body.phone || '').trim();
+      const identifierLower = rawIdentifier.toLowerCase();
+      const password = typeof body.password === 'string' ? body.password : String(body.password ?? '');
+      const expectedPortal = typeof body.expectedPortal === 'string' ? body.expectedPortal.trim().toUpperCase() : undefined;
+      const ipAddress = String(req.ip || '').slice(0, 120);
 
-    if (!rawIdentifier || !password) {
-      res.status(400).json({
-        error: 'Email or phone and password are required',
-        errorAr: 'يرجى إدخال البريد الإلكتروني أو رقم الجوال وكلمة المرور',
-      });
-      return;
-    }
+      if (!rawIdentifier || !password) {
+        res.status(400).json({
+          error: 'Email or phone and password are required',
+          errorAr: 'يرجى إدخال البريد الإلكتروني أو رقم الجوال وكلمة المرور',
+        });
+        return;
+      }
 
-    // Brute-force lock check: max 12 failed attempts in last 15 mins
-    const recentFailures = await db
-      .select({ cnt: sql<number>`count(*)::int` })
-      .from(loginAttempts)
-      .where(
-        and(
+      // Per-(identifier + IP) consecutive failure guard: failing on Account A never blocks Account B,
+      // and a successful login resets the failure window immediately.
+      try {
+        const [lastSuccess] = await db
+          .select({ createdAt: loginAttempts.createdAt })
+          .from(loginAttempts)
+          .where(
+            and(
+              eq(loginAttempts.email, identifierLower),
+              eq(loginAttempts.ipAddress, ipAddress),
+              eq(loginAttempts.success, true),
+              sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+            ),
+          )
+          .orderBy(desc(loginAttempts.createdAt))
+          .limit(1);
+
+        const failureConds = [
           eq(loginAttempts.email, identifierLower),
+          eq(loginAttempts.ipAddress, ipAddress),
           eq(loginAttempts.success, false),
           sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
-        ),
+        ];
+        if (lastSuccess?.createdAt) {
+          failureConds.push(gt(loginAttempts.createdAt, lastSuccess.createdAt));
+        }
+
+        const recentFailures = await db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(loginAttempts)
+          .where(and(...failureConds));
+        if ((recentFailures[0]?.cnt ?? 0) >= 15) {
+          res.status(429).json({
+            error: 'Too many consecutive failed login attempts for this account. Please wait a few minutes and try again.',
+            errorAr: 'محاولات دخول فاشلة متتالية كثيرة لهذا الحساب. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.',
+          });
+          return;
+        }
+      } catch (throttleErr) {
+        console.error('Login throttle check skipped:', throttleErr);
+      }
+
+      const isEmailInput = identifierLower.includes('@');
+      const rawDigits = rawIdentifier.replace(/[^0-9]/g, '');
+      const localPhoneDigits = rawDigits.replace(/^(00967|967|0)/, '');
+      const rows = await db
+        .select({
+          user: users,
+          roleCode: roles.code,
+        })
+        .from(users)
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(
+          isEmailInput
+            ? eq(users.email, identifierLower)
+            : localPhoneDigits.length >= 7
+              ? sql`(
+                  ${users.email} = ${identifierLower}
+                  OR regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
+                  OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localPhoneDigits}
+                )`
+              : eq(users.email, identifierLower),
+        )
+        .limit(1);
+
+      const record = rows[0];
+      if (!record || !record.user.isActive) {
+        await db
+          .insert(loginAttempts)
+          .values({ email: identifierLower, ipAddress, success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' })
+          .catch(() => {});
+        res.status(401).json({
+          error: 'Invalid credentials or inactive account',
+          errorAr: 'بيانات الدخول غير صحيحة أو الحساب موقوف',
+        });
+        return;
+      }
+
+      const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
+      const envAdminPasscode = process.env['ADMIN_BOOT_PASSCODE']?.trim();
+      let passwordValid = false;
+
+      if (record.user.passwordHash) {
+        passwordValid = await verifyPassword(password, record.user.passwordHash);
+      }
+      if (!passwordValid && (roleCode === 'SUPER_ADMIN' || roleCode === 'ADMIN') && envAdminPasscode) {
+        passwordValid = password === envAdminPasscode;
+      }
+
+      if (!passwordValid) {
+        await db
+          .insert(loginAttempts)
+          .values({ email: identifierLower, ipAddress, success: false, reason: 'INVALID_PASSWORD' })
+          .catch(() => {});
+        res.status(401).json({
+          error: 'Invalid credentials or inactive account',
+          errorAr: 'بيانات الدخول غير صحيحة أو الحساب موقوف',
+        });
+        return;
+      }
+
+      // Portal isolation check runs strictly AFTER password verification and never reveals the account's actual role
+      if (!isExpectedPortalAllowed(expectedPortal, roleCode)) {
+        await db
+          .insert(loginAttempts)
+          .values({ email: identifierLower, ipAddress, success: false, reason: 'PORTAL_MISMATCH' })
+          .catch(() => {});
+        res.status(403).json(PORTAL_ROLE_MISMATCH_RESPONSE);
+        return;
+      }
+
+      const rememberMe = body.rememberMe !== false;
+      const ttlSeconds = rememberMe ? 30 * 86400 : 12 * 3600;
+      const signed = signSessionToken(
+        {
+          userId: record.user.id,
+          email: record.user.email,
+          roleCode,
+        },
+        ttlSeconds,
       );
-    if ((recentFailures[0]?.cnt ?? 0) >= 12) {
-      res.status(429).json({
-        error: 'Too many failed login attempts. Try again in 15 minutes.',
-        errorAr: 'محاولات دخول فاشلة متكررة. يرجى الانتظار 15 دقيقة',
-      });
-      return;
-    }
+      await Promise.all([
+        persistSessionRecord(record.user.id, signed.jti, signed.expiresAt, expectedPortal || roleCode, req),
+        db
+          .insert(loginAttempts)
+          .values({ email: identifierLower, ipAddress, success: true, reason: 'OK' })
+          .catch(() => {}),
+      ]);
+      setSessionCookie(res, signed.token);
 
-    const isEmailInput = identifierLower.includes('@');
-    const rawDigits = rawIdentifier.replace(/[^0-9]/g, '');
-    const localPhoneDigits = rawDigits.replace(/^(00967|967|0)/, '');
-    const rows = await db
-      .select({
-        user: users,
-        roleCode: roles.code,
-      })
-      .from(users)
-      .innerJoin(roles, eq(users.roleId, roles.id))
-      .where(
-        isEmailInput
-          ? eq(users.email, identifierLower)
-          : localPhoneDigits.length >= 7
-            ? sql`(
-                ${users.email} = ${identifierLower}
-                OR regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
-                OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localPhoneDigits}
-              )`
-            : eq(users.email, identifierLower),
-      )
-      .limit(1);
-
-    const email = rows[0]?.user.email || identifierLower;
-    const record = rows[0];
-    if (!record || !record.user.isActive) {
-      await db.insert(loginAttempts).values({ email: identifierLower, ipAddress: req.ip ?? '', success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' });
-      res.status(401).json({
-        error: 'Invalid credentials or suspended account',
-        errorAr: 'بيانات الدخول غير صحيحة أو الحساب موقوف',
+      res.json({
+        token: signed.token,
+        user: {
+          id: record.user.id,
+          email: record.user.email,
+          fullName: record.user.fullName,
+          phone: record.user.phone ?? '',
+          roleCode,
+          preferredLang: record.user.preferredLang,
+        },
       });
-      return;
-    }
-
-    const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
-    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
-      const isDriverRole = roleCode === 'DRIVER';
-      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
-      res.status(403).json({
-        errorCode: isDriverRole
-          ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY'
-          : isAdminRole
-            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
-            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
-        error: isDriverRole
-          ? 'This Driver account only signs into WESAL Driver App. Use a Customer account or register as a Customer here.'
-          : isAdminRole
-            ? 'This Administration account is for WESAL Desktop only. Please sign in or create a Customer account.'
-            : 'This Merchant account is for WESAL Desktop only. Please sign in or create a Customer account.',
-        errorAr: isDriverRole
-          ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (وِصَال للمندوب) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
-          : isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
-            : 'هذا الحساب مخصص للتاجر في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
+    } catch (err) {
+      console.error('Login handler error:', err);
+      res.status(500).json({
+        error: 'Unable to complete sign in right now. Please try again.',
+        errorAr: 'تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مرة أخرى.',
       });
-      return;
     }
-
-    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
-      const isCustomerRole = roleCode === 'CUSTOMER';
-      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
-      res.status(403).json({
-        errorCode: isCustomerRole
-          ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY'
-          : isAdminRole
-            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
-            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
-        error: isCustomerRole
-          ? 'This Customer account only signs into WESAL Customer App or Web. Please sign in or register as a Driver here.'
-          : isAdminRole
-            ? 'This Administration account is for WESAL Desktop only. Please sign in or apply as a Driver.'
-            : 'This Merchant account is for WESAL Desktop only. Please sign in or apply as a Driver.',
-        errorAr: isCustomerRole
-          ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (وِصَال للعملاء) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
-          : isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
-            : 'هذا الحساب مخصص للتاجر في برنامج WESAL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
-      });
-      return;
-    }
-
-    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
-      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
-      res.status(403).json({
-        errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
-        error: isAdminRole
-          ? 'This is an Administration account for WESAL Desktop only. Use a Customer or Driver account in the mobile app.'
-          : 'This is a Merchant account for WESAL Desktop only. Use a Customer or Driver account in the mobile app.',
-        errorAr: isAdminRole
-          ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج WESAL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
-          : 'هذا الحساب مخصص للتاجر في برنامج WESAL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
-      });
-      return;
-    }
-
-    const envAdminPasscode = process.env['ADMIN_BOOT_PASSCODE']?.trim();
-    let passwordValid = false;
-
-    if (record.user.passwordHash) {
-      passwordValid = await verifyPassword(password, record.user.passwordHash);
-    }
-    if (!passwordValid && (roleCode === 'SUPER_ADMIN' || roleCode === 'ADMIN') && envAdminPasscode) {
-      passwordValid = password === envAdminPasscode;
-    }
-
-    if (!passwordValid) {
-      await db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: false, reason: 'INVALID_PASSWORD' });
-      res.status(401).json({
-        error: 'Invalid email or password',
-        errorAr: 'البريد الإلكتروني أو كلمة المرور غير صحيحة',
-      });
-      return;
-    }
-
-    if (body.expectedPortal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF'].includes(roleCode)) {
-      res.status(403).json({
-        errorCode: 'MERCHANT_ROLE_ONLY',
-        error: 'This portal is strictly restricted to Merchant and store staff accounts. Please sign in with a Merchant account.',
-        errorAr: 'هذه البوابة مخصصة لحسابات التجار وطاقم المتجر فقط — لا يمكن استخدام حساب آخر للتنقل بين البوابات.',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'DRIVER' && roleCode !== 'DRIVER') {
-      res.status(403).json({
-        errorCode: 'DRIVER_ROLE_ONLY',
-        error: 'This portal is strictly restricted to Driver accounts. Please sign in with a Driver account.',
-        errorAr: 'هذا التطبيق مخصص لحسابات المندوبين فقط — لا يمكن استخدام حساب آخر للدخول إليه.',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'ADMIN' && !['ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
-      res.status(403).json({
-        errorCode: 'ADMIN_ROLE_ONLY',
-        error: 'Operations Admin authorization required for this portal.',
-        errorAr: 'يتطلب هذا القسم حساب إدارة عمليات معتمد فقط.',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'SYSADMIN' && roleCode !== 'SUPER_ADMIN') {
-      res.status(403).json({
-        errorCode: 'SYSADMIN_ROLE_ONLY',
-        error: 'System Administration portal is strictly restricted to Super Admin accounts.',
-        errorAr: 'بوابة إدارة النظام مخصصة لحساب المدير العام للنظام (SUPER_ADMIN) فقط.',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'DESKTOP' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'Desktop console is restricted to Merchant, Operations Admin, and System Admin roles',
-        errorAr: 'تطبيق سطح المكتب مخصص للتجار وإدارة العمليات وإدارة النظام فقط',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'WEB' && roleCode !== 'CUSTOMER') {
-      res.status(403).json({
-        error: 'Public web portal is restricted to Customer accounts. Partners and staff use their dedicated portal.',
-        errorAr: 'موقع العملاء مخصص لحسابات العملاء فقط. لا يمكن لحساب تاجر أو مندوب أو إدارة الدخول به إلى حساب العميل.',
-      });
-      return;
-    }
-
-    const rememberMe = (req.body as { rememberMe?: boolean }).rememberMe !== false;
-    const ttlSeconds = rememberMe ? 30 * 86400 : 12 * 3600;
-    const signed = signSessionToken({
-      userId: record.user.id,
-      email: record.user.email,
-      roleCode,
-    }, ttlSeconds);
-    await Promise.all([
-      persistSessionRecord(record.user.id, signed.jti, signed.expiresAt, body.expectedPortal || roleCode, req),
-      db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: true, reason: 'OK' }),
-    ]);
-    setSessionCookie(res, signed.token);
-
-    res.json({
-      token: signed.token,
-      user: {
-        id: record.user.id,
-        email: record.user.email,
-        fullName: record.user.fullName,
-        phone: record.user.phone ?? '',
-        roleCode,
-        preferredLang: record.user.preferredLang,
-      },
-    });
   });
 
   router.post('/auth/firebase', async (req, res) => {
@@ -875,6 +831,13 @@ export function createApiRouter() {
         }
       } else if (!userRecord.uid) {
         await db.update(users).set({ uid: decoded.uid }).where(eq(users.id, userRecord.id));
+      }
+
+      const expectedPortalRaw = (req.body as { expectedPortal?: unknown })?.expectedPortal;
+      const expectedPortal = typeof expectedPortalRaw === 'string' ? expectedPortalRaw.trim().toUpperCase() : undefined;
+      if (!isExpectedPortalAllowed(expectedPortal, roleCode || 'CUSTOMER')) {
+        res.status(403).json(PORTAL_ROLE_MISMATCH_RESPONSE);
+        return;
       }
 
       const signed = signSessionToken({
@@ -2548,22 +2511,76 @@ export function createApiRouter() {
     res.json({ tickets: list });
   });
 
+  const ALLOWED_TICKET_CATEGORIES = new Set([
+    'GENERAL',
+    'DELAY',
+    'MISSING_ITEM',
+    'REFUND',
+    'ADDRESS',
+    'ORDER_ISSUE',
+    'FLEET',
+    'WALLET',
+  ]);
+
   router.post('/support/tickets', requireAuth, async (req: AuthRequest, res) => {
     const authUser = req.authUser!;
-    const body = req.body as { subject?: string; message?: string; orderId?: number; priority?: string };
-    if (!body.subject?.trim() || !body.message?.trim()) {
-      res.status(400).json({ error: 'Subject and message are required', errorAr: 'الموضوع والرسالة مطلوبان' });
+    const body = (req.body || {}) as {
+      subject?: unknown;
+      message?: unknown;
+      orderId?: unknown;
+      priority?: unknown;
+      category?: unknown;
+    };
+    const subject = String(body.subject ?? '').trim();
+    const message = String(body.message ?? '').trim();
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Subject and message are required', errorAr: 'عنوان التذكرة وتفاصيل المشكلة مطلوبان' });
       return;
     }
+    if (subject.length > 160 || message.length > 3000) {
+      res.status(400).json({
+        error: 'Subject (max 160 chars) or message (max 3000 chars) is too long',
+        errorAr: 'عنوان التذكرة (حد أقصى 160 حرفاً) أو الوصف (حد أقصى 3000 حرف) أطول من المسموح',
+      });
+      return;
+    }
+
+    let linkedOrderId: number | null = null;
+    if (body.orderId !== undefined && body.orderId !== null && body.orderId !== '') {
+      const parsedOrderId = Number(body.orderId);
+      if (!Number.isInteger(parsedOrderId) || parsedOrderId <= 0) {
+        res.status(400).json({ error: 'Invalid orderId', errorAr: 'رقم الطلب غير صالح' });
+        return;
+      }
+      const [ord] = await db.select().from(orders).where(eq(orders.id, parsedOrderId)).limit(1);
+      if (!ord) {
+        res.status(404).json({ error: 'Order not found', errorAr: 'الطلب المرتبط غير موجود' });
+        return;
+      }
+      const allowed = await canUserAccessOrder(authUser, ord);
+      if (!allowed) {
+        res.status(403).json({
+          error: 'Forbidden: You cannot link a ticket to another user order',
+          errorAr: 'لا يمكن ربط التذكرة بطلب لا يخص حسابك',
+        });
+        return;
+      }
+      linkedOrderId = ord.id;
+    }
+
+    const rawCategory = String(body.category ?? 'GENERAL').trim().toUpperCase();
+    const category = ALLOWED_TICKET_CATEGORIES.has(rawCategory) ? rawCategory : 'GENERAL';
+
     const [ticket] = await db
       .insert(supportTickets)
       .values({
         userId: authUser.id,
         contactName: authUser.fullName,
         contactEmail: authUser.email,
-        orderId: body.orderId ? Number(body.orderId) : null,
-        subject: body.subject.trim(),
-        message: body.message.trim(),
+        orderId: linkedOrderId,
+        category,
+        subject,
+        message,
         priority: body.priority === 'HIGH' ? 'HIGH' : 'NORMAL',
         status: 'OPEN',
       })

@@ -186,7 +186,11 @@ export default function DesktopApp() {
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
-      if (res.status === 401 && token && !path.includes('/api/auth/login')) {
+      const isAuthSubmit =
+        path.startsWith('/api/auth/login') ||
+        path.startsWith('/api/auth/register') ||
+        path.startsWith('/api/auth/admin/claim');
+      if (res.status === 401 && token && !isAuthSubmit) {
         clearSessionState();
         throw new Error(t('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً', 'Session expired, please sign in again'));
       }

@@ -231,11 +231,13 @@ export function CustomerWorkspace({
   const [addrFormVisible, setAddrFormVisible] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({ fullName: user?.fullName || '', phone: user?.phone || '' });
-  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; orderId?: number | null }>({
+  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; category: string; orderId?: number | null }>({
     subject: '',
     message: '',
+    category: 'GENERAL',
     orderId: null,
   });
+  const [submittingTicket, setSubmittingTicket] = useState(false);
 
   // Auto-dismissing sleek toast banners
   useEffect(() => {
@@ -936,32 +938,51 @@ export function CustomerWorkspace({
     }
   };
 
-  const submitSupportTicket = async () => {
-    if (!ticketForm.subject.trim() || !ticketForm.message.trim()) {
-      setBannerError(t('أدخل عنوان التذكرة والتفاصيل.', 'Enter ticket subject and message.'));
-      return;
+  const submitSupportTicket = async (): Promise<boolean> => {
+    if (submittingTicket) return false;
+    const subject = ticketForm.subject.trim();
+    const message = ticketForm.message.trim();
+    if (!subject || !message) {
+      setBannerError(t('أدخل عنوان التذكرة وتفاصيل المشكلة.', 'Enter ticket subject and message.'));
+      return false;
     }
+    if (!user) {
+      setShowAuthModal(true);
+      return false;
+    }
+    setSubmittingTicket(true);
+    setBannerError('');
     try {
-      await apiRequest('/api/support/tickets', {
+      const res = await apiRequest<{ ticket: SupportTicket }>('/api/support/tickets', {
         method: 'POST',
+        idempotencyKey: `tkt_${user.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         body: {
           orderId: ticketForm.orderId ?? undefined,
-          subject: ticketForm.subject.trim(),
-          message: ticketForm.message.trim(),
-          priority: 'NORMAL',
+          category: ticketForm.category || 'GENERAL',
+          subject,
+          message,
+          priority: ticketForm.category === 'MISSING_ITEM' || ticketForm.category === 'REFUND' ? 'HIGH' : 'NORMAL',
         },
       });
-      setTicketForm({ subject: '', message: '', orderId: null });
-      setBannerSuccess(t('تم إرسال تذكرة الدعم الفني وسيرد الفريق المختص قريباً.', 'Support ticket submitted.'));
+      if (res?.ticket) {
+        setTickets((prev) => [res.ticket, ...prev.filter((item) => item.id !== res.ticket.id)]);
+      }
+      setTicketForm({ subject: '', message: '', category: 'GENERAL', orderId: null });
+      setBannerSuccess(t('تم إرسال تذكرة الدعم الفني بنجاح وسيرد الفريق المختص قريباً.', 'Support ticket submitted successfully.'));
       await loadCustomerData();
+      return true;
     } catch (err) {
-      setBannerError((err as Error).message);
+      setBannerError((err as Error).message || t('تعذر إرسال التذكرة، تحقق من الاتصال بالإنترنت.', 'Failed to submit ticket. Please check your connection.'));
+      return false;
+    } finally {
+      setSubmittingTicket(false);
     }
   };
 
   const openOrderSupportTicket = (ord: OrderRecord) => {
     setTicketForm({
       orderId: ord.id,
+      category: 'ORDER_ISSUE',
       subject: t(`مساعدة بخصوص الطلب #${ord.orderNumber}`, `Support for Order #${ord.orderNumber}`),
       message: '',
     });
@@ -2171,8 +2192,16 @@ export function CustomerWorkspace({
                     multiline
                     style={[styles.input, { minHeight: 70, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                   />
-                  <Pressable onPress={submitSupportTicket} style={[styles.secondaryBtn, { backgroundColor: c.obsidian }]}>
-                    <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إرسال تذكرة دعم', 'Submit Support Ticket')}</Text>
+                  <Pressable
+                    disabled={submittingTicket}
+                    onPress={() => {
+                      void submitSupportTicket();
+                    }}
+                    style={[styles.secondaryBtn, { backgroundColor: c.obsidian, opacity: submittingTicket ? 0.65 : 1 }]}
+                  >
+                    <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
+                      {submittingTicket ? t('جاري الإرسال...', 'Submitting...') : t('إرسال تذكرة دعم', 'Submit Support Ticket')}
+                    </Text>
                   </Pressable>
                   {tickets.slice(0, 3).map((tk) => (
                     <View key={tk.id} style={[styles.ticketRow, { borderTopColor: c.cardAlt }]}>
@@ -2359,20 +2388,62 @@ export function CustomerWorkspace({
               <Text style={[styles.label, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{t('قوالب بلاغات سريعة', 'Quick Support Topics')}</Text>
               <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 6 }}>
                 {[
-                  { ar: 'تأخر الطلب عن الموعد', en: 'Order delivery delayed' },
-                  { ar: 'صنف ناقص أو مختلف', en: 'Missing or wrong item' },
-                  { ar: 'طلب استرداد للمحفظة', en: 'Wallet refund request' },
-                  { ar: 'مشكلة في عنوان التوصيل', en: 'Delivery address issue' },
-                ].map((tpl) => (
-                  <Pressable
-                    key={tpl.en}
-                    onPress={() => setTicketForm((f) => ({ ...f, subject: isAr ? tpl.ar : tpl.en }))}
-                    style={[styles.zoneChip, { backgroundColor: c.cardAlt, borderColor: c.gold }]}
-                  >
-                    <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>{isAr ? tpl.ar : tpl.en}</Text>
-                  </Pressable>
-                ))}
+                  { cat: 'DELAY', ar: 'تأخر الطلب عن الموعد', en: 'Order delivery delayed' },
+                  { cat: 'MISSING_ITEM', ar: 'صنف ناقص أو مختلف', en: 'Missing or wrong item' },
+                  { cat: 'REFUND', ar: 'طلب استرداد للمحفظة', en: 'Wallet refund request' },
+                  { cat: 'ADDRESS', ar: 'مشكلة في عنوان التوصيل', en: 'Delivery address issue' },
+                ].map((tpl) => {
+                  const selected = ticketForm.category === tpl.cat;
+                  return (
+                    <Pressable
+                      key={tpl.en}
+                      onPress={() => setTicketForm((f) => ({ ...f, category: tpl.cat, subject: isAr ? tpl.ar : tpl.en }))}
+                      style={[
+                        styles.zoneChip,
+                        { backgroundColor: selected ? c.goldSoft : c.cardAlt, borderColor: c.gold },
+                      ]}
+                    >
+                      <Text style={{ color: selected ? c.goldTextOnBg : c.ink, fontSize: 11, fontWeight: '700' }}>
+                        {isAr ? tpl.ar : tpl.en}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
+
+              {orders.length > 0 ? (
+                <View style={{ gap: 6 }}>
+                  <Text style={[styles.mutedText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
+                    {t('ربط بطلب معين (اختياري)', 'Link to an order (optional)')}
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                    <Pressable
+                      onPress={() => setTicketForm((f) => ({ ...f, orderId: null }))}
+                      style={[
+                        styles.zoneChip,
+                        { backgroundColor: !ticketForm.orderId ? c.goldSoft : c.cardAlt, borderColor: !ticketForm.orderId ? c.gold : c.border },
+                      ]}
+                    >
+                      <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>{t('بدون طلب', 'General')}</Text>
+                    </Pressable>
+                    {orders.slice(0, 6).map((ord) => {
+                      const activeOrd = ticketForm.orderId === ord.id;
+                      return (
+                        <Pressable
+                          key={ord.id}
+                          onPress={() => setTicketForm((f) => ({ ...f, orderId: ord.id, category: f.category === 'GENERAL' ? 'ORDER_ISSUE' : f.category }))}
+                          style={[
+                            styles.zoneChip,
+                            { backgroundColor: activeOrd ? c.goldSoft : c.cardAlt, borderColor: activeOrd ? c.gold : c.border },
+                          ]}
+                        >
+                          <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700' }}>#{ord.orderNumber}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              ) : null}
 
               <TextInput
                 value={ticketForm.subject}
@@ -2390,14 +2461,38 @@ export function CustomerWorkspace({
                 style={[styles.input, { minHeight: 84, textAlignVertical: 'top', backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
               />
               <Pressable
+                disabled={submittingTicket}
                 onPress={async () => {
-                  await submitTicket();
-                  setSupportModalOpen(false);
+                  const ok = await submitSupportTicket();
+                  if (ok) {
+                    setSupportModalOpen(false);
+                  }
                 }}
-                style={[styles.primaryBtn, { backgroundColor: c.gold }]}
+                style={[styles.primaryBtn, { backgroundColor: c.gold, opacity: submittingTicket ? 0.65 : 1 }]}
               >
-                <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إرسال تذكرة الدعم الآن', 'Submit Support Ticket')}</Text>
+                <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>
+                  {submittingTicket ? t('جاري الإرسال...', 'Submitting...') : t('إرسال تذكرة الدعم الآن', 'Submit Support Ticket')}
+                </Text>
               </Pressable>
+              {tickets.length > 0 ? (
+                <View style={{ marginTop: 6, gap: 6 }}>
+                  <Text style={[styles.label, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+                    {t('تذاكرك الأخيرة', 'Recent Tickets')}
+                  </Text>
+                  {tickets.slice(0, 3).map((tk) => (
+                    <View key={tk.id} style={[styles.ticketRow, { borderTopColor: c.border }]}>
+                      <Text style={[styles.addrTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+                        #{tk.id} {tk.subject} ({tk.status})
+                      </Text>
+                      {tk.adminReply ? (
+                        <Text style={[styles.okBannerText, { color: c.success, textAlign: isAr ? 'right' : 'left' }]}>
+                          {t('رد الدعم:', 'Reply:')} {tk.adminReply}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ))}
+                </View>
+              ) : null}
             </ScrollView>
           </View>
         </View>

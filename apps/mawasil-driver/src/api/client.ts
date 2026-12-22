@@ -365,7 +365,12 @@ export async function apiRequest<T>(
         }
 
         if (!res.ok) {
-          if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/biometric/login') {
+          if (
+            res.status === 401 &&
+            !path.startsWith('/api/auth/login') &&
+            !path.startsWith('/api/auth/biometric/login') &&
+            !path.startsWith('/api/auth/register')
+          ) {
             await setStoredToken(null);
             await setCachedUser(null);
             await setCachedDriverProfile(null);

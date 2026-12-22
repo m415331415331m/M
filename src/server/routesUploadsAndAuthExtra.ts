@@ -24,7 +24,16 @@ import {
   users,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
-import { clearSessionCookie, hashOneTimeToken, hashPassword, setSessionCookie, signSessionToken, verifyPassword } from './authTokens.ts';
+import {
+  clearSessionCookie,
+  hashOneTimeToken,
+  hashPassword,
+  isExpectedPortalAllowed,
+  PORTAL_ROLE_MISMATCH_RESPONSE,
+  setSessionCookie,
+  signSessionToken,
+  verifyPassword,
+} from './authTokens.ts';
 import { dispatchSmsOtp, dispatchSmtpEmail, isSmsConfigured, isSmtpConfigured } from './externalProviders.ts';
 import { wsHub } from './wsHub.ts';
 
@@ -292,107 +301,97 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
   });
 
   router.post('/auth/biometric/login', async (req, res) => {
-    const body = req.body as { deviceId?: string; deviceSecret?: string; expectedPortal?: string };
-    const deviceId = String(body.deviceId || '').trim();
-    const deviceSecret = String(body.deviceSecret || '').trim();
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        deviceId?: unknown;
+        deviceSecret?: unknown;
+        expectedPortal?: unknown;
+      };
+      const deviceId = String(body.deviceId || '').trim();
+      const deviceSecret = String(body.deviceSecret || '').trim();
+      const expectedPortal = typeof body.expectedPortal === 'string' ? body.expectedPortal.trim().toUpperCase() : undefined;
 
-    if (deviceId.length < 8 || deviceSecret.length < 24) {
-      res.status(400).json({
-        error: 'Biometric device credentials are required',
-        errorAr: 'يرجى تفعيل البصمة من داخل الحساب أولاً',
+      if (deviceId.length < 8 || deviceSecret.length < 24) {
+        res.status(400).json({
+          error: 'Biometric device credentials are required',
+          errorAr: 'يرجى تفعيل البصمة من داخل الحساب أولاً',
+        });
+        return;
+      }
+
+      const secretHash = hashOneTimeToken(`${deviceId}:${deviceSecret}`);
+      const rows = await db
+        .select({
+          cred: biometricCredentials,
+          user: users,
+          roleCode: roles.code,
+        })
+        .from(biometricCredentials)
+        .innerJoin(users, eq(biometricCredentials.userId, users.id))
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(
+          and(
+            eq(biometricCredentials.deviceId, deviceId),
+            eq(biometricCredentials.secretHash, secretHash),
+            eq(biometricCredentials.isActive, true),
+          ),
+        )
+        .limit(1);
+
+      const matched = rows[0];
+      if (!matched || !matched.user.isActive) {
+        res.status(401).json({
+          error: 'Biometric credential is not linked or revoked',
+          errorAr: 'بيانات البصمة غير مرتبطة أو تم إلغاؤها؛ سجل الدخول بكلمة المرور وأعد تفعيل البصمة',
+        });
+        return;
+      }
+
+      const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
+      if (!isExpectedPortalAllowed(expectedPortal, roleCode)) {
+        res.status(403).json(PORTAL_ROLE_MISMATCH_RESPONSE);
+        return;
+      }
+
+      const signed = signSessionToken(
+        { userId: matched.user.id, email: matched.user.email, roleCode },
+        30 * 86400,
+      );
+
+      await Promise.all([
+        db.insert(sessions).values({
+          userId: matched.user.id,
+          tokenJti: signed.jti,
+          portal: expectedPortal ? `${expectedPortal}_BIOMETRIC` : 'MOBILE_BIOMETRIC',
+          ipAddress: req.ip ?? '',
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 220),
+          expiresAt: signed.expiresAt,
+        }),
+        db
+          .update(biometricCredentials)
+          .set({ lastUsedAt: new Date() })
+          .where(eq(biometricCredentials.id, matched.cred.id)),
+      ]);
+
+      setSessionCookie(res, signed.token);
+      res.json({
+        token: signed.token,
+        user: {
+          id: matched.user.id,
+          email: matched.user.email,
+          fullName: matched.user.fullName,
+          phone: matched.user.phone ?? '',
+          roleCode,
+          preferredLang: matched.user.preferredLang,
+        },
       });
-      return;
-    }
-
-    const secretHash = hashOneTimeToken(`${deviceId}:${deviceSecret}`);
-    const rows = await db
-      .select({
-        cred: biometricCredentials,
-        user: users,
-        roleCode: roles.code,
-      })
-      .from(biometricCredentials)
-      .innerJoin(users, eq(biometricCredentials.userId, users.id))
-      .innerJoin(roles, eq(users.roleId, roles.id))
-      .where(
-        and(
-          eq(biometricCredentials.deviceId, deviceId),
-          eq(biometricCredentials.secretHash, secretHash),
-          eq(biometricCredentials.isActive, true),
-        ),
-      )
-      .limit(1);
-
-    const matched = rows[0];
-    if (!matched || !matched.user.isActive) {
-      res.status(401).json({
-        error: 'Biometric credential is not linked or revoked',
-        errorAr: 'بيانات البصمة غير مرتبطة أو تم إلغاؤها؛ سجل الدخول بكلمة المرور وأعد تفعيل البصمة',
+    } catch (err) {
+      console.error('Biometric login error:', err);
+      res.status(500).json({
+        error: 'Unable to complete biometric sign in right now. Please try again.',
+        errorAr: 'تعذر إتمام الدخول بالبصمة حالياً، يرجى المحاولة مرة أخرى.',
       });
-      return;
     }
-
-    const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
-    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
-      res.status(403).json({
-        errorCode: roleCode === 'DRIVER' ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY' : 'ADMIN_ACCOUNT_DESKTOP_ONLY',
-        error: 'This biometric credential is not a Customer account.',
-        errorAr: roleCode === 'DRIVER'
-          ? 'بصمة هذا الحساب تابعة لتطبيق المندوب (وِصَال للمندوب) فقط.'
-          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط.',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
-      res.status(403).json({
-        errorCode: roleCode === 'CUSTOMER' ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY' : 'ADMIN_ACCOUNT_DESKTOP_ONLY',
-        error: 'This biometric credential is not a Driver account.',
-        errorAr: roleCode === 'CUSTOMER'
-          ? 'بصمة هذا الحساب تابعة لتطبيق العميل (وِصَال للعملاء) فقط.'
-          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط.',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'Management accounts use WESAL Desktop only',
-        errorAr: 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط',
-      });
-      return;
-    }
-
-    const signed = signSessionToken(
-      { userId: matched.user.id, email: matched.user.email, roleCode },
-      30 * 86400,
-    );
-
-    await Promise.all([
-      db.insert(sessions).values({
-        userId: matched.user.id,
-        tokenJti: signed.jti,
-        portal: body.expectedPortal ? `${body.expectedPortal}_BIOMETRIC` : 'MOBILE_BIOMETRIC',
-        ipAddress: req.ip ?? '',
-        userAgent: String(req.headers['user-agent'] || '').slice(0, 220),
-        expiresAt: signed.expiresAt,
-      }),
-      db
-        .update(biometricCredentials)
-        .set({ lastUsedAt: new Date() })
-        .where(eq(biometricCredentials.id, matched.cred.id)),
-    ]);
-
-    setSessionCookie(res, signed.token);
-    res.json({
-      token: signed.token,
-      user: {
-        id: matched.user.id,
-        email: matched.user.email,
-        fullName: matched.user.fullName,
-        phone: matched.user.phone ?? '',
-        roleCode,
-        preferredLang: matched.user.preferredLang,
-      },
-    });
   });
 
   router.post('/auth/biometric/reset-password', async (req, res) => {

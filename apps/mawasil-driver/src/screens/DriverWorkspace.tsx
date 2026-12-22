@@ -158,11 +158,13 @@ export function DriverWorkspace({
   const [profileVerifyOpen, setProfileVerifyOpen] = useState(false);
   const [profileVerifyPass, setProfileVerifyPass] = useState('');
 
-  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; orderId?: number | null }>({
+  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; category: string; orderId?: number | null }>({
     subject: '',
     message: '',
+    category: 'FLEET',
     orderId: null,
   });
+  const [submittingTicket, setSubmittingTicket] = useState(false);
   const [sessionsList, setSessionsList] = useState<Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }>>([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -694,23 +696,40 @@ export function DriverWorkspace({
     }
   };
 
-  const submitTicket = async () => {
-    if (!ticketForm.subject.trim() || !ticketForm.message.trim()) return;
+  const submitTicket = async (): Promise<boolean> => {
+    if (submittingTicket) return false;
+    const subject = ticketForm.subject.trim();
+    const message = ticketForm.message.trim();
+    if (!subject || !message) {
+      setErrBanner(t('أدخل عنوان البلاغ وتفاصيله أولاً.', 'Enter issue subject and details first.'));
+      return false;
+    }
+    setSubmittingTicket(true);
+    setErrBanner('');
     try {
-      await apiRequest('/api/support/tickets', {
+      const res = await apiRequest<{ ticket: SupportTicket }>('/api/support/tickets', {
         method: 'POST',
+        idempotencyKey: `drvtkt_${user.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         body: {
           orderId: ticketForm.orderId ?? undefined,
-          subject: ticketForm.subject.trim(),
-          message: ticketForm.message.trim(),
+          category: ticketForm.category || 'FLEET',
+          subject,
+          message,
           priority: 'HIGH',
         },
       });
-      setTicketForm({ subject: '', message: '', orderId: null });
-      setOkBanner(t('تم إرسال التذكرة لإدارة الأسطول.', 'Fleet support ticket submitted.'));
+      if (res?.ticket) {
+        setTickets((prev) => [res.ticket, ...prev.filter((item) => item.id !== res.ticket.id)]);
+      }
+      setTicketForm({ subject: '', message: '', category: 'FLEET', orderId: null });
+      setOkBanner(t('تم إرسال التذكرة لإدارة الأسطول بنجاح.', 'Fleet support ticket submitted successfully.'));
       await loadAll();
+      return true;
     } catch (e) {
-      setErrBanner((e as Error).message);
+      setErrBanner((e as Error).message || t('تعذر إرسال التذكرة، تحقق من الاتصال.', 'Failed to submit ticket.'));
+      return false;
+    } finally {
+      setSubmittingTicket(false);
     }
   };
 
@@ -1268,6 +1287,7 @@ export function DriverWorkspace({
                       onPress={() => {
                         setTicketForm({
                           orderId: ord.id,
+                          category: 'ORDER_ISSUE',
                           subject: t(`مساعدة ميدانية في الطلب #${ord.orderNumber}`, `Courier Help #${ord.orderNumber}`),
                           message: '',
                         });
@@ -1579,8 +1599,16 @@ export function DriverWorkspace({
                 multiline
                 style={[styles.input, { minHeight: 68, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
               />
-              <Pressable onPress={submitTicket} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}>
-                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>{t('إرسال لإدارة الأسطول', 'Submit Ticket')}</Text>
+              <Pressable
+                disabled={submittingTicket}
+                onPress={() => {
+                  void submitTicket();
+                }}
+                style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong, opacity: submittingTicket ? 0.65 : 1 }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
+                  {submittingTicket ? t('جاري الإرسال...', 'Submitting...') : t('إرسال لإدارة الأسطول', 'Submit Ticket')}
+                </Text>
               </Pressable>
               {tickets.slice(0, 3).map((tk) => (
                 <View key={tk.id} style={[styles.txRow, { borderTopColor: c.border }]}>
@@ -1779,13 +1807,18 @@ export function DriverWorkspace({
                 style={[styles.input, { minHeight: 84, textAlignVertical: 'top', backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
               />
               <Pressable
+                disabled={submittingTicket}
                 onPress={async () => {
-                  await submitTicket();
-                  setSupportModalOpen(false);
+                  const ok = await submitTicket();
+                  if (ok) {
+                    setSupportModalOpen(false);
+                  }
                 }}
-                style={[styles.goldBtn, { backgroundColor: c.gold }]}
+                style={[styles.goldBtn, { backgroundColor: c.gold, opacity: submittingTicket ? 0.65 : 1 }]}
               >
-                <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{t('إرسال بلاغ الدعم الآن', 'Send Support Report')}</Text>
+                <Text style={[styles.goldBtnText, { color: c.obsidian }]}>
+                  {submittingTicket ? t('جاري الإرسال...', 'Submitting...') : t('إرسال بلاغ الدعم الآن', 'Send Support Report')}
+                </Text>
               </Pressable>
             </ScrollView>
           </View>

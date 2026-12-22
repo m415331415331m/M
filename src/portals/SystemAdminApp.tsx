@@ -46,6 +46,7 @@ export function SystemAdminApp() {
   const [loading, setLoading] = useState(true);
   const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '' });
   const [errorMsg, setErrorMsg] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -223,16 +224,27 @@ export function SystemAdminApp() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setErrorMsg('');
+    setAuthSubmitting(true);
     try {
+      setInMemoryToken(null);
       const res = await apiRequest<{ token: string }>('/api/auth/login', {
         method: 'POST',
-        body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'SYSADMIN' },
+        body: { email: loginForm.email.trim(), password: loginForm.password, expectedPortal: 'SYSADMIN' },
       });
+      if (!res?.token) throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مجدداً.', 'Unable to complete sign in right now.'));
       setInMemoryToken(res.token);
       await loadSysAdmin();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setInMemoryToken(null);
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر إتمام تسجيل الدخول، يرجى المحاولة مرة أخرى.', 'Unable to sign in. Please try again.'),
+      );
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
@@ -284,8 +296,12 @@ export function SystemAdminApp() {
               placeholder={t('كلمة مرور المدير العام', 'Super Admin Password')}
               className="w-full px-3 py-2.5 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] rounded-lg text-sm"
             />
-            <button type="submit" className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 transition-opacity cursor-pointer">
-              {t('دخول إدارة النظام', 'Enter Console')}
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 disabled:opacity-60 transition-opacity cursor-pointer"
+            >
+              {authSubmitting ? t('جاري التحقق...', 'Verifying...') : t('دخول إدارة النظام', 'Enter Console')}
             </button>
           </form>
         </main>

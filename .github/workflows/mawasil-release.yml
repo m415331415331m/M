@@ -51,6 +51,9 @@ jobs:
       - name: TypeScript & Lint verification
         run: bun run lint
 
+      - name: Centralized pre-build integrity & security gate
+        run: node scripts/ci-preflight-verify.mjs
+
       - name: Run core & offline server unit tests & generate TEST_REPORT.md
         run: |
           set -o pipefail
@@ -166,20 +169,24 @@ jobs:
             gradle-customer-android-${{ runner.os }}-
             gradle-android-${{ runner.os }}-
 
-      - name: Assemble Customer Release APK & AAB (with 429 retry)
+      - name: Assemble Customer Release APK & AAB (bounded 429 retry with exponential backoff + jitter)
         working-directory: apps/mawasil-customer/android
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000'
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=2000'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           chmod +x gradlew
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4; do
             ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon --stacktrace && break
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            SLEEP_SEC=$((attempt * 20))
-            echo "Gradle build failed (possible HTTP 429/transient error, attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            if [ "$attempt" -eq 4 ]; then
+              echo "ERROR: Customer Gradle build failed after 4 bounded attempts."
+              exit 1
+            fi
+            JITTER=$((RANDOM % 10))
+            SLEEP_SEC=$((15 * (1 << (attempt - 1)) + JITTER))
+            echo "Gradle build failed (possible HTTP 429/transient error, attempt $attempt/4). Retrying in ${SLEEP_SEC}s..."
             sleep "$SLEEP_SEC"
           done
 
@@ -213,6 +220,9 @@ jobs:
             cp raw-customer.apk WESAL-Customer.apk
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose WESAL-Customer.apk
+          echo "Verifying vector icon fonts packaged inside WESAL-Customer.apk..."
+          unzip -l WESAL-Customer.apk | grep -iE "\.ttf$" | head -n 30
+          unzip -l WESAL-Customer.apk | grep -iq "Ionicons\.ttf"
           APK_SIZE=$(wc -c < WESAL-Customer.apk)
           AAB_SIZE=$(wc -c < WESAL-Customer.aab)
           echo "WESAL-Customer.apk: $APK_SIZE bytes | WESAL-Customer.aab: $AAB_SIZE bytes"
@@ -419,20 +429,24 @@ jobs:
             gradle-driver-android-${{ runner.os }}-
             gradle-android-${{ runner.os }}-
 
-      - name: Assemble Driver Release APK & AAB (with 429 retry)
+      - name: Assemble Driver Release APK & AAB (bounded 429 retry with exponential backoff + jitter)
         working-directory: apps/mawasil-driver/android
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000'
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=2000'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           chmod +x gradlew
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4; do
             ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon --stacktrace && break
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            SLEEP_SEC=$((attempt * 20))
-            echo "Gradle build failed (possible HTTP 429/transient error, attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            if [ "$attempt" -eq 4 ]; then
+              echo "ERROR: Driver Gradle build failed after 4 bounded attempts."
+              exit 1
+            fi
+            JITTER=$((RANDOM % 10))
+            SLEEP_SEC=$((15 * (1 << (attempt - 1)) + JITTER))
+            echo "Gradle build failed (possible HTTP 429/transient error, attempt $attempt/4). Retrying in ${SLEEP_SEC}s..."
             sleep "$SLEEP_SEC"
           done
 
@@ -466,6 +480,9 @@ jobs:
             cp raw-driver.apk WESAL-Driver.apk
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose WESAL-Driver.apk
+          echo "Verifying vector icon fonts packaged inside WESAL-Driver.apk..."
+          unzip -l WESAL-Driver.apk | grep -iE "\.ttf$" | head -n 30
+          unzip -l WESAL-Driver.apk | grep -iq "Ionicons\.ttf"
           APK_SIZE=$(wc -c < WESAL-Driver.apk)
           AAB_SIZE=$(wc -c < WESAL-Driver.aab)
           echo "WESAL-Driver.apk: $APK_SIZE bytes | WESAL-Driver.aab: $AAB_SIZE bytes"

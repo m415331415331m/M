@@ -81,6 +81,7 @@ export function AuthGate({
   }, []);
 
   const handleLogin = async () => {
+    if (submitting) return;
     setErrorMsg('');
     setSuccessMsg('');
     if (!identifier.trim() || !password) {
@@ -89,6 +90,8 @@ export function AuthGate({
     }
     setSubmitting(true);
     try {
+      await setStoredToken(null);
+      await setCachedUser(null);
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
         method: 'POST',
         body: {
@@ -98,11 +101,20 @@ export function AuthGate({
           rememberMe,
         },
       });
+      if (!res?.token || !res?.user) {
+        throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مرة أخرى.', 'Unable to complete sign in right now.'));
+      }
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      await setStoredToken(null);
+      await setCachedUser(null);
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر إتمام تسجيل الدخول، يرجى المحاولة مرة أخرى.', 'Unable to sign in. Please try again.'),
+      );
     } finally {
       setSubmitting(false);
     }

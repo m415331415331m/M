@@ -52,8 +52,13 @@ export function AuthPanel({ lang, theme, apiCall, onAuthenticated }: AuthPanelPr
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     setInfo('');
+    if (!email.trim() || !password) {
+      setError(t('يرجى إدخال البريد الإلكتروني وكلمة المرور.', 'Please enter your email and password.'));
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiCall<{ token: string; user: DesktopAuthUser }>('/api/auth/login', 'POST', {
@@ -61,9 +66,16 @@ export function AuthPanel({ lang, theme, apiCall, onAuthenticated }: AuthPanelPr
         password,
         expectedPortal: 'DESKTOP',
       });
+      if (!res?.token || !res?.user) {
+        throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مجدداً.', 'Unable to complete sign in right now.'));
+      }
       onAuthenticated(res.token, res.user, rememberMe);
     } catch (err) {
-      setError((err as Error).message);
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر إتمام تسجيل الدخول، يرجى المحاولة مرة أخرى.', 'Unable to sign in. Please try again.'),
+      );
     } finally {
       setSubmitting(false);
     }

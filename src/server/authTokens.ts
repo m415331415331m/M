@@ -31,14 +31,19 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, keyHex] = parts;
-  if (!salt || !keyHex) return false;
-  const expected = Buffer.from(keyHex, 'hex');
-  const actual = (await scryptAsync(password, salt, 64)) as Buffer;
-  if (expected.length !== actual.length) return false;
-  return crypto.timingSafeEqual(expected, actual);
+  try {
+    if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
+    const parts = storedHash.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, keyHex] = parts;
+    if (!salt || !keyHex || keyHex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(keyHex)) return false;
+    const expected = Buffer.from(keyHex, 'hex');
+    const actual = (await scryptAsync(password, salt, expected.length || 64)) as Buffer;
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
 }
 
 export function hashOneTimeToken(raw: string): string {
@@ -147,4 +152,35 @@ export function clearSessionCookie(res: Response): void {
     'Max-Age=0',
   ];
   res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export const PORTAL_ROLE_MISMATCH_RESPONSE = {
+  errorCode: 'PORTAL_ROLE_MISMATCH',
+  error: 'This account is not of the type authorized for this portal.',
+  errorAr: 'هذا الحساب ليس من نفس النوع المخصص لهذه البوابة.',
+} as const;
+
+export function isExpectedPortalAllowed(expectedPortal: string | undefined, roleCode: string): boolean {
+  if (!expectedPortal) return true;
+  const normalizedRole = roleCode === 'COURIER' ? 'DRIVER' : roleCode;
+  switch (expectedPortal) {
+    case 'CUSTOMER_APP':
+    case 'WEB':
+      return normalizedRole === 'CUSTOMER';
+    case 'DRIVER_APP':
+    case 'DRIVER':
+      return normalizedRole === 'DRIVER';
+    case 'MOBILE':
+      return normalizedRole === 'CUSTOMER' || normalizedRole === 'DRIVER';
+    case 'MERCHANT':
+      return normalizedRole === 'MERCHANT' || normalizedRole === 'MERCHANT_STAFF';
+    case 'ADMIN':
+      return normalizedRole === 'ADMIN' || normalizedRole === 'SUPER_ADMIN';
+    case 'SYSADMIN':
+      return normalizedRole === 'SUPER_ADMIN';
+    case 'DESKTOP':
+      return ['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(normalizedRole);
+    default:
+      return false;
+  }
 }

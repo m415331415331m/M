@@ -91,6 +91,7 @@ export function AdminPortalApp() {
 
   const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '', fullName: 'سعيد المعمري' });
   const [errorMsg, setErrorMsg] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -381,41 +382,63 @@ export function AdminPortalApp() {
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setErrorMsg('');
+    setAuthSubmitting(true);
     try {
+      setInMemoryToken(null);
       if (bootstrap.needsClaim) {
         const res = await apiRequest<{ token: string }>('/api/auth/admin/claim', {
           method: 'POST',
           body: loginForm,
         });
+        if (!res?.token) throw new Error(t('تعذر إتمام التفعيل حالياً، يرجى المحاولة مجدداً.', 'Unable to complete activation right now.'));
         setInMemoryToken(res.token);
       } else {
         const res = await apiRequest<{ token: string }>('/api/auth/login', {
           method: 'POST',
-          body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'ADMIN' },
+          body: { email: loginForm.email.trim(), password: loginForm.password, expectedPortal: 'ADMIN' },
         });
+        if (!res?.token) throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مجدداً.', 'Unable to complete sign in right now.'));
         setInMemoryToken(res.token);
       }
       await loadAdminData();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setInMemoryToken(null);
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر إتمام تسجيل الدخول، يرجى المحاولة مرة أخرى.', 'Unable to sign in. Please try again.'),
+      );
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
   const handleGoogleAdmin = async () => {
+    if (authSubmitting) return;
     setErrorMsg('');
+    setAuthSubmitting(true);
     try {
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(firebaseAuth, provider);
       const idToken = await cred.user.getIdToken();
       const res = await apiRequest<{ token: string }>('/api/auth/firebase', {
         method: 'POST',
-        body: { idToken },
+        body: { idToken, expectedPortal: 'ADMIN' },
       });
+      if (!res?.token) throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مجدداً.', 'Unable to complete sign in right now.'));
       setInMemoryToken(res.token);
       await loadAdminData();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setInMemoryToken(null);
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : t('تعذر تسجيل الدخول عبر Google، يرجى المحاولة مرة أخرى.', 'Unable to sign in with Google. Please try again.'),
+      );
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
@@ -497,14 +520,22 @@ export function AdminPortalApp() {
             <input
               type="password"
               required
-              minLength={8}
+              minLength={bootstrap.needsClaim ? 8 : undefined}
               value={loginForm.password}
               onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
-              placeholder={t('كلمة المرور (8 أحرف فأكثر)', 'Password (min 8 chars)')}
+              placeholder={bootstrap.needsClaim ? t('كلمة المرور (8 أحرف فأكثر)', 'Password (min 8 chars)') : t('كلمة المرور', 'Password')}
               className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
             />
-            <button type="submit" className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 transition-opacity cursor-pointer">
-              {bootstrap.needsClaim ? t('تأكيد وإعداد الإدارة', 'Claim Admin Account') : t('دخول الإدارة', 'Sign In')}
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full py-3 rounded-xl bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-95 disabled:opacity-60 transition-opacity cursor-pointer"
+            >
+              {authSubmitting
+                ? t('جاري التحقق...', 'Verifying...')
+                : bootstrap.needsClaim
+                  ? t('تأكيد وإعداد الإدارة', 'Claim Admin Account')
+                  : t('دخول الإدارة', 'Sign In')}
             </button>
           </form>
 
