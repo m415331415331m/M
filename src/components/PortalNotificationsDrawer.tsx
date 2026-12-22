@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Bell, CheckCheck, ExternalLink, MessageSquare, Phone, Send, Volume2, VolumeX, X } from 'lucide-react';
+import { Bell, CheckCheck, ExternalLink, MessageSquare, Phone, Send, Video, Volume2, VolumeX, X } from 'lucide-react';
 import type { NotificationDto } from '../types/ecosystem';
+import type { OutgoingCallTarget } from './InAppCallOverlay';
 import { apiRequest } from '../lib/apiClient';
 import { isSoundMuted, playNotificationChime, setSoundMuted } from '../lib/soundAlert';
 
@@ -12,6 +13,7 @@ interface PortalNotificationsDrawerProps {
   onRefresh: () => Promise<void> | void;
   onToast: (kind: 'success' | 'error' | 'info', message: string) => void;
   onOpenOrder?: (orderId: number) => void;
+  onStartCall?: (target: OutgoingCallTarget) => void;
 }
 
 export function PortalNotificationsDrawer({
@@ -22,6 +24,7 @@ export function PortalNotificationsDrawer({
   onRefresh,
   onToast,
   onOpenOrder,
+  onStartCall,
 }: PortalNotificationsDrawerProps) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
@@ -186,33 +189,53 @@ export function PortalNotificationsDrawer({
                             <span>{t('فتح الطلب', 'Open Order')}</span>
                           </button>
                         )}
-                        {n.customerPhone && (
-                          <a
-                            href={`tel:${n.customerPhone}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D4AF37]/60 text-[11px] font-bold text-[#101216] dark:text-[#E6C65A]"
-                          >
-                            <Phone className="w-3 h-3" />
-                            <span>{t('اتصال بالعميل', 'Call Customer')}</span>
-                          </a>
-                        )}
-                        {n.driverPhone && (
-                          <a
-                            href={`tel:${n.driverPhone}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D4AF37]/60 text-[11px] font-bold text-[#101216] dark:text-[#E6C65A]"
-                          >
-                            <Phone className="w-3 h-3" />
-                            <span>{t('اتصال بالمندوب', 'Call Courier')}</span>
-                          </a>
-                        )}
-                        {n.storePhone && (
-                          <a
-                            href={`tel:${n.storePhone}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D4AF37]/60 text-[11px] font-bold text-[#101216] dark:text-[#E6C65A]"
-                          >
-                            <Phone className="w-3 h-3" />
-                            <span>{t('اتصال بالمتجر', 'Call Store')}</span>
-                          </a>
-                        )}
+                        {n.orderId && onStartCall && (n.callParticipants ?? []).map((p) => (
+                          <div key={p.userId} className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/50 px-2 py-1 bg-white dark:bg-[#101216]">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${p.online ? 'bg-emerald-500' : 'bg-stone-400'}`}
+                              title={p.online ? t('متصل الآن داخل التطبيق', 'Online in app') : t('غير متصل حالياً', 'Offline')}
+                            />
+                            <span className="text-[11px] font-semibold max-w-[92px] truncate">
+                              {isAr ? p.labelAr : p.labelEn}
+                            </span>
+                            <button
+                              type="button"
+                              title={t(`اتصال صوتي بـ ${p.name}`, `Voice call ${p.name}`)}
+                              onClick={() => {
+                                onStartCall({
+                                  orderId: n.orderId!,
+                                  orderNumber: n.orderNumber || `#${n.orderId}`,
+                                  targetUserId: p.userId,
+                                  targetName: p.name,
+                                  targetRole: p.roleCode,
+                                  mode: 'audio',
+                                });
+                                onClose();
+                              }}
+                              className="p-1 rounded bg-[#D4AF37]/20 hover:bg-[#D4AF37]/40 text-[#9A7410] dark:text-[#E6C65A] cursor-pointer"
+                            >
+                              <Phone className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title={t(`مكالمة مرئية مع ${p.name}`, `Video call ${p.name}`)}
+                              onClick={() => {
+                                onStartCall({
+                                  orderId: n.orderId!,
+                                  orderNumber: n.orderNumber || `#${n.orderId}`,
+                                  targetUserId: p.userId,
+                                  targetName: p.name,
+                                  targetRole: p.roleCode,
+                                  mode: 'video',
+                                });
+                                onClose();
+                              }}
+                              className="p-1 rounded bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] hover:opacity-90 cursor-pointer"
+                            >
+                              <Video className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
 
                       <form

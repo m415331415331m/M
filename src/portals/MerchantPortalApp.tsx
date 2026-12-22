@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  Phone,
   Plus,
   Printer,
   RefreshCw,
@@ -21,12 +22,14 @@ import {
   Trash2,
   Upload,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents, uploadFileToApi } from '../lib/apiClient';
 import { playNotificationChime } from '../lib/soundAlert';
 import { LiveMap } from '../components/LiveMap';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
+import { InAppCallOverlay, type OutgoingCallTarget } from '../components/InAppCallOverlay';
 import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type {
@@ -112,6 +115,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const [busyOrderAction, setBusyOrderAction] = useState<string | null>(null);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [outgoingCall, setOutgoingCall] = useState<OutgoingCallTarget | null>(null);
 
   const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -120,6 +124,34 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const triggerOrderCall = useCallback(
+    async (orderId: number, mode: 'audio' | 'video') => {
+      try {
+        const res = await apiRequest<{
+          orderId: number;
+          orderNumber: string;
+          participants: Array<{ userId: number; name: string; roleCode: string; online: boolean }>;
+        }>(`/api/orders/${orderId}/call-participants`);
+        const target = res.participants.find((p) => p.online) || res.participants[0];
+        if (!target) {
+          pushToast('warning', lang === 'ar' ? 'لا يوجد طرف متاح للاتصال بهذا الطلب حالياً' : 'No participant available to call');
+          return;
+        }
+        setOutgoingCall({
+          orderId: res.orderId,
+          orderNumber: res.orderNumber,
+          targetUserId: target.userId,
+          targetName: target.name,
+          targetRole: target.roleCode,
+          mode,
+        });
+      } catch (err) {
+        pushToast('error', (err as Error).message);
+      }
+    },
+    [lang, pushToast],
+  );
 
   const [selectedStoreId, setSelectedStoreId] = useState<number | null>(null);
   const [storeData, setStoreData] = useState<{
@@ -244,7 +276,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       setSiteConfig(cfgRes);
       setZones(zonesRes.zones ?? []);
 
-      if (!session.authenticated || !session.user || !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(session.user.roleCode)) {
+      if (!session.authenticated || !session.user || !['MERCHANT', 'MERCHANT_STAFF'].includes(session.user.roleCode)) {
         setUser(null);
         setLoading(false);
         return;
@@ -313,6 +345,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   useEffect(() => {
     if (!user) return;
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
+      if (eventName.startsWith('call:')) return;
       if (eventName === 'order:created' && kdsSoundEnabled) {
         playKdsAlertSound();
       }
@@ -692,9 +725,9 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               {isAr ? 'EN' : 'عربي'}
             </button>
           </div>
-          <a href="/" className="w-full py-2 rounded border border-[#2A313C] flex items-center justify-center text-stone-300 hover:text-white">
-            {t('واجهة المتجر', 'Storefront')}
-          </a>
+          <div className="px-2 py-1.5 rounded border border-[#2A313C] text-[10px] text-center text-[#D4AF37] font-mono">
+            {user.roleCode} · {t('صلاحية معزولة', 'Role-Locked')}
+          </div>
           <button
             type="button"
             onClick={handleLogout}
@@ -773,6 +806,13 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         </header>
 
         <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
+        <InAppCallOverlay
+          currentUserId={user?.id}
+          isAr={isAr}
+          outgoingRequest={outgoingCall}
+          onClearOutgoing={() => setOutgoingCall(null)}
+          onToast={(k, m) => pushToast(k, m)}
+        />
         <PortalNotificationsDrawer
           open={notifDrawerOpen}
           isAr={isAr}
@@ -780,6 +820,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           onClose={() => setNotifDrawerOpen(false)}
           onRefresh={() => loadMerchantWorkspace(false)}
           onToast={(k, m) => pushToast(k, m)}
+          onStartCall={(target) => setOutgoingCall(target)}
           onOpenOrder={(oid) => {
             setTab('orders');
             const found = orders.find((o) => o.id === oid);
@@ -1844,9 +1885,27 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       {chatOrder && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 print:hidden">
           <div className="bg-white rounded-xl p-5 max-w-md w-full space-y-3">
-            <div className="flex justify-between items-center">
-              <h3 className="font-bold text-sm">{t('محادثة الطلب', 'Order Chat')} #{chatOrder.orderNumber}</h3>
-              <button type="button" onClick={() => setChatOrder(null)} className="text-stone-500 cursor-pointer">✕</button>
+            <div className="flex justify-between items-center gap-2">
+              <h3 className="font-bold text-sm truncate">{t('محادثة الطلب', 'Order Chat')} #{chatOrder.orderNumber}</h3>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  title={t('اتصال صوتي داخلي', 'In-app voice call')}
+                  onClick={() => void triggerOrderCall(chatOrder.id, 'audio')}
+                  className="p-1.5 rounded-lg border border-[#D4AF37]/60 text-[#9A7410] dark:text-[#E6C65A] cursor-pointer"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title={t('مكالمة مرئية داخلية', 'In-app video call')}
+                  onClick={() => void triggerOrderCall(chatOrder.id, 'video')}
+                  className="p-1.5 rounded-lg bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] cursor-pointer"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" onClick={() => setChatOrder(null)} className="text-stone-500 p-1 cursor-pointer">✕</button>
+              </div>
             </div>
             <div className="max-h-60 overflow-y-auto space-y-2 bg-stone-50 p-3 rounded-lg text-xs">
               {chatMessages.map((m) => (

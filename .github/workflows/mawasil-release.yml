@@ -123,11 +123,16 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Customer Android dependencies & prune unused icon fonts
+      - name: Install Customer Android dependencies (keep icon fonts intact, with retry)
         working-directory: apps/mawasil-customer
         run: |
-          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
-          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
+          for attempt in 1 2 3; do
+            npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            SLEEP_SEC=$((attempt * 15))
+            echo "npm install failed (attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            sleep "$SLEEP_SEC"
+          done
 
       - name: TypeScript & Expo bundle check (Customer Android)
         working-directory: apps/mawasil-customer
@@ -150,16 +155,33 @@ jobs:
           npx expo prebuild --platform android --clean --no-install
           node ../../scripts/ci-patch-android-gradle.mjs
 
-      - name: Assemble Customer Release APK & AAB
+      - name: Cache Gradle packages & wrapper (Customer Android)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-customer-android-${{ runner.os }}-${{ hashFiles('apps/mawasil-customer/package.json', 'scripts/ci-patch-android-gradle.mjs', 'apps/mawasil-customer/app.json') }}
+          restore-keys: |
+            gradle-customer-android-${{ runner.os }}-
+            gradle-android-${{ runner.os }}-
+
+      - name: Assemble Customer Release APK & AAB (with 429 retry)
         working-directory: apps/mawasil-customer/android
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon --stacktrace
+          for attempt in 1 2 3; do
+            ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon --stacktrace && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            SLEEP_SEC=$((attempt * 20))
+            echo "Gradle build failed (possible HTTP 429/transient error, attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            sleep "$SLEEP_SEC"
+          done
 
       - name: Sign, Verify & Enforce <250MB Size on WESAL-Customer.apk & .aab
         env:
@@ -222,11 +244,16 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install Customer iOS dependencies & prune unused icon fonts
+      - name: Install Customer iOS dependencies (keep icon fonts intact, with retry)
         working-directory: apps/mawasil-customer
         run: |
-          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
-          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
+          for attempt in 1 2 3; do
+            npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            SLEEP_SEC=$((attempt * 15))
+            echo "npm install failed (attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            sleep "$SLEEP_SEC"
+          done
 
       - name: TypeScript & Expo iOS JS bundle check (Customer)
         working-directory: apps/mawasil-customer
@@ -250,13 +277,18 @@ jobs:
           echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
           node ../../scripts/ci-patch-ios-podfile.mjs
 
-      - name: Install CocoaPods dependencies (Customer)
+      - name: Install CocoaPods dependencies (Customer, with retry)
         working-directory: apps/mawasil-customer/ios
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
           IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-        run: pod install
+        run: |
+          for attempt in 1 2; do
+            pod install && break
+            if [ "$attempt" -eq 2 ]; then exit 1; fi
+            sleep 20
+          done
 
       - name: Build & Package WESAL-Customer-iOS.ipa
         env:
@@ -344,11 +376,16 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Driver Android dependencies & prune unused icon fonts
+      - name: Install Driver Android dependencies (keep icon fonts intact, with retry)
         working-directory: apps/mawasil-driver
         run: |
-          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
-          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
+          for attempt in 1 2 3; do
+            npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            SLEEP_SEC=$((attempt * 15))
+            echo "npm install failed (attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            sleep "$SLEEP_SEC"
+          done
 
       - name: TypeScript & Expo bundle check (Driver Android)
         working-directory: apps/mawasil-driver
@@ -371,16 +408,33 @@ jobs:
           npx expo prebuild --platform android --clean --no-install
           node ../../scripts/ci-patch-android-gradle.mjs
 
-      - name: Assemble Driver Release APK & AAB
+      - name: Cache Gradle packages & wrapper (Driver Android)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-driver-android-${{ runner.os }}-${{ hashFiles('apps/mawasil-driver/package.json', 'scripts/ci-patch-android-gradle.mjs', 'apps/mawasil-driver/app.json') }}
+          restore-keys: |
+            gradle-driver-android-${{ runner.os }}-
+            gradle-android-${{ runner.os }}-
+
+      - name: Assemble Driver Release APK & AAB (with 429 retry)
         working-directory: apps/mawasil-driver/android
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon --stacktrace
+          for attempt in 1 2 3; do
+            ./gradlew assembleRelease bundleRelease --max-workers=2 --no-daemon --stacktrace && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            SLEEP_SEC=$((attempt * 20))
+            echo "Gradle build failed (possible HTTP 429/transient error, attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            sleep "$SLEEP_SEC"
+          done
 
       - name: Sign, Verify & Enforce <250MB Size on WESAL-Driver.apk & .aab
         env:
@@ -443,11 +497,16 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install Driver iOS dependencies & prune unused icon fonts
+      - name: Install Driver iOS dependencies (keep icon fonts intact, with retry)
         working-directory: apps/mawasil-driver
         run: |
-          npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
-          find node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts -type f ! -name 'Ionicons.ttf' -delete 2>/dev/null || true
+          for attempt in 1 2 3; do
+            npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            SLEEP_SEC=$((attempt * 15))
+            echo "npm install failed (attempt $attempt/3). Retrying in ${SLEEP_SEC}s..."
+            sleep "$SLEEP_SEC"
+          done
 
       - name: TypeScript & Expo iOS JS bundle check (Driver)
         working-directory: apps/mawasil-driver
@@ -471,13 +530,18 @@ jobs:
           echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
           node ../../scripts/ci-patch-ios-podfile.mjs
 
-      - name: Install CocoaPods dependencies (Driver)
+      - name: Install CocoaPods dependencies (Driver, with retry)
         working-directory: apps/mawasil-driver/ios
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
           IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-        run: pod install
+        run: |
+          for attempt in 1 2; do
+            pod install && break
+            if [ "$attempt" -eq 2 ]; then exit 1; fi
+            sleep 20
+          done
 
       - name: Build & Package WESAL-Driver-iOS.ipa
         env:

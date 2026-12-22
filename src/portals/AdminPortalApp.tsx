@@ -10,6 +10,7 @@ import {
   Menu,
   Moon,
   Navigation,
+  Phone,
   Radar,
   RefreshCw,
   Server,
@@ -22,6 +23,7 @@ import {
   Truck,
   UserCheck,
   Users,
+  Video,
 } from 'lucide-react';
 import { signInWithPopup, GoogleAuthProvider } from '@firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
@@ -30,6 +32,7 @@ import { playNotificationChime } from '../lib/soundAlert';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
 import { DispatchControlCenter } from '../components/DispatchControlCenter';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
+import { InAppCallOverlay, type OutgoingCallTarget } from '../components/InAppCallOverlay';
 import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type {
@@ -94,6 +97,7 @@ export function AdminPortalApp() {
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [outgoingCall, setOutgoingCall] = useState<OutgoingCallTarget | null>(null);
   const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
 
   const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
@@ -103,6 +107,34 @@ export function AdminPortalApp() {
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const triggerOrderCall = useCallback(
+    async (orderId: number, mode: 'audio' | 'video') => {
+      try {
+        const res = await apiRequest<{
+          orderId: number;
+          orderNumber: string;
+          participants: Array<{ userId: number; name: string; roleCode: string; online: boolean }>;
+        }>(`/api/orders/${orderId}/call-participants`);
+        const target = res.participants.find((p) => p.online) || res.participants[0];
+        if (!target) {
+          pushToast('warning', lang === 'ar' ? 'لا يوجد طرف متاح للاتصال بهذا الطلب حالياً' : 'No participant available to call');
+          return;
+        }
+        setOutgoingCall({
+          orderId: res.orderId,
+          orderNumber: res.orderNumber,
+          targetUserId: target.userId,
+          targetName: target.name,
+          targetRole: target.roleCode,
+          mode,
+        });
+      } catch (err) {
+        pushToast('error', (err as Error).message);
+      }
+    },
+    [lang, pushToast],
+  );
 
   const [dashboard, setDashboard] = useState<{
     kpis: {
@@ -321,6 +353,7 @@ export function AdminPortalApp() {
   useEffect(() => {
     if (!user) return;
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
+      if (eventName.startsWith('call:')) return;
       setWsTick((v) => v + 1);
       if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
         playNotificationChime('alert');
@@ -570,13 +603,15 @@ export function AdminPortalApp() {
             ))}
           </nav>
 
-          <a
-            href="/sysadmin"
-            className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2A313C] text-xs text-[#D4AF37] hover:bg-white/5"
-          >
-            <Server className="w-4 h-4" />
-            <span>{t('إدارة النظام التقنية', 'System Admin Console')}</span>
-          </a>
+          {user.roleCode === 'SUPER_ADMIN' && (
+            <a
+              href="/sysadmin"
+              className="w-full flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2A313C] text-xs text-[#D4AF37] hover:bg-white/5"
+            >
+              <Server className="w-4 h-4" />
+              <span>{t('إدارة النظام التقنية', 'System Admin Console')}</span>
+            </a>
+          )}
         </div>
 
         <div className="space-y-2 pt-6 border-t border-[#2A313C] text-xs">
@@ -593,9 +628,9 @@ export function AdminPortalApp() {
               {isAr ? 'EN' : 'عربي'}
             </button>
           </div>
-          <a href="/" className="w-full py-2 rounded border border-[#2A313C] flex items-center justify-center text-stone-300 hover:text-white">
-            {t('واجهة المتجر', 'Storefront')}
-          </a>
+          <div className="px-2 py-1.5 rounded border border-[#2A313C] text-[10px] text-center text-[#D4AF37] font-mono">
+            {user.roleCode} · {t('صلاحية معزولة', 'Role-Locked')}
+          </div>
           <button type="button" onClick={handleLogout} className="w-full py-2 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center gap-2 cursor-pointer">
             <LogOut className="w-3.5 h-3.5" />
             <span>{t('تسجيل الخروج', 'Sign Out')}</span>
@@ -670,6 +705,13 @@ export function AdminPortalApp() {
         </header>
 
         <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
+        <InAppCallOverlay
+          currentUserId={user?.id}
+          isAr={isAr}
+          outgoingRequest={outgoingCall}
+          onClearOutgoing={() => setOutgoingCall(null)}
+          onToast={(k, m) => pushToast(k, m)}
+        />
         <PortalNotificationsDrawer
           open={notifDrawerOpen}
           isAr={isAr}
@@ -678,6 +720,7 @@ export function AdminPortalApp() {
           onRefresh={() => loadAdminData(false)}
           onToast={(k, m) => pushToast(k, m)}
           onOpenOrder={() => setTab('orders')}
+          onStartCall={(target) => setOutgoingCall(target)}
         />
 
         {(errorMsg || successMsg) && (
@@ -880,6 +923,22 @@ export function AdminPortalApp() {
                           </option>
                         ))}
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => void triggerOrderCall(ord.id, 'audio')}
+                      title={t('اتصال صوتي داخلي', 'In-app voice call')}
+                      className="p-1.5 rounded-lg border border-[#D4AF37]/60 text-[#9A7410] dark:text-[#E6C65A] cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void triggerOrderCall(ord.id, 'video')}
+                      title={t('مكالمة مرئية داخلية', 'In-app video call')}
+                      className="p-1.5 rounded-lg bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {

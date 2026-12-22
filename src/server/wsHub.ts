@@ -27,7 +27,16 @@ export interface WsBroadcastEvent {
     | 'kyc:updated'
     | 'maintenance:updated'
     | 'settlement:requested'
-    | 'settlement:updated';
+    | 'settlement:updated'
+    | 'call:invite'
+    | 'call:accept'
+    | 'call:reject'
+    | 'call:offer'
+    | 'call:answer'
+    | 'call:ice'
+    | 'call:end'
+    | 'call:busy'
+    | 'call:toggle_media';
   eventId: string;
   seq: number;
   timestamp: string;
@@ -50,11 +59,21 @@ interface WsClientContext {
   isAlive: boolean;
 }
 
+export type CallSignalHandler = (
+  sender: { userId: number; roleCode: string },
+  frame: Record<string, unknown>,
+) => Promise<void> | void;
+
 class WsHub {
   private wss: WebSocketServer | null = null;
   private clients = new Map<WebSocket, WsClientContext>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private seqCounter = 0;
+  private callSignalHandler: CallSignalHandler | null = null;
+
+  setCallSignalHandler(handler: CallSignalHandler): void {
+    this.callSignalHandler = handler;
+  }
 
   attach(server: HttpServer): void {
     if (this.wss) return;
@@ -73,7 +92,7 @@ class WsHub {
             client.ping();
           }
         }
-      }, 25_000);
+      }, 15_000);
       this.heartbeatTimer.unref?.();
     }
 
@@ -146,12 +165,13 @@ class WsHub {
 
         socket.on('message', (raw) => {
           try {
-            const parsed = JSON.parse(raw.toString('utf8')) as { type?: string };
+            const parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
             const entry = this.clients.get(socket);
             if (entry) entry.isAlive = true;
-            if (parsed.type === 'ping' && socket.readyState === WebSocket.OPEN) {
+            const msgType = typeof parsed.type === 'string' ? parsed.type : '';
+            if (msgType === 'ping' && socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify({ event: 'pong', seq: this.seqCounter, timestamp: new Date().toISOString() }));
-            } else if (parsed.type === 'resync' && socket.readyState === WebSocket.OPEN) {
+            } else if (msgType === 'resync' && socket.readyState === WebSocket.OPEN) {
               socket.send(
                 JSON.stringify({
                   event: 'resync:ack',
@@ -159,6 +179,8 @@ class WsHub {
                   timestamp: new Date().toISOString(),
                 }),
               );
+            } else if (msgType === 'call:signal' && entry && this.callSignalHandler) {
+              void Promise.resolve(this.callSignalHandler({ userId: entry.userId, roleCode: entry.roleCode }, parsed)).catch(() => {});
             }
           } catch {
             // Ignore malformed client control frames
@@ -192,6 +214,36 @@ class WsHub {
 
   getConnectedCount(): number {
     return this.clients.size;
+  }
+
+  isUserConnected(userId: number): boolean {
+    for (const [socket, ctx] of this.clients.entries()) {
+      if (socket.readyState === WebSocket.OPEN && ctx.userId === userId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  sendToUser(targetUserId: number, event: WsBroadcastEvent['event'], payload: Record<string, unknown>): boolean {
+    if (!this.wss) return false;
+    this.seqCounter += 1;
+    const message: WsBroadcastEvent = {
+      event,
+      eventId: `${event}-${this.seqCounter}-${crypto.randomUUID().slice(0, 8)}`,
+      seq: this.seqCounter,
+      timestamp: new Date().toISOString(),
+      payload,
+    };
+    const serialized = JSON.stringify(message);
+    let delivered = false;
+    for (const [client, ctx] of this.clients.entries()) {
+      if (client.readyState === WebSocket.OPEN && ctx.userId === targetUserId) {
+        client.send(serialized);
+        delivered = true;
+      }
+    }
+    return delivered;
   }
 
   getPresenceSummary(): {

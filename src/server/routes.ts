@@ -78,6 +78,7 @@ import {
 import { registerSysAdminRoutes } from './routesSysAdmin.ts';
 import { registerUploadsAndExtraAuthRoutes, canUserAccessOrder } from './routesUploadsAndAuthExtra.ts';
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
+import { registerInAppCallRoutes, resolveOrderCallParticipants, type ResolvedCallParticipant } from './routesInAppCalls.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
 
 function parsePositiveId(raw: string | undefined): number | null {
@@ -745,24 +746,35 @@ export function createApiRouter() {
       return;
     }
 
-    if (body.expectedPortal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+    if (body.expectedPortal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF'].includes(roleCode)) {
       res.status(403).json({
-        error: 'This account does not belong to WESAL Merchant',
-        errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر',
+        errorCode: 'MERCHANT_ROLE_ONLY',
+        error: 'This portal is strictly restricted to Merchant and store staff accounts. Please sign in with a Merchant account.',
+        errorAr: 'هذه البوابة مخصصة لحسابات التجار وطاقم المتجر فقط — لا يمكن استخدام حساب آخر للتنقل بين البوابات.',
       });
       return;
     }
-    if (body.expectedPortal === 'DRIVER' && !['DRIVER', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+    if (body.expectedPortal === 'DRIVER' && roleCode !== 'DRIVER') {
       res.status(403).json({
-        error: 'This account does not belong to WESAL Driver',
-        errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب',
+        errorCode: 'DRIVER_ROLE_ONLY',
+        error: 'This portal is strictly restricted to Driver accounts. Please sign in with a Driver account.',
+        errorAr: 'هذا التطبيق مخصص لحسابات المندوبين فقط — لا يمكن استخدام حساب آخر للدخول إليه.',
       });
       return;
     }
     if (body.expectedPortal === 'ADMIN' && !['ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
       res.status(403).json({
-        error: 'Admin authorization required',
-        errorAr: 'يتطلب هذا القسم صلاحية إدارة المنصة',
+        errorCode: 'ADMIN_ROLE_ONLY',
+        error: 'Operations Admin authorization required for this portal.',
+        errorAr: 'يتطلب هذا القسم حساب إدارة عمليات معتمد فقط.',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'SYSADMIN' && roleCode !== 'SUPER_ADMIN') {
+      res.status(403).json({
+        errorCode: 'SYSADMIN_ROLE_ONLY',
+        error: 'System Administration portal is strictly restricted to Super Admin accounts.',
+        errorAr: 'بوابة إدارة النظام مخصصة لحساب المدير العام للنظام (SUPER_ADMIN) فقط.',
       });
       return;
     }
@@ -775,8 +787,8 @@ export function createApiRouter() {
     }
     if (body.expectedPortal === 'WEB' && roleCode !== 'CUSTOMER') {
       res.status(403).json({
-        error: 'Public web portal is restricted to Customer accounts. Partners and staff use WESAL Desktop or Mobile.',
-        errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب WESAL Desktop، وللمندوب تطبيق الجوال.',
+        error: 'Public web portal is restricted to Customer accounts. Partners and staff use their dedicated portal.',
+        errorAr: 'موقع العملاء مخصص لحسابات العملاء فقط. لا يمكن لحساب تاجر أو مندوب أو إدارة الدخول به إلى حساب العميل.',
       });
       return;
     }
@@ -2368,9 +2380,7 @@ export function createApiRouter() {
       {
         orderId: number;
         orderNumber: string;
-        customerPhone: string | null;
-        driverPhone: string | null;
-        storePhone: string | null;
+        callParticipants: ResolvedCallParticipant[];
       }
     >();
 
@@ -2384,39 +2394,11 @@ export function createApiRouter() {
         const allowed = await canUserAccessOrder(req.authUser!, ord);
         if (!allowed) continue;
 
-        let customerPhone: string | null = null;
-        let driverPhone: string | null = null;
-        let storePhone: string | null = null;
-
-        const [cust] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, ord.customerId)).limit(1);
-        if (cust?.userId) {
-          const [cu] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, cust.userId)).limit(1);
-          customerPhone = cu?.phone || null;
-        }
-        if (ord.driverId) {
-          const [drv] = await db.select({ userId: drivers.userId }).from(drivers).where(eq(drivers.id, ord.driverId)).limit(1);
-          if (drv?.userId) {
-            const [du] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, drv.userId)).limit(1);
-            driverPhone = du?.phone || null;
-          }
-        }
-        if (ord.storeId) {
-          const [st] = await db.select({ merchantId: stores.merchantId }).from(stores).where(eq(stores.id, ord.storeId)).limit(1);
-          if (st?.merchantId) {
-            const [m] = await db.select({ ownerUserId: merchants.ownerUserId }).from(merchants).where(eq(merchants.id, st.merchantId)).limit(1);
-            if (m?.ownerUserId) {
-              const [mu] = await db.select({ phone: users.phone }).from(users).where(eq(users.id, m.ownerUserId)).limit(1);
-              storePhone = mu?.phone || null;
-            }
-          }
-        }
-
+        const callParticipants = await resolveOrderCallParticipants(ord, req.authUser!.id);
         orderMap.set(ord.orderNumber.toUpperCase(), {
           orderId: ord.id,
           orderNumber: ord.orderNumber,
-          customerPhone,
-          driverPhone,
-          storePhone,
+          callParticipants,
         });
       }
     }
@@ -2429,9 +2411,7 @@ export function createApiRouter() {
         ...n,
         orderId: linked?.orderId ?? null,
         orderNumber: linked?.orderNumber ?? null,
-        customerPhone: linked?.customerPhone ?? null,
-        driverPhone: linked?.driverPhone ?? null,
-        storePhone: linked?.storePhone ?? null,
+        callParticipants: linked?.callParticipants ?? [],
       };
     });
 
@@ -5151,6 +5131,7 @@ export function createApiRouter() {
   // Register modular enterprise routers
   registerUploadsAndExtraAuthRoutes(router);
   registerEnterpriseAddonRoutes(router);
+  registerInAppCallRoutes(router);
   registerSysAdminRoutes(router);
 
   // Explicit JSON 404 handler so unmatched /api/* paths never fall through to SPA HTML

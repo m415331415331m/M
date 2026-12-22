@@ -17,7 +17,7 @@ import {
   Smartphone,
   Sun,
 } from 'lucide-react';
-import { apiRequest, setInMemoryToken } from '../lib/apiClient';
+import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
 import { playNotificationChime } from '../lib/soundAlert';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
@@ -137,7 +137,7 @@ export function SystemAdminApp() {
     if (showFeedback) setRefreshing(true);
     try {
       const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session');
-      if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
+      if (!session.authenticated || !session.user || session.user.roleCode !== 'SUPER_ADMIN') {
         setUser(null);
         setLoading(false);
         return;
@@ -209,8 +209,17 @@ export function SystemAdminApp() {
   }, [isAr, pushToast]);
 
   useEffect(() => {
-    loadSysAdmin();
+    void loadSysAdmin(false);
   }, [loadSysAdmin]);
+
+  useEffect(() => {
+    if (!user) return;
+    const unsub = subscribeRealtimeEvents((eventName) => {
+      if (eventName.startsWith('call:')) return;
+      void loadSysAdmin(false);
+    });
+    return unsub;
+  }, [user, loadSysAdmin]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,7 +227,7 @@ export function SystemAdminApp() {
     try {
       const res = await apiRequest<{ token: string }>('/api/auth/login', {
         method: 'POST',
-        body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'ADMIN' },
+        body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'SYSADMIN' },
       });
       setInMemoryToken(res.token);
       await loadSysAdmin();

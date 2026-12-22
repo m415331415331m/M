@@ -258,6 +258,15 @@ export interface StatusHistoryDto {
   createdAt: string;
 }
 
+export interface CallParticipantDto {
+  userId: number;
+  name: string;
+  roleCode: string;
+  labelAr: string;
+  labelEn: string;
+  online: boolean;
+}
+
 export interface NotificationDto {
   id: number;
   titleAr: string;
@@ -270,9 +279,7 @@ export interface NotificationDto {
   orderId?: number | null;
   orderNumber?: string | null;
   ticketId?: number | null;
-  customerPhone?: string | null;
-  driverPhone?: string | null;
-  storePhone?: string | null;
+  callParticipants?: CallParticipantDto[];
 }
 
 export interface LivePresenceSummaryDto {

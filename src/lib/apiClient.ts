@@ -190,61 +190,96 @@ export async function uploadFileToApi(file: File, entityType = 'GENERAL'): Promi
   });
 }
 
-export function subscribeRealtimeEvents(
-  onEvent: (eventName: string, payload: Record<string, unknown>) => void,
-  onResync?: () => void,
-): () => void {
+interface WsListenerEntry {
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void;
+  onResync?: () => void;
+}
+
+const wsListeners = new Set<WsListenerEntry>();
+let activeWs: WebSocket | null = null;
+let activeWsToken: string | null = null;
+let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let wsPingTimer: ReturnType<typeof setInterval> | null = null;
+let wsAttempt = 0;
+let wsHasConnectedOnce = false;
+const wsSeenEventIds = new Set<string>();
+const wsSeenOrder: string[] = [];
+
+function markSharedEventSeen(id?: string): boolean {
+  if (!id) return false;
+  if (wsSeenEventIds.has(id)) return true;
+  wsSeenEventIds.add(id);
+  wsSeenOrder.push(id);
+  if (wsSeenOrder.length > 350) {
+    const oldest = wsSeenOrder.shift();
+    if (oldest) wsSeenEventIds.delete(oldest);
+  }
+  return false;
+}
+
+function closeSharedWs(): void {
+  if (wsRetryTimer) {
+    clearTimeout(wsRetryTimer);
+    wsRetryTimer = null;
+  }
+  if (wsPingTimer) {
+    clearInterval(wsPingTimer);
+    wsPingTimer = null;
+  }
+  if (activeWs) {
+    const s = activeWs;
+    activeWs = null;
+    s.onclose = null;
+    s.close();
+  }
+}
+
+function ensureSharedWsConnected(): void {
+  if (typeof window === 'undefined' || wsListeners.size === 0) return;
+  if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
+    if (activeWsToken === inMemoryBearerToken) return;
+    closeSharedWs();
+  }
+  const profile = readNetworkProfile();
+  if (profile.quality === 'offline') {
+    if (!wsRetryTimer) {
+      wsRetryTimer = setTimeout(() => {
+        wsRetryTimer = null;
+        ensureSharedWsConnected();
+      }, 800);
+    }
+    return;
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const tokenQuery = inMemoryBearerToken ? `?token=${encodeURIComponent(inMemoryBearerToken)}` : '';
+  const tokenSnap = inMemoryBearerToken;
+  const tokenQuery = tokenSnap ? `?token=${encodeURIComponent(tokenSnap)}` : '';
   const wsUrl = `${protocol}//${window.location.host}/ws${tokenQuery}`;
-  let socket: WebSocket | null = null;
-  let closed = false;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let pingTimer: ReturnType<typeof setInterval> | null = null;
-  let attempt = 0;
-  let hasConnectedOnce = false;
-  const seenEventIds = new Set<string>();
-  const seenOrder: string[] = [];
 
-  const markEventSeen = (id?: string): boolean => {
-    if (!id) return false;
-    if (seenEventIds.has(id)) return true;
-    seenEventIds.add(id);
-    seenOrder.push(id);
-    if (seenOrder.length > 250) {
-      const oldest = seenOrder.shift();
-      if (oldest) seenEventIds.delete(oldest);
-    }
-    return false;
-  };
+  try {
+    const ws = new WebSocket(wsUrl);
+    activeWs = ws;
+    activeWsToken = tokenSnap;
 
-  const connect = () => {
-    if (closed) return;
-    const profile = readNetworkProfile();
-    if (profile.quality === 'offline') {
-      retryTimer = setTimeout(connect, profile.wsBaseRetryMs);
-      return;
-    }
-    try {
-      socket = new WebSocket(wsUrl);
-    } catch {
-      retryTimer = setTimeout(connect, profile.wsBaseRetryMs);
-      return;
-    }
-    socket.onopen = () => {
-      attempt = 0;
-      if (pingTimer) clearInterval(pingTimer);
-      pingTimer = setInterval(() => {
-        if (socket && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'ping' }));
+    ws.onopen = () => {
+      wsAttempt = 0;
+      if (wsPingTimer) clearInterval(wsPingTimer);
+      wsPingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }));
         }
-      }, 25_000);
-      if (hasConnectedOnce && onResync) {
-        onResync();
+      }, 15_000);
+      if (wsHasConnectedOnce) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resync' }));
+        }
+        for (const listener of wsListeners) {
+          listener.onResync?.();
+        }
       }
-      hasConnectedOnce = true;
+      wsHasConnectedOnce = true;
     };
-    socket.onmessage = (msg) => {
+
+    ws.onmessage = (msg) => {
       try {
         const parsed = JSON.parse(msg.data as string) as {
           event?: string;
@@ -254,32 +289,66 @@ export function subscribeRealtimeEvents(
         if (!parsed.event || parsed.event === 'connected' || parsed.event === 'pong' || parsed.event === 'resync:ack') {
           return;
         }
-        if (markEventSeen(parsed.eventId)) return;
-        onEvent(parsed.event, parsed.payload ?? {});
+        if (markSharedEventSeen(parsed.eventId)) return;
+        const payload = parsed.payload ?? {};
+        for (const listener of wsListeners) {
+          listener.onEvent(parsed.event, payload);
+        }
       } catch {
         // Ignore malformed frame
       }
     };
-    socket.onclose = () => {
-      if (pingTimer) {
-        clearInterval(pingTimer);
-        pingTimer = null;
+
+    ws.onclose = () => {
+      if (activeWs === ws) activeWs = null;
+      if (wsPingTimer) {
+        clearInterval(wsPingTimer);
+        wsPingTimer = null;
       }
-      if (!closed) {
-        const delay = Math.min(profile.wsMaxRetryMs, computeRetryDelayMs(attempt, profile.wsBaseRetryMs));
-        attempt += 1;
-        retryTimer = setTimeout(connect, delay);
+      if (wsListeners.size > 0) {
+        const base = Math.min(350, profile.wsBaseRetryMs);
+        const delay = Math.min(profile.wsMaxRetryMs, computeRetryDelayMs(wsAttempt, base));
+        wsAttempt += 1;
+        wsRetryTimer = setTimeout(() => {
+          wsRetryTimer = null;
+          ensureSharedWsConnected();
+        }, delay);
       }
     };
-  };
+  } catch {
+    wsRetryTimer = setTimeout(() => {
+      wsRetryTimer = null;
+      ensureSharedWsConnected();
+    }, 600);
+  }
+}
 
-  connect();
+export function sendRealtimeFrame(frame: Record<string, unknown>): boolean {
+  if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+    try {
+      activeWs.send(JSON.stringify(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function subscribeRealtimeEvents(
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void,
+  onResync?: () => void,
+): () => void {
+  const entry: WsListenerEntry = { onEvent, onResync };
+  wsListeners.add(entry);
+  ensureSharedWsConnected();
 
   return () => {
-    closed = true;
-    if (retryTimer) clearTimeout(retryTimer);
-    if (pingTimer) clearInterval(pingTimer);
-    if (socket) socket.close();
+    wsListeners.delete(entry);
+    if (wsListeners.size === 0) {
+      closeSharedWs();
+      wsHasConnectedOnce = false;
+    }
   };
 }
 

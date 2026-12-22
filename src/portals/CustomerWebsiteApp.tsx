@@ -39,6 +39,7 @@ import {
   Tag,
   Trash2,
   User,
+  Video,
   Volume2,
   VolumeX,
   Wallet,
@@ -70,6 +71,7 @@ import type {
   WalletTransactionDto,
 } from '../types/ecosystem';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
+import { InAppCallOverlay, type OutgoingCallTarget } from '../components/InAppCallOverlay';
 import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
 import { ORDER_LIFECYCLE_STEPS, ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 
@@ -187,6 +189,7 @@ export function CustomerWebsiteApp() {
     return 'light';
   });
   const [notifDrawerOpen, setNotifDrawerOpen] = useState<boolean>(false);
+  const [outgoingCall, setOutgoingCall] = useState<OutgoingCallTarget | null>(null);
   const [sideNavOpen, setSideNavOpen] = useState<boolean>(false);
   const [supportDrawerOpen, setSupportDrawerOpen] = useState<boolean>(false);
   const [supportDrawerSending, setSupportDrawerSending] = useState<boolean>(false);
@@ -503,7 +506,7 @@ export function CustomerWebsiteApp() {
         user: AuthUserDto | null;
         addresses: AddressDto[];
       }>('/api/auth/session');
-      if (!session.authenticated || !session.user) {
+      if (!session.authenticated || !session.user || session.user.roleCode !== 'CUSTOMER') {
         setUser(null);
         setAddresses([]);
         return;
@@ -683,6 +686,7 @@ export function CustomerWebsiteApp() {
 
   useEffect(() => {
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
+      if (eventName.startsWith('call:')) return;
       if (eventName === 'order:delay_alert' || eventName === 'order:delay_alarm') {
         playNotificationChime('alert');
         const orderId = Number(payload?.orderId ?? 0);
@@ -1667,6 +1671,16 @@ export function CustomerWebsiteApp() {
         </div>
       )}
 
+      <InAppCallOverlay
+        currentUserId={user?.id}
+        isAr={isAr}
+        outgoingRequest={outgoingCall}
+        onClearOutgoing={() => setOutgoingCall(null)}
+        onToast={(kind, msg) => {
+          if (kind === 'error') setBannerError(msg);
+          else setBannerSuccess(msg);
+        }}
+      />
       {/* Live Notifications & Alerts Slide-Over (Opens RIGHT in Arabic, LEFT in English) */}
       {notifDrawerOpen && user && (
         <PortalNotificationsDrawer
@@ -1689,6 +1703,7 @@ export function CustomerWebsiteApp() {
             setSelectedOrderId(orderId);
             navigate(`/orders/${orderId}`, 'order-detail');
           }}
+          onStartCall={(target) => setOutgoingCall(target)}
         />
       )}
       {notifDrawerOpen && !user && (
@@ -2922,29 +2937,104 @@ export function CustomerWebsiteApp() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-bold">{t('خريطة التوصيل المباشرة', 'Live Delivery Map')}</h2>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600 dark:text-stone-300">
-                      {orderDetail.store?.phone && (
-                        <a
-                          href={`tel:${orderDetail.store.phone}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E5C358] font-semibold"
-                        >
-                          <Phone className="w-3 h-3" />
-                          <span>{t('اتصال بالمتجر', 'Call Store')}</span>
-                        </a>
-                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await apiRequest<{
+                              orderId: number;
+                              orderNumber: string;
+                              participants: Array<{ userId: number; name: string; roleCode: string; online: boolean }>;
+                            }>(`/api/orders/${orderDetail.order.id}/call-participants`);
+                            const target = res.participants.find((p) => p.roleCode === 'MERCHANT') || res.participants[0];
+                            if (!target) {
+                              setBannerError(t('لا يوجد حساب متجر متاح للاتصال الداخلي حالياً', 'No store account available for in-app calling'));
+                              return;
+                            }
+                            setOutgoingCall({
+                              orderId: res.orderId,
+                              orderNumber: res.orderNumber,
+                              targetUserId: target.userId,
+                              targetName: target.name,
+                              targetRole: target.roleCode,
+                              mode: 'audio',
+                            });
+                          } catch (err) {
+                            setBannerError((err as Error).message);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E5C358] font-semibold cursor-pointer"
+                      >
+                        <Phone className="w-3 h-3" />
+                        <span>{t('اتصال داخلي بالمتجر', 'Call Store (In-App)')}</span>
+                      </button>
                       {orderDetail.driver ? (
                         <>
                           <span>
                             {orderDetail.driver.fullName} · {orderDetail.driver.plateNumber}
                           </span>
-                          {orderDetail.driver.phone && (
-                            <a
-                              href={`tel:${orderDetail.driver.phone}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-semibold"
-                            >
-                              <Phone className="w-3 h-3" />
-                              <span>{t('اتصال بالمندوب', 'Call Courier')}</span>
-                            </a>
-                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await apiRequest<{
+                                  orderId: number;
+                                  orderNumber: string;
+                                  participants: Array<{ userId: number; name: string; roleCode: string; online: boolean }>;
+                                }>(`/api/orders/${orderDetail.order.id}/call-participants`);
+                                const target = res.participants.find((p) => p.roleCode === 'DRIVER') || res.participants[0];
+                                if (!target) {
+                                  setBannerError(t('المندوب غير متاح للاتصال الداخلي حالياً', 'Courier is unavailable for in-app calling'));
+                                  return;
+                                }
+                                setOutgoingCall({
+                                  orderId: res.orderId,
+                                  orderNumber: res.orderNumber,
+                                  targetUserId: target.userId,
+                                  targetName: target.name,
+                                  targetRole: target.roleCode,
+                                  mode: 'audio',
+                                });
+                              } catch (err) {
+                                setBannerError((err as Error).message);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-semibold cursor-pointer"
+                          >
+                            <Phone className="w-3 h-3" />
+                            <span>{t('اتصال صوتي بالمندوب', 'Voice Courier')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await apiRequest<{
+                                  orderId: number;
+                                  orderNumber: string;
+                                  participants: Array<{ userId: number; name: string; roleCode: string; online: boolean }>;
+                                }>(`/api/orders/${orderDetail.order.id}/call-participants`);
+                                const target = res.participants.find((p) => p.roleCode === 'DRIVER') || res.participants[0];
+                                if (!target) {
+                                  setBannerError(t('المندوب غير متاح للمكالمة المرئية حالياً', 'Courier is unavailable for video calling'));
+                                  return;
+                                }
+                                setOutgoingCall({
+                                  orderId: res.orderId,
+                                  orderNumber: res.orderNumber,
+                                  targetUserId: target.userId,
+                                  targetName: target.name,
+                                  targetRole: target.roleCode,
+                                  mode: 'video',
+                                });
+                              } catch (err) {
+                                setBannerError((err as Error).message);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D4AF37] text-[#9A7410] dark:text-[#E5C358] font-semibold cursor-pointer"
+                          >
+                            <Video className="w-3 h-3" />
+                            <span>{t('فيديو', 'Video')}</span>
+                          </button>
                         </>
                       ) : (
                         <span className="text-xs text-stone-500 dark:text-stone-400">{t('بانتظار تعيين مندوب', 'Awaiting driver assignment')}</span>
