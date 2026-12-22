@@ -38,12 +38,12 @@ export default defineConfig(() => {
     },
     build: {
       target: 'es2020',
-      minify: 'esbuild' as const,
+      minify: 'oxc' as const,
       sourcemap: false,
       assetsInlineLimit: 4096,
       cssCodeSplit: true,
       chunkSizeWarningLimit: 450,
-      rollupOptions: {
+      rolldownOptions: {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;

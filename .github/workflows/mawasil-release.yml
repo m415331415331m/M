@@ -197,15 +197,20 @@ jobs:
           KEY_ALIAS: ${{ secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
+          set -euo pipefail
           APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           AAB_PATH=$(find apps/mawasil-customer/android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+          echo "Detected APK: ${APK_PATH:-NONE}"
+          echo "Detected AAB: ${AAB_PATH:-NONE}"
           test -n "$APK_PATH" && test -s "$APK_PATH"
           test -n "$AAB_PATH" && test -s "$AAB_PATH"
           cp "$APK_PATH" raw-customer.apk
           cp "$AAB_PATH" WESAL-Customer.aab
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
-          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+          test -x "$BUILD_TOOLS/apksigner"
+          if [ -n "${KS_B64:-}" ] && [ -n "${KS_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then
+            echo "Signing WESAL-Customer.apk with release keystore..."
             echo "$KS_B64" | base64 --decode > release.keystore
             "$BUILD_TOOLS/zipalign" -f -p 4 raw-customer.apk aligned-customer.apk
             "$BUILD_TOOLS/apksigner" sign \
@@ -217,12 +222,21 @@ jobs:
               aligned-customer.apk
             rm -f release.keystore
           else
+            echo "WARNING: Release keystore secrets missing; using Gradle debug-signed APK fallback."
             cp raw-customer.apk WESAL-Customer.apk
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose WESAL-Customer.apk
           echo "Verifying vector icon fonts packaged inside WESAL-Customer.apk..."
-          unzip -l WESAL-Customer.apk | grep -iE "\.ttf$" | head -n 30
-          unzip -l WESAL-Customer.apk | grep -iq "Ionicons\.ttf"
+          unzip -l WESAL-Customer.apk | grep -iE "\.ttf$" | head -n 30 || true
+          IONICONS_LINE=$(unzip -l WESAL-Customer.apk | grep -iE "ionicons.*\.ttf$" | head -n 1 || true)
+          test -n "$IONICONS_LINE"
+          IONICONS_BYTES=$(echo "$IONICONS_LINE" | awk '{print $1}')
+          echo "Customer APK Ionicons entry: $IONICONS_LINE"
+          test "$IONICONS_BYTES" -gt 10000
+          echo "Verifying vector icon fonts packaged inside WESAL-Customer.aab..."
+          AAB_IONICONS_LINE=$(unzip -l WESAL-Customer.aab | grep -iE "ionicons.*\.ttf$" | head -n 1 || true)
+          test -n "$AAB_IONICONS_LINE"
+          echo "Customer AAB Ionicons entry: $AAB_IONICONS_LINE"
           APK_SIZE=$(wc -c < WESAL-Customer.apk)
           AAB_SIZE=$(wc -c < WESAL-Customer.aab)
           echo "WESAL-Customer.apk: $APK_SIZE bytes | WESAL-Customer.aab: $AAB_SIZE bytes"
@@ -244,7 +258,6 @@ jobs:
     needs: verify-core-and-web
     runs-on: macos-latest
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -292,6 +305,7 @@ jobs:
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
+          EX_DEV_CLIENT_NETWORK_INSPECTOR: 'false'
           IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
         run: |
           for attempt in 1 2; do
@@ -336,8 +350,11 @@ jobs:
             xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/customer.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-customer" -quiet
             cp "$(find "$RUNNER_TEMP/export-customer" -name "*.ipa" | head -n 1)" WESAL-Customer-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
+            echo "IOS_SIGNING_MODE=SIGNED_DISTRIBUTION"
           else
-            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" DEVELOPMENT_TEAM="" CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" ENABLE_USER_SCRIPT_SANDBOXING=NO DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/cust-xcodebuild.log" 2>&1; then
+            echo "WARNING: Apple signing secrets missing; building UNSIGNED_DEVELOPMENT_ARCHIVE IPA (not valid for App Store/TestFlight without signing)."
+            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-customer-derived" DEVELOPMENT_TEAM="" CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" ENABLE_USER_SCRIPT_SANDBOXING=NO DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" GCC_PREPROCESSOR_DEFINITIONS='$(inherited) FMT_USE_CONSTEVAL=0' OTHER_CPLUSPLUSFLAGS='$(inherited) -DFMT_USE_CONSTEVAL=0' build > "$RUNNER_TEMP/cust-xcodebuild.log" 2>&1; then
+              cp "$RUNNER_TEMP/cust-xcodebuild.log" customer-xcodebuild-failure.log || true
               grep -iE "error:|fatal:" "$RUNNER_TEMP/cust-xcodebuild.log" | tail -n 50 || true
               tail -n 100 "$RUNNER_TEMP/cust-xcodebuild.log"
               exit 1
@@ -354,13 +371,20 @@ jobs:
           test "$IPA_SIZE" -lt 262144000
           unzip -tq WESAL-Customer-iOS.ipa
 
+      - name: Upload Customer iOS failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WESAL-Customer-iOS-Failure-Log
+          path: customer-xcodebuild-failure.log
+          if-no-files-found: ignore
+
       - name: Upload Customer iOS IPA artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: WESAL-Customer-iOS-IPA
           path: WESAL-Customer-iOS.ipa
-          if-no-files-found: ignore
 
   build-driver-android:
     name: Build WESAL-Driver APK & AAB (Android + R8)
@@ -457,15 +481,20 @@ jobs:
           KEY_ALIAS: ${{ secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
+          set -euo pipefail
           APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           AAB_PATH=$(find apps/mawasil-driver/android/app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+          echo "Detected APK: ${APK_PATH:-NONE}"
+          echo "Detected AAB: ${AAB_PATH:-NONE}"
           test -n "$APK_PATH" && test -s "$APK_PATH"
           test -n "$AAB_PATH" && test -s "$AAB_PATH"
           cp "$APK_PATH" raw-driver.apk
           cp "$AAB_PATH" WESAL-Driver.aab
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
-          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+          test -x "$BUILD_TOOLS/apksigner"
+          if [ -n "${KS_B64:-}" ] && [ -n "${KS_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then
+            echo "Signing WESAL-Driver.apk with release keystore..."
             echo "$KS_B64" | base64 --decode > release.keystore
             "$BUILD_TOOLS/zipalign" -f -p 4 raw-driver.apk aligned-driver.apk
             "$BUILD_TOOLS/apksigner" sign \
@@ -477,12 +506,21 @@ jobs:
               aligned-driver.apk
             rm -f release.keystore
           else
+            echo "WARNING: Release keystore secrets missing; using Gradle debug-signed APK fallback."
             cp raw-driver.apk WESAL-Driver.apk
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose WESAL-Driver.apk
           echo "Verifying vector icon fonts packaged inside WESAL-Driver.apk..."
-          unzip -l WESAL-Driver.apk | grep -iE "\.ttf$" | head -n 30
-          unzip -l WESAL-Driver.apk | grep -iq "Ionicons\.ttf"
+          unzip -l WESAL-Driver.apk | grep -iE "\.ttf$" | head -n 30 || true
+          IONICONS_LINE=$(unzip -l WESAL-Driver.apk | grep -iE "ionicons.*\.ttf$" | head -n 1 || true)
+          test -n "$IONICONS_LINE"
+          IONICONS_BYTES=$(echo "$IONICONS_LINE" | awk '{print $1}')
+          echo "Driver APK Ionicons entry: $IONICONS_LINE"
+          test "$IONICONS_BYTES" -gt 10000
+          echo "Verifying vector icon fonts packaged inside WESAL-Driver.aab..."
+          AAB_IONICONS_LINE=$(unzip -l WESAL-Driver.aab | grep -iE "ionicons.*\.ttf$" | head -n 1 || true)
+          test -n "$AAB_IONICONS_LINE"
+          echo "Driver AAB Ionicons entry: $AAB_IONICONS_LINE"
           APK_SIZE=$(wc -c < WESAL-Driver.apk)
           AAB_SIZE=$(wc -c < WESAL-Driver.aab)
           echo "WESAL-Driver.apk: $APK_SIZE bytes | WESAL-Driver.aab: $AAB_SIZE bytes"
@@ -504,7 +542,6 @@ jobs:
     needs: verify-core-and-web
     runs-on: macos-latest
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -552,6 +589,7 @@ jobs:
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
+          EX_DEV_CLIENT_NETWORK_INSPECTOR: 'false'
           IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
         run: |
           for attempt in 1 2; do
@@ -596,8 +634,11 @@ jobs:
             xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/driver.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export-driver" -quiet
             cp "$(find "$RUNNER_TEMP/export-driver" -name "*.ipa" | head -n 1)" WESAL-Driver-iOS.ipa
             security delete-keychain "$KEYCHAIN_PATH" || true
+            echo "IOS_SIGNING_MODE=SIGNED_DISTRIBUTION"
           else
-            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" DEVELOPMENT_TEAM="" CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" ENABLE_USER_SCRIPT_SANDBOXING=NO DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" build > "$RUNNER_TEMP/drv-xcodebuild.log" 2>&1; then
+            echo "WARNING: Apple signing secrets missing; building UNSIGNED_DEVELOPMENT_ARCHIVE IPA (not valid for App Store/TestFlight without signing)."
+            if ! xcodebuild -workspace "$WORKSPACE_FILE" -scheme "$SCHEME_NAME" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-driver-derived" DEVELOPMENT_TEAM="" CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" EXPANDED_CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO PROVISIONING_PROFILE_SPECIFIER="" ENABLE_USER_SCRIPT_SANDBOXING=NO DEAD_CODE_STRIPPING=YES SWIFT_OPTIMIZATION_LEVEL="-Osize" GCC_PREPROCESSOR_DEFINITIONS='$(inherited) FMT_USE_CONSTEVAL=0' OTHER_CPLUSPLUSFLAGS='$(inherited) -DFMT_USE_CONSTEVAL=0' build > "$RUNNER_TEMP/drv-xcodebuild.log" 2>&1; then
+              cp "$RUNNER_TEMP/drv-xcodebuild.log" driver-xcodebuild-failure.log || true
               grep -iE "error:|fatal:" "$RUNNER_TEMP/drv-xcodebuild.log" | tail -n 50 || true
               tail -n 100 "$RUNNER_TEMP/drv-xcodebuild.log"
               exit 1
@@ -614,13 +655,20 @@ jobs:
           test "$IPA_SIZE" -lt 262144000
           unzip -tq WESAL-Driver-iOS.ipa
 
+      - name: Upload Driver iOS failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WESAL-Driver-iOS-Failure-Log
+          path: driver-xcodebuild-failure.log
+          if-no-files-found: ignore
+
       - name: Upload Driver iOS IPA artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: WESAL-Driver-iOS-IPA
           path: WESAL-Driver-iOS.ipa
-          if-no-files-found: ignore
 
   build-windows-desktop:
     name: Build WESAL-Desktop-Setup.exe (Windows)
@@ -672,7 +720,7 @@ jobs:
 
   publish-release:
     name: Publish وِصَال | WESAL — Stable Release
-    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-driver-android.result == 'success' && needs.build-windows-desktop.result == 'success' }}
+    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-customer-ios.result == 'success' && needs.build-driver-android.result == 'success' && needs.build-driver-ios.result == 'success' && needs.build-windows-desktop.result == 'success' }}
     needs: [verify-core-and-web, build-customer-android, build-customer-ios, build-driver-android, build-driver-ios, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
@@ -691,11 +739,11 @@ jobs:
           cp release-assets/WESAL-Customer-Android/WESAL-Customer.aab final-release/
           cp release-assets/WESAL-Driver-Android/WESAL-Driver.apk final-release/
           cp release-assets/WESAL-Driver-Android/WESAL-Driver.aab final-release/
+          cp release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa final-release/
+          cp release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa final-release/
           cp release-assets/WESAL-Desktop-Setup/WESAL-Desktop-Setup.exe final-release/
           cp release-assets/WESAL-Web-Production/WESAL-Web-Production.tar.gz final-release/
           cp release-assets/WESAL-Web-Production/TEST_REPORT.md final-release/
-          [ -f release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa ] && cp release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa final-release/ || true
-          [ -f release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa ] && cp release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa final-release/ || true
           cp INSTALL.md CHANGELOG.md final-release/
           for f in final-release/*; do
             SZ=$(wc -c < "$f")

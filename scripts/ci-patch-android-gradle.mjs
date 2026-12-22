@@ -14,6 +14,7 @@ const extraProps = [
   'android.enableShrinkResourcesInReleaseBuilds=true',
   'android.enableR8.fullMode=true',
   'android.enablePngCrunchInReleaseBuilds=true',
+  'EX_DEV_CLIENT_NETWORK_INSPECTOR=false',
   'reactNativeArchitectures=armeabi-v7a,arm64-v8a',
   'org.gradle.daemon=false',
   'org.gradle.parallel=false',
@@ -30,6 +31,22 @@ for (const prop of extraProps) {
   gp = rx.test(gp) ? gp.replace(rx, prop) : `${gp}\n${prop}`;
 }
 fs.writeFileSync(gpPath, `${gp.trimEnd()}\n`, 'utf8');
+
+// Preserve Metro-bundled raw fonts (@expo/vector-icons Ionicons.ttf, etc.) and JS-resolved image assets
+// when AGP Resource Shrinker (android.enableShrinkResourcesInReleaseBuilds=true) runs over Hermes bytecode.
+const rawResDir = path.join(cwd, 'android', 'app', 'src', 'main', 'res', 'raw');
+fs.mkdirSync(rawResDir, { recursive: true });
+const keepXmlPath = path.join(rawResDir, 'keep.xml');
+fs.writeFileSync(
+  keepXmlPath,
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources xmlns:tools="http://schemas.android.com/tools"',
+    '    tools:keep="@raw/*,@font/*,@drawable/node_modules_*,@drawable/assets_*" />',
+    '',
+  ].join('\n'),
+  'utf8',
+);
 
 // Audit settings.gradle & root build.gradle for duplicate Maven repository entries
 for (const rel of ['android/settings.gradle', 'android/build.gradle']) {
@@ -99,4 +116,4 @@ if (!pg.includes('-keep class com.wesal.**')) {
   fs.writeFileSync(pgPath, pg, 'utf8');
 }
 
-console.log(`Patched Android release Gradle & ProGuard config in ${cwd}`);
+console.log(`Patched Android release Gradle, R8 keep.xml & ProGuard config in ${cwd}`);

@@ -17,7 +17,9 @@ files:
   - package.json
   - "!**/*.map"
   - "!**/*.d.ts"
+  - "!**/*.ts"
   - "!**/*.md"
+  - "!node_modules/**/@types/**"
   - "!node_modules/**/{test,tests,__tests__,example,examples,docs,.github}/**"
 win:
   target:

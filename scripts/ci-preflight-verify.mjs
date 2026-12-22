@@ -30,6 +30,12 @@ function readText(rel) {
   return fs.readFileSync(full, 'utf8');
 }
 
+function readJson(rel) {
+  const txt = readText(rel);
+  if (txt === null) return null;
+  return JSON.parse(txt);
+}
+
 function walkFiles(dir, exts, out = []) {
   const fullDir = path.join(root, dir);
   if (!fs.existsSync(fullDir)) return out;
@@ -65,6 +71,7 @@ function walkFiles(dir, exts, out = []) {
 const requiredFiles = [
   'package.json',
   'tsconfig.json',
+  'vite.config.ts',
   'server.ts',
   'src/server/routes.ts',
   'src/server/wsHub.ts',
@@ -84,6 +91,8 @@ const requiredFiles = [
   'apps/mawasil-driver/src/api/client.ts',
   'apps/mawasil-driver/src/screens/DriverWorkspace.tsx',
   'apps/mawasil-desktop/package.json',
+  'apps/mawasil-desktop/electron-builder.yml',
+  'apps/mawasil-desktop/renderer/vite.config.mts',
   'apps/mawasil-desktop/src/main.ts',
   'apps/mawasil-desktop/renderer/src/App.tsx',
 ];
@@ -115,8 +124,61 @@ for (const pkgPath of [
 }
 pass('Dependency & JSON Config Integrity', 'All package.json, app.json, eas.json parsed cleanly');
 
+const rootPkg = readJson('package.json');
+const desktopPkg = readJson('apps/mawasil-desktop/package.json');
+const viteConfigs = [
+  { file: 'vite.config.ts', pkg: rootPkg },
+  { file: 'apps/mawasil-desktop/renderer/vite.config.mts', pkg: desktopPkg },
+];
+for (const { file, pkg } of viteConfigs) {
+  const txt = readText(file) || '';
+  const viteVer = String(pkg?.devDependencies?.vite || pkg?.dependencies?.vite || '');
+  const usesEsbuildMinify = /minify\s*:\s*['"]esbuild['"]/.test(txt);
+  const hasDirectEsbuild = Boolean(pkg?.dependencies?.esbuild || pkg?.devDependencies?.esbuild);
+  if (usesEsbuildMinify && !hasDirectEsbuild) {
+    fail(
+      'Vite Toolchain Compatibility',
+      `${file} uses minify: 'esbuild' with Vite ${viteVer} but package lacks direct esbuild dependency (must use minify: 'oxc')`,
+    );
+  } else if (/minify\s*:\s*['"]oxc['"]/.test(txt)) {
+    pass('Vite Toolchain Compatibility', `${file} uses native Oxc minification for Vite ${viteVer}`);
+  } else {
+    warn('Vite Toolchain Compatibility', `${file} does not explicitly pin minify: 'oxc'`);
+  }
+  if (/\b__dirname\b/.test(txt)) {
+    fail('Vite ESM Hygiene', `${file} references __dirname in ESM config (use import.meta.url)`);
+  }
+}
+
+for (const appName of ['mawasil-customer', 'mawasil-driver']) {
+  const pkg = readJson(`apps/${appName}/package.json`);
+  const deps = pkg?.dependencies || {};
+  if (!String(deps.expo || '').includes('53.')) {
+    fail('Mobile SDK Alignment', `${appName} expected Expo SDK 53, got ${deps.expo}`);
+  } else if (deps.react !== '19.0.0' || deps['react-native'] !== '0.79.6') {
+    fail('Mobile SDK Alignment', `${appName} react=${deps.react}, react-native=${deps['react-native']} mismatch`);
+  } else if (!deps['@expo/vector-icons'] || !deps['expo-font']) {
+    fail('Mobile SDK Alignment', `${appName} missing @expo/vector-icons or expo-font`);
+  } else {
+    pass('Mobile SDK Alignment', `${appName} aligned (Expo ${deps.expo}, RN ${deps['react-native']}, React ${deps.react})`);
+  }
+
+  const fontsDir = path.join(root, `apps/${appName}/node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts`);
+  if (fs.existsSync(fontsDir)) {
+    for (const fontName of ['Ionicons.ttf', 'AntDesign.ttf', 'MaterialIcons.ttf']) {
+      const f = path.join(fontsDir, fontName);
+      if (!fs.existsSync(f) || fs.statSync(f).size < 10000) {
+        fail('Installed Font Verification', `${appName} font missing or corrupted: ${fontName}`);
+      }
+    }
+    pass('Installed Font Verification', `${appName} installed vector icon fonts intact`);
+  }
+}
+
 const wfText = readText('.github/workflows/mawasil-release.yml') || '';
 const gradlePatchText = readText('scripts/ci-patch-android-gradle.mjs') || '';
+const iosPatchText = readText('scripts/ci-patch-ios-podfile.mjs') || '';
+
 if (/find\s+.*Fonts.*-delete/i.test(wfText) || /prune unused icon fonts/i.test(wfText)) {
   fail('Icon Font Guard', 'Workflow still contains destructive icon font pruning command');
 } else if (/Fonts.*-delete/i.test(gradlePatchText)) {
@@ -124,6 +186,61 @@ if (/find\s+.*Fonts.*-delete/i.test(wfText) || /prune unused icon fonts/i.test(w
 } else {
   pass('Icon Font Guard', 'No destructive vector icon font pruning found in CI or scripts');
 }
+
+if (
+  !gradlePatchText.includes('keep.xml') ||
+  !gradlePatchText.includes('@raw/*') ||
+  !gradlePatchText.includes('android.enableShrinkResourcesInReleaseBuilds=true') ||
+  !gradlePatchText.includes('android.enableR8.fullMode=true')
+) {
+  fail('Android R8 & Keep Guard', 'ci-patch-android-gradle.mjs missing res/raw/keep.xml or R8 shrinking guards');
+} else {
+  pass('Android R8 & Keep Guard', 'R8 full mode + shrinkResources + res/raw/keep.xml font preservation verified');
+}
+
+if (
+  !gradlePatchText.includes('org.gradle.internal.repository.max.retries') ||
+  !gradlePatchText.includes('org.gradle.parallel=false')
+) {
+  fail('Gradle 429 Mitigation', 'scripts/ci-patch-android-gradle.mjs missing retry/backoff/parallel guard');
+} else {
+  pass('Gradle 429 Mitigation', 'Bounded retries, backoff, timeouts, and parallel=false configured');
+}
+
+if (
+  !iosPatchText.includes('FMT_USE_CONSTEVAL=0') ||
+  !iosPatchText.includes('ENABLE_BITCODE') ||
+  !iosPatchText.includes('DEAD_CODE_STRIPPING') ||
+  !iosPatchText.includes('react_native_post_install')
+) {
+  fail('iOS Xcode 26 / fmt Guard', 'scripts/ci-patch-ios-podfile.mjs missing FMT_USE_CONSTEVAL=0 or post_install ordering');
+} else {
+  pass('iOS Xcode 26 / fmt Guard', 'FMT_USE_CONSTEVAL=0 + Release stripping + post_install ordering verified');
+}
+
+const ebYml = readText('apps/mawasil-desktop/electron-builder.yml') || '';
+if (!/compression:\s*maximum/.test(ebYml) || !/asar:\s*true/.test(ebYml) || !/target:\s*nsis/.test(ebYml)) {
+  fail('Desktop Packaging Config', 'electron-builder.yml missing maximum compression, asar, or nsis target');
+} else {
+  pass('Desktop Packaging Config', 'NSIS x64 + ASAR + maximum compression + RTL/EN languages configured');
+}
+
+for (const assetRel of [
+  'apps/mawasil-desktop/assets/icon.ico',
+  'apps/mawasil-desktop/assets/icon.png',
+  'apps/mawasil-customer/assets/icon.png',
+  'apps/mawasil-customer/assets/adaptive-icon.png',
+  'apps/mawasil-customer/assets/splash-icon.png',
+  'apps/mawasil-driver/assets/icon.png',
+  'apps/mawasil-driver/assets/adaptive-icon.png',
+  'apps/mawasil-driver/assets/splash-icon.png',
+]) {
+  const full = path.join(root, assetRel);
+  if (!fs.existsSync(full) || fs.statSync(full).size < 100) {
+    fail('Core Binary Assets', `Missing or empty asset: ${assetRel}`);
+  }
+}
+pass('Core Binary Assets', 'All 8 Desktop/Customer/Driver app icons and splash assets exist');
 
 const mobileFiles = [
   ...walkFiles('apps/mawasil-customer', ['.ts', '.tsx']),
@@ -193,33 +310,33 @@ if (/\bsubmitTicket\s*\(/.test(custWs) && !/(const|function)\s+submitTicket\b/.t
   pass('Support Ticket Wiring', 'Customer & Driver support ticket handlers properly defined and wired');
 }
 
-if (
-  !gradlePatchText.includes('org.gradle.internal.repository.max.retries') ||
-  !gradlePatchText.includes('org.gradle.parallel=false')
-) {
-  fail('Gradle 429 Mitigation', 'scripts/ci-patch-android-gradle.mjs missing retry/backoff/parallel guard');
-} else {
-  pass('Gradle 429 Mitigation', 'Bounded retries, backoff, timeouts, and parallel=false configured');
-}
-
 if (wfText.includes('\t')) {
   fail('Workflow Formatting', '.github/workflows/mawasil-release.yml contains tab characters');
+} else if (/continue-on-error:\s*true/i.test(wfText)) {
+  fail('Workflow Failure Honesty', '.github/workflows/mawasil-release.yml contains continue-on-error: true (hides build failures)');
 } else if ((wfText.match(/actions\/cache@v4/g) || []).length < 2) {
   fail('Workflow Cache', 'Expected Gradle actions/cache@v4 on both Android jobs');
 } else if (!/262144000/.test(wfText)) {
   fail('Workflow Size Budget', 'Missing <250MB (262144000 bytes) budget enforcement');
+} else if (
+  !wfText.includes("needs.build-customer-ios.result == 'success'") ||
+  !wfText.includes("needs.build-driver-ios.result == 'success'")
+) {
+  fail('Workflow Release Gate', 'publish-release must require both Customer and Driver iOS jobs to succeed');
 } else {
-  pass('Workflow Integrity', 'No tabs, Gradle cache on both Android jobs, <250MB checks active');
+  pass('Workflow Integrity', 'No tabs, no continue-on-error masking, Gradle cache active, <250MB checks & all 6 jobs gated');
 }
 
 for (const staleDir of [
   'apps/mawasil-customer/dist-web',
   'apps/mawasil-customer/dist-native',
+  'apps/mawasil-customer/dist-ci',
   'apps/mawasil-driver/dist-web',
   'apps/mawasil-driver/dist-native',
+  'apps/mawasil-driver/dist-ci',
 ]) {
   if (fs.existsSync(path.join(root, staleDir))) {
-    warn('Stale Build Dir', `${staleDir} exists locally; rebuild or remove before packaging`);
+    warn('Stale Build Dir', `${staleDir} exists locally; remove before clean packaging`);
   }
 }
 

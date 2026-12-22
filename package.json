@@ -12,7 +12,7 @@
     "lint": "tsc --noEmit",
     "preflight": "node scripts/ci-preflight-verify.mjs",
     "test": "tsx --test src/core/*.test.ts",
-    "test:ci": "tsx --test src/core/*.test.ts src/server/compressionAndProviders.test.ts src/server/githubReleases.test.ts"
+    "test:ci": "tsx --test src/core/*.test.ts src/server/compressionAndProviders.test.ts src/server/githubReleases.test.ts src/server/prebuildRiskAudit.test.ts"
   },
   "dependencies": {
     "@firebase/app": "^0.16.8",
