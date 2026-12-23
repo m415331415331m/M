@@ -19,10 +19,16 @@ uploads/*
 .env*
 !.env.example
 *.apk
+*.aab
 *.ipa
 *.exe
 *.tar.gz
 *.zip
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+apps/*/dist-ci/
 backups/
 release-assets/
 final-release/
