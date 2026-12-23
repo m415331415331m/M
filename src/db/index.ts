@@ -6,6 +6,22 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+const TRANSIENT_PG_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', '57P01', '08006', '08003', '08001']);
+
+export function isTransientPgError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = typeof e.code === 'string' ? e.code : '';
+  if (TRANSIENT_PG_CODES.has(code)) return true;
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return (
+    msg.includes('Connection terminated unexpectedly') ||
+    msg.includes('terminating connection due to administrator command') ||
+    msg.includes('Client has encountered a connection error') ||
+    msg.includes('Connection reset by peer')
+  );
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
@@ -14,11 +30,20 @@ export const createPool = () => {
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
       max: 10,
+      idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 15000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
+      allowExitOnIdle: true,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      if (isTransientPgError(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[db] Idle PostgreSQL client disconnected (${msg}); pool will reconnect on next query.`);
+        return;
+      }
+      console.error('[db] Unexpected error on idle SQL pool client:', err instanceof Error ? err.message : err);
     });
   }
   return global._postgresPool;

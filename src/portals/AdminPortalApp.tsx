@@ -72,6 +72,7 @@ type AdminTab =
   | 'finance'
   | 'coupons'
   | 'tickets'
+  | 'compensations'
   | 'users'
   | 'settings';
 
@@ -221,6 +222,28 @@ export function AdminPortalApp() {
   const [adminCoupons, setAdminCoupons] = useState<Array<{ id: number; code: string; discountType: string; discountValue: string; usedCount: number; isActive: boolean }>>([]);
   const [tickets, setTickets] = useState<SupportTicketDto[]>([]);
   const [ticketReply, setTicketReply] = useState<Record<number, string>>({});
+  const [compensationClaims, setCompensationClaims] = useState<
+    Array<{
+      id: number;
+      orderId: number | null;
+      orderNumber: string;
+      orderStatus: string;
+      orderTotal: number;
+      customerUserId: number | null;
+      customerName: string;
+      customerEmail: string;
+      customerPhone: string;
+      currencyCode: string;
+      lateMinutes: number;
+      requestedAmount: number;
+      reason: string;
+      status: 'PENDING' | 'APPROVED' | 'REJECTED';
+      adminNote: string;
+      createdAt: string;
+    }>
+  >([]);
+  const [compNotes, setCompNotes] = useState<Record<number, string>>({});
+  const [compSubmittingId, setCompSubmittingId] = useState<number | null>(null);
 
   const [settingsForm, setSettingsForm] = useState({
     countryCode: 'YE',
@@ -317,7 +340,7 @@ export function AdminPortalApp() {
       }
       setUser(session.user);
 
-      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes, notifRes, notifHealthRes] = await Promise.all([
+      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, compRes, settRes, notifRes, notifHealthRes] = await Promise.all([
         apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard', { bypassCache: true }),
         apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops', { bypassCache: true }),
         apiRequest<{ customers: typeof customersList }>('/api/admin/customers'),
@@ -326,6 +349,7 @@ export function AdminPortalApp() {
         apiRequest<{ users: typeof adminUsers }>('/api/admin/users'),
         apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons'),
         apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets'),
+        apiRequest<{ claims: typeof compensationClaims }>('/api/admin/compensation-claims', { bypassCache: true }).catch(() => ({ claims: [] })),
         apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings'),
         apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
         apiRequest<NonNullable<typeof notifHealth>>('/api/admin/notifications/health').catch(() => null),
@@ -339,6 +363,7 @@ export function AdminPortalApp() {
       setAdminUsers(usersRes.users ?? []);
       setAdminCoupons(coupRes.coupons ?? []);
       setTickets(tickRes.tickets ?? []);
+      setCompensationClaims(compRes.claims ?? []);
       setNotifications(notifRes.notifications ?? []);
       if (notifHealthRes) setNotifHealth(notifHealthRes);
       setLastSyncedAt(new Date());
@@ -419,6 +444,25 @@ export function AdminPortalApp() {
             ? `طلب اعتماد أو مستند جديد وصل للمراجعة${nameAr ? `: ${nameAr}` : ''}`
             : `New merchant verification or KYC document arrived${nameAr ? `: ${nameAr}` : ''}`,
         );
+      } else if (eventName === 'settlement:requested') {
+        playNotificationChime('order');
+        const amt = Number(payload?.amount ?? 0);
+        pushToast(
+          'info',
+          isAr
+            ? `طلب سحب/تسوية مالية جديد${amt > 0 ? ` بقيمة ${amt.toFixed(0)}` : ''}`
+            : `New payout request received${amt > 0 ? ` (${amt.toFixed(0)})` : ''}`,
+        );
+      } else if (eventName === 'compensation:updated' && payload?.status === 'PENDING') {
+        playNotificationChime('order');
+        pushToast(
+          'info',
+          isAr
+            ? `طلب تعويض تأخر جديد للطلب ${String(payload?.orderNumber || '')} بانتظار اعتمادك`
+            : `New compensation claim submitted (${String(payload?.orderNumber || '')})`,
+        );
+      } else if (eventName === 'wallet:updated' || eventName === 'settlement:updated' || eventName === 'compensation:updated') {
+        // Silent instant reload below syncs wallets, settlements & compensations
       }
       void loadAdminData(false);
     });
@@ -742,6 +786,12 @@ export function AdminPortalApp() {
     { id: 'documents', ar: 'توثيق الوثائق KYC', en: 'KYC Documents', icon: <FileCheck2 className="w-4 h-4" /> },
     { id: 'zones', ar: 'المدن والمناطق', en: 'Cities & Zones', icon: <MapPin className="w-4 h-4" /> },
     { id: 'finance', ar: 'المالية والتسويات', en: 'Finance & CSV', icon: <DollarSign className="w-4 h-4" /> },
+    {
+      id: 'compensations',
+      ar: `طلبات التعويض${compensationClaims.filter((c) => c.status === 'PENDING').length > 0 ? ` (${compensationClaims.filter((c) => c.status === 'PENDING').length})` : ''}`,
+      en: `Compensations${compensationClaims.filter((c) => c.status === 'PENDING').length > 0 ? ` (${compensationClaims.filter((c) => c.status === 'PENDING').length})` : ''}`,
+      icon: <Shield className="w-4 h-4" />,
+    },
     { id: 'coupons', ar: 'كوبونات المنصة', en: 'Coupons', icon: <Tag className="w-4 h-4" /> },
     { id: 'tickets', ar: 'تذاكر الدعم الفني', en: 'Support Tickets', icon: <Headphones className="w-4 h-4" /> },
     { id: 'users', ar: 'الحسابات والتدقيق', en: 'Users & Audit', icon: <Users className="w-4 h-4" /> },
@@ -1332,8 +1382,9 @@ export function AdminPortalApp() {
           <div className="space-y-4">
             <h1 className="text-xl font-bold">{t('اعتماد المندوبين وحالة GPS الفعلية', 'Drivers Fleet & Real GPS Status')}</h1>
             {dashboard.drivers.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
-                {t('لا يوجد مندوبون مسجلون حتى الآن.', 'No drivers registered yet.')}
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-600 space-y-1">
+                <div className="font-bold text-sm text-[#141519]">{t('لا يوجد مندوبون حقيقيون مسجلون حالياً', 'No real drivers registered yet')}</div>
+                <div>{t('عند تسجيل أي مندوب جديد من تطبيق المندوبين سيظهر هنا باسمه الكامل وبياناته ووثائقه للمراجعة والاعتماد الفوري.', 'When a real driver registers from the driver app, they will appear here with full details and documents for approval.')}</div>
               </div>
             ) : (
               dashboard.drivers.map((d) => (
@@ -1437,19 +1488,28 @@ export function AdminPortalApp() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-8 space-y-3">
               <h1 className="text-xl font-bold">{t('دليل العملاء ونقاط الولاء', 'Customers Directory & Loyalty')}</h1>
-              {customersList.map((c) => (
-                <div key={c.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-bold text-sm">{c.fullName}</div>
-                    <div className="text-stone-500">{c.email} · {c.phone}</div>
-                  </div>
-                  <div className="text-end font-mono">
-                    <div>{t('الطلبات:', 'Orders:')} {c.ordersCount}</div>
-                    <div>{t('الإنفاق:', 'Spent:')} {formatMoney(c.totalSpent, lang, currency)}</div>
-                    <div className="text-[#A67812]">{t('النقاط:', 'Points:')} {c.loyaltyPoints}</div>
-                  </div>
+              {customersList.length === 0 ? (
+                <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+                  {t('لا يوجد عملاء مسجلون حالياً.', 'No customers registered yet.')}
                 </div>
-              ))}
+              ) : (
+                customersList.map((c) => (
+                  <div key={c.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-xs gap-3">
+                    <div>
+                      <div className="font-bold text-sm text-[#141519]">{c.fullName || c.email}</div>
+                      <div className="text-stone-500 mt-0.5">
+                        {c.email}
+                        {c.phone ? ` · ${c.phone}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-end font-mono shrink-0">
+                      <div>{t('الطلبات:', 'Orders:')} {c.ordersCount}</div>
+                      <div>{t('الإنفاق:', 'Spent:')} {formatMoney(c.totalSpent, lang, currency)}</div>
+                      <div className="text-[#A67812]">{t('النقاط:', 'Points:')} {c.loyaltyPoints}</div>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
             <form
               onSubmit={async (e) => {
@@ -1943,6 +2003,122 @@ export function AdminPortalApp() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* REAL ADMIN-APPROVED COMPENSATION CLAIMS */}
+        {tab === 'compensations' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-xl font-bold">{t('طلبات التعويض (ضمان الموعد)', 'Compensation Claims (On-Time Guarantee)')}</h1>
+              <span className="text-xs text-stone-500">
+                {t('لا يُصرَف أي تعويض للعميل إلا بعد مراجعة المسؤول واعتماده رسمياً', 'No payout is credited until reviewed and approved by an admin')}
+              </span>
+            </div>
+            {compensationClaims.length === 0 ? (
+              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-600">
+                {t('لا توجد طلبات تعويض حالياً.', 'No compensation claims submitted yet.')}
+              </div>
+            ) : (
+              compensationClaims.map((cl) => (
+                <div key={cl.id} className="p-5 bg-white rounded-xl border border-stone-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="font-bold text-sm text-[#141519]">
+                        #{cl.id} · {cl.orderNumber || `#${cl.orderId}`}
+                      </div>
+                      <div className="text-stone-500 mt-0.5">
+                        {cl.customerName || cl.customerEmail} · {cl.customerEmail}
+                        {cl.customerPhone ? ` · ${cl.customerPhone}` : ''}
+                      </div>
+                      <div className="text-stone-600 mt-1">
+                        {t('مدة التأخر:', 'Late by:')} <strong>{cl.lateMinutes}</strong> {t('دقيقة', 'min')} ·{' '}
+                        {t('المبلغ المطلوب:', 'Requested:')} <strong className="text-[#A67812]">{formatMoney(cl.requestedAmount, lang, cl.currencyCode)}</strong>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                        cl.status === 'APPROVED'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : cl.status === 'REJECTED'
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {cl.status === 'APPROVED'
+                        ? t('معتمد ومصروف', 'Approved & Paid')
+                        : cl.status === 'REJECTED'
+                          ? t('مرفوض', 'Rejected')
+                          : t('بانتظار القرار', 'Pending Review')}
+                    </span>
+                  </div>
+                  {cl.reason && (
+                    <div className="bg-stone-50 p-3 rounded-lg text-stone-700 border border-stone-100">
+                      <strong>{t('سبب الطلب:', 'Reason:')}</strong> {cl.reason}
+                    </div>
+                  )}
+                  {cl.adminNote && cl.status !== 'PENDING' && (
+                    <div className="bg-emerald-50 p-3 rounded-lg text-emerald-900 border border-emerald-200">
+                      <strong>{t('قرار الإدارة:', 'Admin Decision:')}</strong> {cl.adminNote}
+                    </div>
+                  )}
+                  {cl.status === 'PENDING' && (
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <input
+                        value={compNotes[cl.id] ?? ''}
+                        onChange={(e) => setCompNotes((prev) => ({ ...prev, [cl.id]: e.target.value }))}
+                        placeholder={t('ملاحظة الإدارة للعميل (اختياري)...', 'Optional admin note for customer...')}
+                        className="flex-1 px-3 py-2 border border-stone-300 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        disabled={compSubmittingId === cl.id}
+                        onClick={async () => {
+                          setCompSubmittingId(cl.id);
+                          try {
+                            await apiRequest(`/api/admin/compensation-claims/${cl.id}`, {
+                              method: 'PATCH',
+                              body: { status: 'APPROVED', adminNote: compNotes[cl.id] ?? '' },
+                            });
+                            pushToast('success', t(`تم اعتماد وصرف تعويض الطلب ${cl.orderNumber}`, `Approved claim for ${cl.orderNumber}`));
+                            await loadAdminData(false);
+                          } catch (err) {
+                            pushToast('error', (err as Error).message);
+                          } finally {
+                            setCompSubmittingId(null);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('اعتماد وصرف للمحفظة', 'Approve & Credit')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={compSubmittingId === cl.id}
+                        onClick={async () => {
+                          setCompSubmittingId(cl.id);
+                          try {
+                            await apiRequest(`/api/admin/compensation-claims/${cl.id}`, {
+                              method: 'PATCH',
+                              body: { status: 'REJECTED', adminNote: compNotes[cl.id] ?? '' },
+                            });
+                            pushToast('info', t(`تم رفض طلب التعويض للطلب ${cl.orderNumber}`, `Rejected claim for ${cl.orderNumber}`));
+                            await loadAdminData(false);
+                          } catch (err) {
+                            pushToast('error', (err as Error).message);
+                          } finally {
+                            setCompSubmittingId(null);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg border border-red-300 text-red-700 font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('رفض', 'Reject')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         )}
 

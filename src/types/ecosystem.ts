@@ -217,6 +217,9 @@ export interface OrderDto {
     guaranteeEligible: boolean;
     compensationAmount: number;
     claimed?: boolean;
+    claimStatus?: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
+    claimId?: number | null;
+    adminNote?: string;
   };
   notes: string | null;
   deliveryAddressText: string;

@@ -342,13 +342,19 @@ export function DriverWorkspace({
           eventName === 'order:message_created' ||
           eventName === 'kyc:updated' ||
           eventName === 'notification:created' ||
-          eventName === 'settlement:updated'
+          eventName === 'settlement:updated' ||
+          eventName === 'wallet:updated'
         ) {
           if (eventName === 'driver:offer_created') {
             void triggerDriverAlertFeedback('offer');
           } else if (eventName === 'order:message_created') {
             void triggerDriverAlertFeedback('message');
-          } else if (eventName === 'order:status_changed' || eventName === 'notification:created') {
+          } else if (
+            eventName === 'order:status_changed' ||
+            eventName === 'notification:created' ||
+            eventName === 'wallet:updated' ||
+            eventName === 'settlement:updated'
+          ) {
             void triggerDriverAlertFeedback('status');
           }
           invalidateApiCache('/api/driver/');

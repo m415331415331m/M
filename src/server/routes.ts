@@ -1497,11 +1497,26 @@ export function createApiRouter() {
       : [];
 
     const custWallet = await ensureWalletForUser(req.authUser!.id);
-    const guaranteeTxs = await db
-      .select({ referenceId: walletTransactions.referenceId })
-      .from(walletTransactions)
-      .where(and(eq(walletTransactions.walletId, custWallet.id), eq(walletTransactions.referenceType, 'LATE_GUARANTEE')));
+    const [guaranteeTxs, claimRows] = await Promise.all([
+      db
+        .select({ referenceId: walletTransactions.referenceId })
+        .from(walletTransactions)
+        .where(and(eq(walletTransactions.walletId, custWallet.id), eq(walletTransactions.referenceType, 'LATE_GUARANTEE'))),
+      db
+        .select({
+          id: supportTickets.id,
+          orderId: supportTickets.orderId,
+          status: supportTickets.status,
+          adminReply: supportTickets.adminReply,
+        })
+        .from(supportTickets)
+        .where(and(eq(supportTickets.userId, req.authUser!.id), eq(supportTickets.category, 'COMPENSATION_CLAIM'))),
+    ]);
     const claimedSet = new Set(guaranteeTxs.map((g) => g.referenceId));
+    const claimByOrderId = new Map<number, { id: number; status: string; adminReply: string }>();
+    for (const c of claimRows) {
+      if (c.orderId) claimByOrderId.set(c.orderId, { id: c.id, status: c.status, adminReply: c.adminReply ?? '' });
+    }
 
     const enriched = customerOrders.map((order) => {
       const store = storeRows.find((s) => s.id === order.storeId) ?? null;
@@ -1521,6 +1536,15 @@ export function createApiRouter() {
         updatedAt: order.updatedAt,
         currencyCode: order.currencyCode,
       });
+      const claim = claimByOrderId.get(order.id);
+      const isPaid = claimedSet.has(order.orderNumber) || claim?.status === 'APPROVED';
+      const claimStatus: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED' = isPaid
+        ? 'APPROVED'
+        : claim?.status === 'REJECTED'
+          ? 'REJECTED'
+          : claim?.status === 'OPEN'
+            ? 'PENDING'
+            : 'NONE';
 
       return {
         ...order,
@@ -1529,7 +1553,10 @@ export function createApiRouter() {
         scheduledSlot: meta.scheduledSlot,
         onTimeGuarantee: {
           ...guarantee,
-          claimed: claimedSet.has(order.orderNumber),
+          claimed: isPaid,
+          claimStatus,
+          claimId: claim?.id ?? null,
+          adminNote: claim?.adminReply ?? '',
         },
         items: items.filter((it) => it.orderId === order.id),
         history: historyRows.filter((h) => h.orderId === order.id),
@@ -1645,17 +1672,42 @@ export function createApiRouter() {
       currencyCode: order.currencyCode,
     });
     const custWallet = await ensureWalletForUser(req.authUser!.id);
-    const [claimedRow] = await db
-      .select({ id: walletTransactions.id })
-      .from(walletTransactions)
-      .where(
-        and(
-          eq(walletTransactions.walletId, custWallet.id),
-          eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
-          eq(walletTransactions.referenceId, order.orderNumber),
-        ),
-      )
-      .limit(1);
+    const [[claimedRow], [claimRow]] = await Promise.all([
+      db
+        .select({ id: walletTransactions.id })
+        .from(walletTransactions)
+        .where(
+          and(
+            eq(walletTransactions.walletId, custWallet.id),
+            eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
+            eq(walletTransactions.referenceId, order.orderNumber),
+          ),
+        )
+        .limit(1),
+      db
+        .select({
+          id: supportTickets.id,
+          status: supportTickets.status,
+          adminReply: supportTickets.adminReply,
+        })
+        .from(supportTickets)
+        .where(
+          and(
+            eq(supportTickets.orderId, order.id),
+            eq(supportTickets.userId, req.authUser!.id),
+            eq(supportTickets.category, 'COMPENSATION_CLAIM'),
+          ),
+        )
+        .limit(1),
+    ]);
+    const isPaid = Boolean(claimedRow) || claimRow?.status === 'APPROVED';
+    const claimStatus: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED' = isPaid
+      ? 'APPROVED'
+      : claimRow?.status === 'REJECTED'
+        ? 'REJECTED'
+        : claimRow?.status === 'OPEN'
+          ? 'PENDING'
+          : 'NONE';
 
     res.json({
       order: {
@@ -1665,7 +1717,10 @@ export function createApiRouter() {
         scheduledSlot: meta.scheduledSlot,
         onTimeGuarantee: {
           ...guarantee,
-          claimed: Boolean(claimedRow),
+          claimed: isPaid,
+          claimStatus,
+          claimId: claimRow?.id ?? null,
+          adminNote: claimRow?.adminReply ?? '',
         },
       },
       items,
@@ -1896,16 +1951,19 @@ export function createApiRouter() {
       }
     }
 
+    let orderWalletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
     const createdOrder = await db.transaction(async (tx) => {
       if (paymentMethod === 'WALLET') {
-        const [wRow] = await tx.select().from(wallets).where(eq(wallets.userId, authUser.id)).limit(1);
+        const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE user_id = ${authUser.id} FOR UPDATE`);
+        const wRow = locked.rows?.[0] as { id: number; balance: string } | undefined;
         const currentBal = Number(wRow?.balance ?? 0);
         if (!wRow || currentBal < pricing.totalAmount) {
           throw new Error('INSUFFICIENT_WALLET');
         }
+        const nextBal = Number((currentBal - pricing.totalAmount).toFixed(2)).toFixed(2);
         await tx
           .update(wallets)
-          .set({ balance: (currentBal - pricing.totalAmount).toFixed(2), updatedAt: new Date() })
+          .set({ balance: nextBal, updatedAt: new Date() })
           .where(eq(wallets.id, wRow.id));
 
         await tx.insert(walletTransactions).values({
@@ -1916,6 +1974,7 @@ export function createApiRouter() {
           referenceId: orderNumber,
           note: `دفع طلب رقم ${orderNumber}`,
         });
+        orderWalletEvent = { userId: authUser.id, walletId: wRow.id, balance: nextBal, delta: -pricing.totalAmount };
       }
 
       const [insertedOrder] = await tx
@@ -2010,6 +2069,15 @@ export function createApiRouter() {
       },
       { storeId: store.id, userIds: [authUser.id] },
     );
+
+    if (orderWalletEvent) {
+      const evt = orderWalletEvent as { userId: number; walletId: number; balance: string; delta: number };
+      wsHub.broadcast(
+        'wallet:updated',
+        { userId: evt.userId, walletId: evt.walletId, balance: evt.balance, delta: evt.delta, reason: 'ORDER_PAYMENT' },
+        { userIds: [evt.userId] },
+      );
+    }
 
     const [storeStaffRecipients, adminRecipients] = await Promise.all([
       resolveStoreRecipients(store.id),
@@ -2181,6 +2249,7 @@ export function createApiRouter() {
       return;
     }
 
+    let cancelWalletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
     const [updated] = await db.transaction(async (tx) => {
       const nextPaymentStatus =
         order.paymentMethod === 'WALLET' && order.paymentStatus === 'PAID'
@@ -2207,11 +2276,13 @@ export function createApiRouter() {
         const custWallet = await ensureWalletForUser(authUser.id, order.currencyCode);
         const refundAmt = Number(order.totalAmount || 0);
         if (refundAmt > 0) {
-          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
-          const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+          const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${custWallet.id} FOR UPDATE`);
+          const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
+          const curBal = Number(lockedRow?.balance ?? custWallet.balance);
+          const nextBal = Number((curBal + refundAmt).toFixed(2)).toFixed(2);
           await tx
             .update(wallets)
-            .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+            .set({ balance: nextBal, updatedAt: new Date() })
             .where(eq(wallets.id, custWallet.id));
 
           await tx.insert(walletTransactions).values({
@@ -2222,6 +2293,7 @@ export function createApiRouter() {
             referenceId: order.orderNumber,
             note: `استرداد تلقائي لرصيد المحفظة عند إلغاء الطلب ${order.orderNumber}`,
           });
+          cancelWalletEvent = { userId: authUser.id, walletId: custWallet.id, balance: nextBal, delta: refundAmt };
         }
         await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, order.id));
       }
@@ -2271,6 +2343,15 @@ export function createApiRouter() {
       { storeId: order.storeId, userIds: [authUser.id] },
     );
 
+    if (cancelWalletEvent) {
+      const evt = cancelWalletEvent as { userId: number; walletId: number; balance: string; delta: number };
+      wsHub.broadcast(
+        'wallet:updated',
+        { userId: evt.userId, walletId: evt.walletId, balance: evt.balance, delta: evt.delta, reason: 'ORDER_CANCEL_REFUND' },
+        { userIds: [evt.userId] },
+      );
+    }
+
     res.json({ order: updated });
   });
 
@@ -2319,73 +2400,115 @@ export function createApiRouter() {
       return;
     }
 
+    const reason = String((req.body as { reason?: string } | undefined)?.reason || '').trim().slice(0, 400);
     const custWallet = await ensureWalletForUser(authUser.id, order.currencyCode);
-    const txRes = await db.transaction(async (tx) => {
-      const [existing] = await tx
-        .select()
-        .from(walletTransactions)
-        .where(
-          and(
-            eq(walletTransactions.walletId, custWallet.id),
-            eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
-            eq(walletTransactions.referenceId, order.orderNumber),
-          ),
-        )
-        .limit(1);
-      if (existing) return { alreadyClaimed: true as const, wallet: custWallet };
-
-      const [freshW] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
-      const nextBal = Number(freshW?.balance ?? custWallet.balance) + guarantee.compensationAmount;
-      const [updatedW] = await tx
-        .update(wallets)
-        .set({ balance: nextBal.toFixed(2), updatedAt: new Date() })
-        .where(eq(wallets.id, custWallet.id))
-        .returning();
-
-      await tx.insert(walletTransactions).values({
-        walletId: custWallet.id,
-        type: 'CREDIT',
-        amount: guarantee.compensationAmount.toFixed(2),
-        referenceType: 'LATE_GUARANTEE',
-        referenceId: order.orderNumber,
-        note: `تعويض ضمان الموعد للطلب #${order.orderNumber} (تأخر ${guarantee.lateMinutes} دقيقة)`,
-      });
-
-      return { alreadyClaimed: false as const, wallet: updatedW };
-    });
-
-    if (txRes.alreadyClaimed) {
+    const [existingTx] = await db
+      .select({ id: walletTransactions.id })
+      .from(walletTransactions)
+      .where(
+        and(
+          eq(walletTransactions.walletId, custWallet.id),
+          eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
+          eq(walletTransactions.referenceId, order.orderNumber),
+        ),
+      )
+      .limit(1);
+    if (existingTx) {
       res.status(409).json({
-        error: 'Guarantee compensation already claimed for this order',
-        errorAr: 'تم استلام تعويض ضمان الموعد لهذا الطلب مسبقاً',
+        error: 'Guarantee compensation already approved and credited for this order',
+        errorAr: 'تم اعتماد وصرف تعويض ضمان الموعد لهذا الطلب مسبقاً',
       });
       return;
     }
 
-    await dispatchDomainNotification({
-      eventType: 'WALLET_CREDITED',
-      recipients: [{ userId: authUser.id, roleCode: 'CUSTOMER' }],
-      titleAr: `تم إضافة تعويض ضمان الموعد — ${order.orderNumber}`,
-      titleEn: `On-Time Guarantee Credit — ${order.orderNumber}`,
-      bodyAr: `تم إيداع ${guarantee.compensationAmount} ${order.currencyCode} في محفظتك لتأخر التوصيل.`,
-      bodyEn: `${guarantee.compensationAmount} ${order.currencyCode} credited to your wallet for late delivery.`,
-      entityType: 'WALLET',
-      entityId: order.id,
-      targetRoute: '/wallet',
-      idempotencyKey: `GUARANTEE_CREDIT:${order.id}`,
-      actorRole: 'SYSTEM',
-    }).catch(() => {});
+    const [existingClaim] = await db
+      .select()
+      .from(supportTickets)
+      .where(and(eq(supportTickets.orderId, order.id), eq(supportTickets.category, 'COMPENSATION_CLAIM')))
+      .limit(1);
+    if (existingClaim) {
+      res.status(409).json({
+        error:
+          existingClaim.status === 'OPEN'
+            ? 'A compensation claim for this order is already pending admin review'
+            : existingClaim.status === 'APPROVED'
+              ? 'Compensation claim has already been approved'
+              : 'Compensation claim for this order was already reviewed',
+        errorAr:
+          existingClaim.status === 'OPEN'
+            ? 'لديك طلب تعويض قيد المراجعة حالياً لدى الإدارة لهذا الطلب'
+            : existingClaim.status === 'APPROVED'
+              ? 'تم اعتماد وصرف طلب التعويض لهذا الطلب مسبقاً'
+              : 'تمت مراجعة طلب التعويض لهذا الطلب مسبقاً',
+        claimStatus: existingClaim.status,
+      });
+      return;
+    }
+
+    const claimMeta = {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      currencyCode: order.currencyCode,
+      lateMinutes: guarantee.lateMinutes,
+      requestedAmount: guarantee.compensationAmount,
+      reason: reason || `تأخر التوصيل بمقدار ${guarantee.lateMinutes} دقيقة عن الوقت الموعود`,
+    };
+
+    const [claim] = await db
+      .insert(supportTickets)
+      .values({
+        userId: authUser.id,
+        contactName: authUser.fullName,
+        contactEmail: authUser.email,
+        orderId: order.id,
+        category: 'COMPENSATION_CLAIM',
+        subject: `طلب تعويض ضمان الموعد — ${order.orderNumber}`,
+        message: JSON.stringify(claimMeta),
+        priority: 'HIGH',
+        status: 'OPEN',
+      })
+      .returning();
+
+    const adminRecipients = await resolveAdminRecipients();
+    if (adminRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'SUPPORT_TICKET_CREATED',
+        recipients: adminRecipients,
+        titleAr: `طلب تعويض جديد — ${order.orderNumber}`,
+        titleEn: `New Compensation Claim — ${order.orderNumber}`,
+        bodyAr: `طلب العميل ${authUser.fullName} تعويض تأخر بقيمة ${guarantee.compensationAmount} ${order.currencyCode} (${guarantee.lateMinutes} د تأخر) بانتظار قرار الإدارة.`,
+        bodyEn: `${authUser.fullName} requested ${guarantee.compensationAmount} ${order.currencyCode} late-delivery compensation (${guarantee.lateMinutes}m late) awaiting admin review.`,
+        entityType: 'TICKET',
+        entityId: claim.id,
+        targetRoute: '/compensations',
+        idempotencyKey: `COMPENSATION_CLAIM:${claim.id}`,
+        actorRole: 'CUSTOMER',
+      }).catch(() => {});
+    }
+
+    wsHub.broadcast(
+      'compensation:updated',
+      { claimId: claim.id, orderId: order.id, orderNumber: order.orderNumber, status: 'PENDING', amount: guarantee.compensationAmount },
+      { userIds: [authUser.id, ...adminRecipients.map((a) => a.userId)] },
+    );
 
     await logAudit(
       authUser.id,
-      'LATE_GUARANTEE_CLAIMED',
+      'COMPENSATION_CLAIM_SUBMITTED',
       'ORDER',
       order.id,
-      { orderNumber: order.orderNumber, compensation: guarantee.compensationAmount, lateMinutes: guarantee.lateMinutes },
+      { claimId: claim.id, orderNumber: order.orderNumber, requestedAmount: guarantee.compensationAmount, lateMinutes: guarantee.lateMinutes },
       req.ip ?? '',
     );
 
-    res.json({ ok: true, compensationAmount: guarantee.compensationAmount, wallet: txRes.wallet });
+    res.status(201).json({
+      ok: true,
+      status: 'PENDING',
+      claimId: claim.id,
+      compensationAmount: guarantee.compensationAmount,
+      messageAr: 'تم رفع طلب التعويض إلى الإدارة بنجاح للمراجعة والاعتماد. سيتم إيداع المبلغ في محفظتك فور موافقة المسؤول.',
+      messageEn: 'Compensation claim submitted for admin review. Funds will be credited only after approval.',
+    });
   });
 
   router.post('/customer/orders/:id/review', requireAuth, async (req: AuthRequest, res) => {
@@ -3526,6 +3649,7 @@ export function createApiRouter() {
       return;
     }
 
+    let rejectWalletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
     const [updated] = await db.transaction(async (tx) => {
       const shouldRefundWallet =
         targetStatus === 'REJECTED' &&
@@ -3559,11 +3683,13 @@ export function createApiRouter() {
         const custWallet = await ensureWalletForUser(cust.userId, order.currencyCode);
         const refundAmt = Number(order.totalAmount || 0);
         if (refundAmt > 0) {
-          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
-          const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+          const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${custWallet.id} FOR UPDATE`);
+          const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
+          const curBal = Number(lockedRow?.balance ?? custWallet.balance);
+          const nextBal = Number((curBal + refundAmt).toFixed(2)).toFixed(2);
           await tx
             .update(wallets)
-            .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+            .set({ balance: nextBal, updatedAt: new Date() })
             .where(eq(wallets.id, custWallet.id));
 
           await tx.insert(walletTransactions).values({
@@ -3574,6 +3700,7 @@ export function createApiRouter() {
             referenceId: order.orderNumber,
             note: `استرداد تلقائي لرصيد المحفظة عند رفض الطلب ${order.orderNumber}`,
           });
+          rejectWalletEvent = { userId: cust.userId, walletId: custWallet.id, balance: nextBal, delta: refundAmt };
         }
         await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, order.id));
       }
@@ -3589,6 +3716,15 @@ export function createApiRouter() {
 
       return updatedRows;
     });
+
+    if (rejectWalletEvent) {
+      const evt = rejectWalletEvent as { userId: number; walletId: number; balance: string; delta: number };
+      wsHub.broadcast(
+        'wallet:updated',
+        { userId: evt.userId, walletId: evt.walletId, balance: evt.balance, delta: evt.delta, reason: 'ORDER_REJECT_REFUND' },
+        { userIds: [evt.userId] },
+      );
+    }
 
     let dispatchOffer = null;
     if (options.autoDispatch) {
@@ -4478,6 +4614,7 @@ export function createApiRouter() {
 
       const drvWallet = await ensureWalletForUser(req.authUser!.id, order.currencyCode);
 
+      let driverEarningEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
       const txResult = await db.transaction(async (tx) => {
         const patch: Partial<typeof orders.$inferInsert> = {
           status: targetStatus,
@@ -4533,11 +4670,13 @@ export function createApiRouter() {
 
           const earning = Number(order.driverEarning || 0);
           if (earning > 0 && !existingEarning[0]) {
-            const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, drvWallet.id)).limit(1);
-            const curBalance = Number(freshWallet?.balance ?? drvWallet.balance);
+            const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${drvWallet.id} FOR UPDATE`);
+            const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
+            const curBalance = Number(lockedRow?.balance ?? drvWallet.balance);
+            const nextBal = Number((curBalance + earning).toFixed(2)).toFixed(2);
             await tx
               .update(wallets)
-              .set({ balance: (curBalance + earning).toFixed(2), updatedAt: new Date() })
+              .set({ balance: nextBal, updatedAt: new Date() })
               .where(eq(wallets.id, drvWallet.id));
             await tx.insert(walletTransactions).values({
               walletId: drvWallet.id,
@@ -4547,6 +4686,7 @@ export function createApiRouter() {
               referenceId: order.orderNumber,
               note: `مستحقات توصيل طلب ${order.orderNumber}`,
             });
+            driverEarningEvent = { userId: req.authUser!.id, walletId: drvWallet.id, balance: nextBal, delta: earning };
           }
           if (order.paymentMethod === 'COD') {
             const existingCod = await tx
@@ -4654,6 +4794,15 @@ export function createApiRouter() {
           userIds: parties.customer?.userId ? [parties.customer.userId] : [],
         },
       );
+
+      if (driverEarningEvent) {
+        const evt = driverEarningEvent as { userId: number; walletId: number; balance: string; delta: number };
+        wsHub.broadcast(
+          'wallet:updated',
+          { userId: evt.userId, walletId: evt.walletId, balance: evt.balance, delta: evt.delta, reason: 'DELIVERY_EARNING' },
+          { userIds: [evt.userId], driverId: drv.id },
+        );
+      }
 
       res.json({ order: updated });
     },
@@ -5580,7 +5729,11 @@ export function createApiRouter() {
   });
 
   router.get('/admin/tickets', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
-    const list = await db.select().from(supportTickets).orderBy(desc(supportTickets.createdAt));
+    const list = await db
+      .select()
+      .from(supportTickets)
+      .where(sql`${supportTickets.category} <> 'COMPENSATION_CLAIM'`)
+      .orderBy(desc(supportTickets.createdAt));
     res.json({ tickets: list });
   });
 

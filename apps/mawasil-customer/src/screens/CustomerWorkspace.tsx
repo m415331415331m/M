@@ -470,11 +470,18 @@ export function CustomerWorkspace({
           eventName === 'driver:location_updated' ||
           eventName === 'order:message_created' ||
           eventName === 'order:reassigned' ||
-          eventName === 'notification:created'
+          eventName === 'notification:created' ||
+          eventName === 'wallet:updated' ||
+          eventName === 'compensation:updated'
         ) {
           if (eventName === 'order:message_created') {
             void triggerAlertFeedback('message');
-          } else if (eventName === 'order:status_changed' || eventName === 'notification:created') {
+          } else if (
+            eventName === 'order:status_changed' ||
+            eventName === 'notification:created' ||
+            eventName === 'wallet:updated' ||
+            eventName === 'compensation:updated'
+          ) {
             void triggerAlertFeedback('status');
           }
           invalidateApiCache('/api/customer/');
@@ -987,22 +994,21 @@ export function CustomerWorkspace({
     setClaimingGuaranteeId(orderId);
     setBannerError('');
     try {
-      const res = await apiRequest<{ compensationAmount: number; newBalance: string; alreadyClaimed?: boolean }>(
+      const res = await apiRequest<{ status?: string; compensationAmount: number; messageAr?: string; messageEn?: string }>(
         `/api/customer/orders/${orderId}/guarantee-claim`,
         { method: 'POST' },
       );
       setBannerSuccess(
-        res.alreadyClaimed
-          ? t('تمت إضافة تعويض التأخير لمحفظتك مسبقاً.', 'Guarantee compensation already credited.')
-          : t(
-              `تم إيداع تعويض ضمان الموعد (${formatYER(res.compensationAmount, lang)}) في محفظتك!`,
-              `On-time guarantee compensation (${formatYER(res.compensationAmount, lang)}) credited!`,
-            ),
+        res.messageAr ||
+          t(
+            `تم رفع طلب التعويض (${formatYER(res.compensationAmount, lang)}) للإدارة للمراجعة والاعتماد.`,
+            `Compensation claim (${formatYER(res.compensationAmount, lang)}) submitted for admin review.`,
+          ),
       );
       await loadCustomerData();
       setActiveOrderModal((prev) =>
         prev && prev.id === orderId && prev.onTimeGuarantee
-          ? { ...prev, onTimeGuarantee: { ...prev.onTimeGuarantee, claimed: true } }
+          ? { ...prev, onTimeGuarantee: { ...prev.onTimeGuarantee, claimStatus: 'PENDING' } }
           : prev,
       );
     } catch (err) {
@@ -2024,22 +2030,28 @@ export function CustomerWorkspace({
                           ]}
                         >
                           <Text style={{ color: c.ink, fontSize: 11, fontWeight: '700', flex: 1 }}>
-                            {ord.onTimeGuarantee.claimed
-                              ? t('تم صرف تعويض ضمان الموعد للمحفظة ✓', 'On-Time compensation credited ✓')
-                              : ord.onTimeGuarantee.guaranteeEligible
-                                ? t(`تأخر ${ord.onTimeGuarantee.lateMinutes}د — مستحق لتعويض +${formatYER(ord.onTimeGuarantee.compensationAmount, lang)}`, `Late ${ord.onTimeGuarantee.lateMinutes}m — Eligible for +${formatYER(ord.onTimeGuarantee.compensationAmount, lang)}`)
-                                : ord.onTimeGuarantee.remainingMinutes > 0
-                                  ? t(`ضمان الموعد: متبقي ${ord.onTimeGuarantee.remainingMinutes}د`, `On-Time Guarantee: ${ord.onTimeGuarantee.remainingMinutes}m left`)
-                                  : t(`الوقت الموعود: ${ord.onTimeGuarantee.promisedMinutes}د`, `Promised ETA: ${ord.onTimeGuarantee.promisedMinutes}m`)}
+                            {ord.onTimeGuarantee.claimStatus === 'APPROVED' || ord.onTimeGuarantee.claimed
+                              ? t('تم اعتماد وصرف تعويض ضمان الموعد ✓', 'On-Time compensation approved & credited ✓')
+                              : ord.onTimeGuarantee.claimStatus === 'PENDING'
+                                ? t('طلب التعويض بانتظار مراجعة واعتماد الإدارة', 'Claim pending admin review')
+                                : ord.onTimeGuarantee.claimStatus === 'REJECTED'
+                                  ? t('تم رفض طلب التعويض من الإدارة', 'Compensation claim rejected')
+                                  : ord.onTimeGuarantee.guaranteeEligible
+                                    ? t(`تأخر ${ord.onTimeGuarantee.lateMinutes}د — مستحق لطلب تعويض +${formatYER(ord.onTimeGuarantee.compensationAmount, lang)}`, `Late ${ord.onTimeGuarantee.lateMinutes}m — Eligible for +${formatYER(ord.onTimeGuarantee.compensationAmount, lang)}`)
+                                    : ord.onTimeGuarantee.remainingMinutes > 0
+                                      ? t(`ضمان الموعد: متبقي ${ord.onTimeGuarantee.remainingMinutes}د`, `On-Time Guarantee: ${ord.onTimeGuarantee.remainingMinutes}m left`)
+                                      : t(`الوقت الموعود: ${ord.onTimeGuarantee.promisedMinutes}د`, `Promised ETA: ${ord.onTimeGuarantee.promisedMinutes}m`)}
                           </Text>
-                          {ord.onTimeGuarantee.guaranteeEligible && !ord.onTimeGuarantee.claimed ? (
+                          {ord.onTimeGuarantee.guaranteeEligible &&
+                          !ord.onTimeGuarantee.claimed &&
+                          (!ord.onTimeGuarantee.claimStatus || ord.onTimeGuarantee.claimStatus === 'NONE') ? (
                             <Pressable
                               onPress={() => claimOrderGuarantee(ord.id)}
                               disabled={claimingGuaranteeId === ord.id}
                               style={[styles.browsePill, { backgroundColor: c.obsidian }]}
                             >
                               <Text style={[styles.browsePillText, { color: c.goldBright }]}>
-                                {claimingGuaranteeId === ord.id ? '...' : t('مطالبة بالتعويض', 'Claim')}
+                                {claimingGuaranteeId === ord.id ? '...' : t('رفع طلب تعويض', 'Request Claim')}
                               </Text>
                             </Pressable>
                           ) : null}
@@ -2953,7 +2965,9 @@ export function CustomerWorkspace({
                           )}
                   </Text>
                 </View>
-                {activeOrderModal.onTimeGuarantee.guaranteeEligible && !activeOrderModal.onTimeGuarantee.claimed ? (
+                {activeOrderModal.onTimeGuarantee.guaranteeEligible &&
+                !activeOrderModal.onTimeGuarantee.claimed &&
+                (!activeOrderModal.onTimeGuarantee.claimStatus || activeOrderModal.onTimeGuarantee.claimStatus === 'NONE') ? (
                   <Pressable
                     onPress={() => claimOrderGuarantee(activeOrderModal.id)}
                     disabled={claimingGuaranteeId === activeOrderModal.id}
@@ -2962,9 +2976,13 @@ export function CustomerWorkspace({
                     <Text style={[styles.browsePillText, { color: c.goldBright }]}>
                       {claimingGuaranteeId === activeOrderModal.id
                         ? '...'
-                        : t(`تعويض +${formatYER(activeOrderModal.onTimeGuarantee.compensationAmount, lang)}`, `Claim +${formatYER(activeOrderModal.onTimeGuarantee.compensationAmount, lang)}`)}
+                        : t(`طلب تعويض +${formatYER(activeOrderModal.onTimeGuarantee.compensationAmount, lang)}`, `Request +${formatYER(activeOrderModal.onTimeGuarantee.compensationAmount, lang)}`)}
                     </Text>
                   </Pressable>
+                ) : activeOrderModal.onTimeGuarantee.claimStatus === 'PENDING' ? (
+                  <Text style={{ color: c.warning, fontSize: 11, fontWeight: '700' }}>
+                    {t('قيد مراجعة الإدارة', 'Pending admin')}
+                  </Text>
                 ) : null}
               </View>
             ) : null}

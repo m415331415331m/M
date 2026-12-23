@@ -389,6 +389,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           'notification:created',
           'kyc:updated',
           'settlement:updated',
+          'wallet:updated',
         ].includes(eventName)
       ) {
         if (eventName === 'kyc:updated' && payload?.status === 'APPROVED') {

@@ -95,20 +95,53 @@ export function InAppCallOverlay({
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const callRef = useRef<ActiveCallState | null>(null);
   const ringTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const ringTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iceConfigRef = useRef<RTCConfiguration>(RTC_CONFIG);
+  const isArRef = useRef(isAr);
+  const onToastRef = useRef(onToast);
+
+  useEffect(() => {
+    isArRef.current = isAr;
+  }, [isAr]);
+
+  useEffect(() => {
+    onToastRef.current = onToast;
+  }, [onToast]);
 
   useEffect(() => {
     callRef.current = call;
   }, [call]);
+
+  // Fetch server-configured ICE/STUN/TURN servers once when signed in
+  useEffect(() => {
+    if (!currentUserId) return;
+    apiRequest<{ iceServers?: RTCIceServer[] }>('/api/calls/ice-config')
+      .then((res) => {
+        if (Array.isArray(res?.iceServers) && res.iceServers.length > 0) {
+          iceConfigRef.current = { iceServers: res.iceServers };
+        }
+      })
+      .catch(() => {});
+  }, [currentUserId]);
 
   const stopRingtone = useCallback(() => {
     if (ringTimerRef.current) {
       clearInterval(ringTimerRef.current);
       ringTimerRef.current = null;
     }
+    if (ringTimeoutRef.current) {
+      clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = null;
+    }
   }, []);
 
   const cleanupMediaAndPc = useCallback(() => {
     stopRingtone();
+    if (disconnectTimerRef.current) {
+      clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
     if (pcRef.current) {
       try {
         pcRef.current.close();
@@ -175,7 +208,7 @@ export function InAppCallOverlay({
           // ignore
         }
       }
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(iceConfigRef.current);
       pcRef.current = pc;
 
       pc.onicecandidate = (evt) => {
@@ -194,9 +227,18 @@ export function InAppCallOverlay({
       };
 
       pc.ontrack = (evt) => {
-        const stream = evt.streams[0];
-        if (!stream) return;
-        remoteStreamRef.current = stream;
+        let stream = evt.streams?.[0] ?? null;
+        if (!stream) {
+          if (!remoteStreamRef.current) {
+            remoteStreamRef.current = new MediaStream();
+          }
+          if (!remoteStreamRef.current.getTracks().some((t) => t.id === evt.track.id)) {
+            remoteStreamRef.current.addTrack(evt.track);
+          }
+          stream = remoteStreamRef.current;
+        } else {
+          remoteStreamRef.current = stream;
+        }
         if (activeCall.mode === 'video' && remoteVideoRef.current) {
           remoteVideoRef.current.srcObject = stream;
           remoteVideoRef.current.play().catch(() => {});
@@ -210,16 +252,29 @@ export function InAppCallOverlay({
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
           stopRingtone();
+          if (disconnectTimerRef.current) {
+            clearTimeout(disconnectTimerRef.current);
+            disconnectTimerRef.current = null;
+          }
           setCall((prev) => (prev && prev.callId === activeCall.callId ? { ...prev, phase: 'connected' } : prev));
+        } else if (pc.connectionState === 'disconnected') {
+          if (!disconnectTimerRef.current) {
+            disconnectTimerRef.current = setTimeout(() => {
+              if (pcRef.current === pc && pc.connectionState === 'disconnected') {
+                onToastRef.current?.('error', isArRef.current ? 'انقطع اتصال المكالمة بسبب الشبكة' : 'Call connection lost');
+                endCall(false, isArRef.current ? 'انقطع الاتصال' : 'Connection lost');
+              }
+            }, 4500);
+          }
         } else if (pc.connectionState === 'failed') {
-          onToast?.('error', isAr ? 'انقطع اتصال المكالمة بسبب الشبكة' : 'Call connection lost');
-          endCall(false, isAr ? 'انقطع الاتصال' : 'Connection lost');
+          onToastRef.current?.('error', isArRef.current ? 'تعذر إتمام اتصال المكالمة بسبب الشبكة' : 'Call connection failed');
+          endCall(false, isArRef.current ? 'تعذر الاتصال' : 'Connection failed');
         }
       };
 
       return pc;
     },
-    [endCall, isAr, onToast, stopRingtone],
+    [endCall, stopRingtone],
   );
 
   const acquireLocalMedia = useCallback(
@@ -308,6 +363,17 @@ export function InAppCallOverlay({
       attachLocalStream(stream, outgoingRequest.mode);
 
       playNotificationChime('order');
+      stopRingtone();
+      // 45-second real ringing timeout so outgoing calls never hang forever
+      ringTimeoutRef.current = setTimeout(() => {
+        if (callRef.current?.callId === callId && callRef.current.phase === 'ringing') {
+          onToastRef.current?.(
+            'warning',
+            isArRef.current ? 'لم يرد الطرف الآخر على المكالمة' : 'No answer from participant',
+          );
+          endCall(true, isArRef.current ? 'لا يوجد رد' : 'No answer');
+        }
+      }, 45000);
       sendSignal('call:invite', {
         callId,
         orderId: nextCall.orderId,
@@ -317,7 +383,7 @@ export function InAppCallOverlay({
     };
 
     void startOutgoing();
-  }, [outgoingRequest, currentUserId, onClearOutgoing, acquireLocalMedia, attachLocalStream, isAr, onToast]);
+  }, [outgoingRequest, currentUserId, onClearOutgoing, acquireLocalMedia, attachLocalStream, endCall, stopRingtone, isAr, onToast]);
 
   // Accept incoming call
   const handleAcceptIncoming = useCallback(async () => {
@@ -366,7 +432,7 @@ export function InAppCallOverlay({
     endCall(false);
   }, [endCall]);
 
-  // Listen to WebSocket call signaling events
+  // Listen to WebSocket call signaling events (uses refs so parent re-renders NEVER drop an active call!)
   useEffect(() => {
     if (!currentUserId) return;
     const unsub = subscribeRealtimeEvents(async (eventName, payload) => {
@@ -387,7 +453,7 @@ export function InAppCallOverlay({
           orderId,
           orderNumber: String(payload.orderNumber || `#${orderId}`),
           peerUserId: fromUserId,
-          peerName: String(payload.fromName || (isAr ? 'مستخدم وِصَال' : 'WESAL User')),
+          peerName: String(payload.fromName || (isArRef.current ? 'مستخدم وِصَال' : 'WESAL User')),
           peerRole: String(payload.fromRole || ''),
           mode,
           direction: 'incoming',
@@ -425,7 +491,7 @@ export function InAppCallOverlay({
             { sdp: offer },
           );
         } catch {
-          endCall(true, isAr ? 'تعذر بدء الاتصال' : 'Failed to start call');
+          endCall(true, isArRef.current ? 'تعذر بدء الاتصال' : 'Failed to start call');
         }
       } else if (eventName === 'call:offer') {
         const sdp = (payload.data as { sdp?: RTCSessionDescriptionInit } | undefined)?.sdp;
@@ -469,17 +535,17 @@ export function InAppCallOverlay({
           }
         }
       } else if (eventName === 'call:reject') {
-        onToast?.('info', isAr ? 'تم رفض المكالمة من الطرف الآخر' : 'Call declined');
-        endCall(false, isAr ? 'تم رفض المكالمة' : 'Call declined');
+        onToastRef.current?.('info', isArRef.current ? 'تم رفض المكالمة من الطرف الآخر' : 'Call declined');
+        endCall(false, isArRef.current ? 'تم رفض المكالمة' : 'Call declined');
       } else if (eventName === 'call:busy') {
-        onToast?.('warning', isAr ? 'الطرف الآخر مشغول في مكالمة أخرى' : 'User is busy on another call');
-        endCall(false, isAr ? 'الخط مشغول' : 'Busy');
+        onToastRef.current?.('warning', isArRef.current ? 'الطرف الآخر مشغول في مكالمة أخرى' : 'User is busy on another call');
+        endCall(false, isArRef.current ? 'الخط مشغول' : 'Busy');
       } else if (eventName === 'call:end') {
-        const msg = isAr
+        const msg = isArRef.current
           ? String(payload.messageAr || 'انتهت المكالمة')
           : String(payload.messageEn || 'Call ended');
         if (payload.reason === 'peer_offline') {
-          onToast?.('warning', msg);
+          onToastRef.current?.('warning', msg);
         }
         endCall(false, msg);
       } else if (eventName === 'call:toggle_media') {
@@ -491,7 +557,7 @@ export function InAppCallOverlay({
       unsub();
       cleanupMediaAndPc();
     };
-  }, [currentUserId, isAr, createPeerConnection, endCall, onToast, stopRingtone, cleanupMediaAndPc]);
+  }, [currentUserId, createPeerConnection, endCall, stopRingtone, cleanupMediaAndPc]);
 
   const toggleMic = () => {
     const next = !micMuted;

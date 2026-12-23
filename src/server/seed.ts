@@ -402,8 +402,8 @@ async function runIdempotentSeed(): Promise<void> {
       await tx.insert(scheduledJobs).values(j).onConflictDoNothing({ target: scheduledJobs.jobName });
     }
 
-    // 7. Showcase Restaurants, Groceries, Pharmacies & Retail Stores across Yemeni cities (idempotent)
-    if (roleByCode['MERCHANT']) {
+    // 7. Optional showcase catalog seed — disabled by default so production contains only real partner stores.
+    if (roleByCode['MERCHANT'] && process.env.WESAL_SEED_SHOWCASE_CATALOG === 'true') {
       const catalogSeed: Array<{
         ownerEmail: string;
         ownerName: string;

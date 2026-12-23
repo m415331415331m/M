@@ -31,6 +31,8 @@ export interface WsBroadcastEvent {
     | 'maintenance:updated'
     | 'settlement:requested'
     | 'settlement:updated'
+    | 'wallet:updated'
+    | 'compensation:updated'
     | 'call:invite'
     | 'call:accept'
     | 'call:reject'

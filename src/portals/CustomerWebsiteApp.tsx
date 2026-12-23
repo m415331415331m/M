@@ -772,6 +772,37 @@ export function CustomerWebsiteApp() {
             }
           }
         }
+      } else if (eventName === 'wallet:updated' || eventName === 'compensation:updated') {
+        if (user) {
+          apiRequest<{ wallet: WalletDto; transactions: WalletTransactionDto[]; loyaltyPoints: number }>('/api/customer/wallet')
+            .then((walletRes) => {
+              setWallet(walletRes.wallet ?? null);
+              setWalletTxs(walletRes.transactions ?? []);
+              setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
+            })
+            .catch(() => {});
+          if (eventName === 'compensation:updated') {
+            apiRequest<{ orders: OrderDto[] }>('/api/customer/orders')
+              .then((ordRes) => setOrders(ordRes.orders ?? []))
+              .catch(() => {});
+            if (view === 'order-detail' && selectedOrderId) {
+              loadOrderDetail(selectedOrderId);
+            }
+          }
+          const delta = Number(payload?.delta ?? 0);
+          if (eventName === 'wallet:updated' && Number.isFinite(delta) && delta !== 0 && payload?.reason === 'ADMIN_ADJUSTMENT') {
+            playNotificationChime('order');
+            setBannerSuccess(
+              isAr
+                ? delta > 0
+                  ? `تم إيداع ${delta.toFixed(0)} في محفظتك وتحديث الرصيد فوراً`
+                  : `تم خصم ${Math.abs(delta).toFixed(0)} من محفظتك وتحديث الرصيد فوراً`
+                : delta > 0
+                  ? `Wallet credited with ${delta.toFixed(0)}`
+                  : `Wallet debited by ${Math.abs(delta).toFixed(0)}`,
+            );
+          }
+        }
       } else if (eventName === 'catalog:updated') {
         void loadMarketplace(true);
         if (view === 'store' && selectedSlug) void loadStoreDetail(selectedSlug, true);
@@ -3006,7 +3037,20 @@ export function CustomerWebsiteApp() {
                                 )}
                         </div>
                       </div>
-                      {orderDetail.order.onTimeGuarantee.guaranteeEligible && !orderDetail.order.onTimeGuarantee.claimed && (
+                      {orderDetail.order.onTimeGuarantee.claimStatus === 'PENDING' ? (
+                        <span className="px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold">
+                          {t('طلب التعويض بانتظار اعتماد الإدارة', 'Claim pending admin review')}
+                        </span>
+                      ) : orderDetail.order.onTimeGuarantee.claimStatus === 'APPROVED' || orderDetail.order.onTimeGuarantee.claimed ? (
+                        <span className="px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold">
+                          {t('تم اعتماد وصرف التعويض في المحفظة ✓', 'Compensation approved & credited ✓')}
+                        </span>
+                      ) : orderDetail.order.onTimeGuarantee.claimStatus === 'REJECTED' ? (
+                        <span className="px-3 py-1.5 rounded-lg bg-red-100 text-red-900 border border-red-300 text-xs font-bold">
+                          {t('تم رفض طلب التعويض', 'Claim rejected')}
+                          {orderDetail.order.onTimeGuarantee.adminNote ? ` — ${orderDetail.order.onTimeGuarantee.adminNote}` : ''}
+                        </span>
+                      ) : orderDetail.order.onTimeGuarantee.guaranteeEligible ? (
                         <button
                           type="button"
                           disabled={claimingGuarantee}
@@ -3016,7 +3060,12 @@ export function CustomerWebsiteApp() {
                               await apiRequest(`/api/customer/orders/${orderDetail.order.id}/guarantee-claim`, { method: 'POST' });
                               await loadSession();
                               await loadOrderDetail(orderDetail.order.id);
-                              setBannerSuccess(t('تم صرف تعويض ضمان الموعد إلى محفظتك!', 'Guarantee compensation credited!'));
+                              setBannerSuccess(
+                                t(
+                                  'تم رفع طلب التعويض إلى الإدارة للمراجعة والاعتماد. سيُودَع المبلغ في محفظتك فور موافقة المسؤول.',
+                                  'Compensation claim submitted for admin review and approval.',
+                                ),
+                              );
                             } catch (err) {
                               setBannerError((err as Error).message);
                             } finally {
@@ -3026,13 +3075,13 @@ export function CustomerWebsiteApp() {
                           className="px-3.5 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
                           {claimingGuarantee
-                            ? t('جاري الصرف...', 'Claiming...')
+                            ? t('جاري رفع الطلب...', 'Submitting...')
                             : t(
-                                `المطالبة بتعويض +${formatMoney(orderDetail.order.onTimeGuarantee.compensationAmount, orderDetail.order.currencyCode)}`,
-                                `Claim +${formatMoney(orderDetail.order.onTimeGuarantee.compensationAmount, orderDetail.order.currencyCode)}`,
+                                `رفع طلب تعويض للإدارة (+${formatMoney(orderDetail.order.onTimeGuarantee.compensationAmount, orderDetail.order.currencyCode)})`,
+                                `Request Claim (+${formatMoney(orderDetail.order.onTimeGuarantee.compensationAmount, orderDetail.order.currencyCode)})`,
                               )}
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   )}
 

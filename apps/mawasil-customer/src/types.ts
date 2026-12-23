@@ -129,6 +129,9 @@ export interface OrderGuarantee {
   guaranteeEligible: boolean;
   compensationAmount: number;
   claimed?: boolean;
+  claimStatus?: 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
+  claimId?: number | null;
+  adminNote?: string;
 }
 
 export interface OrderStatusStep {

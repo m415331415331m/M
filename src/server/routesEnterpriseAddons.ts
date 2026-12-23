@@ -741,7 +741,8 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
 
     const wallet = await ensureWalletForUser(req.authUser!.id);
     const txResult = await db.transaction(async (tx) => {
-      const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, wallet.id)).limit(1);
+      const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+      const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
       const pendingRows = await tx
         .select({ netPayout: settlements.netPayout })
         .from(settlements)
@@ -753,7 +754,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           ),
         );
       const pendingSum = pendingRows.reduce((s, r) => s + Number(r.netPayout || 0), 0);
-      const balance = Number(freshWallet?.balance ?? wallet.balance ?? 0);
+      const balance = Number(lockedRow?.balance ?? wallet.balance ?? 0);
       const available = Math.max(0, Number((balance - pendingSum).toFixed(2)));
       if (amount > available) {
         return { error: 'INSUFFICIENT' as const, available, balance, pendingSum };
@@ -1190,6 +1191,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return;
     }
 
+    let refundWalletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
     const [updated] = await db.transaction(async (tx) => {
       const cancellingFromActive =
         (targetStatus === 'CANCELLED' || targetStatus === 'REJECTED' || targetStatus === 'FAILED') &&
@@ -1241,11 +1243,13 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
               )
               .limit(1);
             if (!existingRefundTx) {
-              const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
-              const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+              const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${custWallet.id} FOR UPDATE`);
+              const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
+              const curBal = Number(lockedRow?.balance ?? custWallet.balance);
+              const nextBal = Number((curBal + refundAmt).toFixed(2)).toFixed(2);
               await tx
                 .update(wallets)
-                .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+                .set({ balance: nextBal, updatedAt: new Date() })
                 .where(eq(wallets.id, custWallet.id));
 
               await tx.insert(walletTransactions).values({
@@ -1256,6 +1260,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
                 referenceId: order.orderNumber,
                 note: `استرداد تلقائي لرصيد المحفظة عند تحديث الطلب إدارياً إلى ${targetStatus} (${order.orderNumber})`,
               });
+              refundWalletEvent = { userId: cust.userId, walletId: custWallet.id, balance: nextBal, delta: refundAmt };
             }
           }
           await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, orderId));
@@ -1314,6 +1319,15 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       },
     );
 
+    if (refundWalletEvent) {
+      const evt = refundWalletEvent as { userId: number; walletId: number; balance: string; delta: number };
+      wsHub.broadcast(
+        'wallet:updated',
+        { userId: evt.userId, walletId: evt.walletId, balance: evt.balance, delta: evt.delta, reason: 'ADMIN_OVERRIDE_REFUND' },
+        { userIds: [evt.userId] },
+      );
+    }
+
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: 'ORDER_ADMIN_OVERRIDE',
@@ -1336,9 +1350,15 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     const wallet = await ensureWalletForUser(userId);
-    const [updated] = await db.transaction(async (tx) => {
-      const nextBal = Math.max(0, Number(wallet.balance) + amount);
-      const wRows = await tx
+    const txResult = await db.transaction(async (tx) => {
+      const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+      const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
+      const curBal = Number(lockedRow?.balance ?? wallet.balance ?? 0);
+      const nextBal = Number((curBal + amount).toFixed(2));
+      if (amount < 0 && nextBal < 0) {
+        return { error: 'INSUFFICIENT_BALANCE' as const, currentBalance: curBal };
+      }
+      const [updated] = await tx
         .update(wallets)
         .set({ balance: nextBal.toFixed(2), updatedAt: new Date() })
         .where(eq(wallets.id, wallet.id))
@@ -1352,15 +1372,26 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         referenceId: String(req.authUser!.id),
         note: String(body.note || 'Admin wallet adjustment').trim(),
       });
-      return wRows;
+      return { error: null, updated };
     });
+
+    if (txResult.error === 'INSUFFICIENT_BALANCE') {
+      res.status(409).json({
+        error: `Insufficient wallet balance (${txResult.currentBalance.toFixed(2)})`,
+        errorAr: `رصيد المحفظة الحالي (${txResult.currentBalance.toFixed(2)}) لا يكفي لتنفيذ الخصم`,
+        currentBalance: txResult.currentBalance,
+      });
+      return;
+    }
+
+    const updated = txResult.updated;
 
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: 'WALLET_ADJUSTED',
       entityType: 'WALLET',
       entityId: String(wallet.id),
-      metadataJson: { userId, amount, note: body.note ?? '' },
+      metadataJson: { userId, amount, balanceAfter: updated.balance, note: body.note ?? '' },
       ipAddress: req.ip ?? '',
     });
 
@@ -1377,6 +1408,12 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       idempotencyKey: `WALLET_ADJ:${wallet.id}:${Date.now()}`,
       actorRole: req.authUser!.roleCode,
     }).catch(() => {});
+
+    wsHub.broadcast(
+      'wallet:updated',
+      { userId, walletId: wallet.id, balance: updated.balance, delta: amount, reason: 'ADMIN_ADJUSTMENT' },
+      { userIds: [userId] },
+    );
 
     res.json({ wallet: updated });
   });
@@ -1418,15 +1455,20 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       }
 
       let targetUserId: number | null = null;
+      let walletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
       if (existing.entityType === 'DRIVER' && existing.entityId) {
         const [drv] = await tx.select().from(drivers).where(eq(drivers.id, existing.entityId)).limit(1);
         targetUserId = drv?.userId ?? null;
         if (nextStatus === 'PAID' && drv?.userId) {
           const drvWallet = await ensureWalletForUser(drv.userId);
-          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, drvWallet.id)).limit(1);
+          const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${drvWallet.id} FOR UPDATE`);
+          const lockedRow = locked.rows?.[0] as { id?: number; balance?: string } | undefined;
           const payoutAmt = Number(existing.netPayout || 0);
-          const curBal = Number(freshWallet?.balance ?? drvWallet.balance ?? 0);
-          const nextBal = Math.max(0, Number((curBal - payoutAmt).toFixed(2)));
+          const curBal = Number(lockedRow?.balance ?? drvWallet.balance ?? 0);
+          if (curBal < payoutAmt) {
+            return { kind: 'INSUFFICIENT_BALANCE' as const, currentBalance: curBal, payoutAmt };
+          }
+          const nextBal = Number((curBal - payoutAmt).toFixed(2));
           await tx
             .update(wallets)
             .set({ balance: nextBal.toFixed(2), updatedAt: new Date() })
@@ -1439,6 +1481,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
             referenceId: String(settlementId),
             note: note || `صرف تسوية أرباح المندوب رقم #${settlementId}`,
           });
+          walletEvent = { userId: drv.userId, walletId: drvWallet.id, balance: nextBal.toFixed(2), delta: -payoutAmt };
         }
       } else if (existing.entityType === 'MERCHANT' && existing.entityId) {
         const [m] = await tx.select().from(merchants).where(eq(merchants.id, existing.entityId)).limit(1);
@@ -1454,7 +1497,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         ipAddress: req.ip ?? '',
       });
 
-      return { kind: 'OK' as const, updated, targetUserId };
+      return { kind: 'OK' as const, updated, targetUserId, walletEvent };
     });
 
     if (txResult.kind === 'NOT_FOUND') {
@@ -1463,6 +1506,14 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
     if (txResult.kind === 'ALREADY_PROCESSED') {
       res.status(400).json({ error: 'Settlement is already processed', errorAr: 'تمت معالجة طلب التسوية مسبقاً' });
+      return;
+    }
+    if (txResult.kind === 'INSUFFICIENT_BALANCE') {
+      res.status(409).json({
+        error: `Driver wallet balance (${txResult.currentBalance.toFixed(2)}) is insufficient for payout (${txResult.payoutAmt.toFixed(2)})`,
+        errorAr: `رصيد محفظة المندوب (${txResult.currentBalance.toFixed(2)}) لا يكفي لصرف التسوية (${txResult.payoutAmt.toFixed(2)})`,
+        currentBalance: txResult.currentBalance,
+      });
       return;
     }
 
@@ -1496,6 +1547,20 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           userIds: [txResult.targetUserId],
           driverId: txResult.updated.entityType === 'DRIVER' ? txResult.updated.entityId ?? undefined : undefined,
         },
+      );
+    }
+
+    if (txResult.walletEvent) {
+      wsHub.broadcast(
+        'wallet:updated',
+        {
+          userId: txResult.walletEvent.userId,
+          walletId: txResult.walletEvent.walletId,
+          balance: txResult.walletEvent.balance,
+          delta: txResult.walletEvent.delta,
+          reason: 'SETTLEMENT_PAID',
+        },
+        { userIds: [txResult.walletEvent.userId] },
       );
     }
 
@@ -1594,5 +1659,262 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="wesal-operations-report.csv"');
     res.send(csv);
+  });
+
+  // Real Admin-Approved Compensation Claims Queue (backed by support_tickets category = COMPENSATION_CLAIM)
+  router.get('/admin/compensation-claims', ...adminGuard, async (_req, res) => {
+    const rows = await db
+      .select({
+        ticket: supportTickets,
+        userFullName: users.fullName,
+        userEmail: users.email,
+        userPhone: users.phone,
+        orderNumber: orders.orderNumber,
+        orderStatus: orders.status,
+        orderTotal: orders.totalAmount,
+        orderCurrency: orders.currencyCode,
+      })
+      .from(supportTickets)
+      .leftJoin(users, eq(supportTickets.userId, users.id))
+      .leftJoin(orders, eq(supportTickets.orderId, orders.id))
+      .where(eq(supportTickets.category, 'COMPENSATION_CLAIM'))
+      .orderBy(desc(supportTickets.createdAt));
+
+    const claims = rows.map((r) => {
+      let meta: {
+        orderNumber?: string;
+        currencyCode?: string;
+        lateMinutes?: number;
+        requestedAmount?: number;
+        reason?: string;
+      } = {};
+      try {
+        const parsed = JSON.parse(r.ticket.message);
+        if (parsed && typeof parsed === 'object') meta = parsed;
+      } catch {
+        meta = { reason: r.ticket.message };
+      }
+      const status =
+        r.ticket.status === 'APPROVED'
+          ? 'APPROVED'
+          : r.ticket.status === 'REJECTED'
+            ? 'REJECTED'
+            : 'PENDING';
+      return {
+        id: r.ticket.id,
+        orderId: r.ticket.orderId,
+        orderNumber: r.orderNumber || meta.orderNumber || '',
+        orderStatus: r.orderStatus || '',
+        orderTotal: Number(r.orderTotal || 0),
+        customerUserId: r.ticket.userId,
+        customerName: r.userFullName || r.ticket.contactName || '',
+        customerEmail: r.userEmail || r.ticket.contactEmail || '',
+        customerPhone: r.userPhone || '',
+        currencyCode: r.orderCurrency || meta.currencyCode || 'YER',
+        lateMinutes: Number(meta.lateMinutes || 0),
+        requestedAmount: Number(meta.requestedAmount || 0),
+        reason: String(meta.reason || r.ticket.message || ''),
+        status,
+        adminNote: r.ticket.adminReply || '',
+        repliedAt: r.ticket.repliedAt,
+        createdAt: r.ticket.createdAt,
+      };
+    });
+
+    res.json({ claims });
+  });
+
+  router.patch('/admin/compensation-claims/:id', ...adminGuard, async (req: AuthRequest, res) => {
+    const claimId = Number(req.params.id);
+    if (!Number.isInteger(claimId) || claimId <= 0) {
+      res.status(400).json({ error: 'Invalid claim ID', errorAr: 'معرّف طلب التعويض غير صالح' });
+      return;
+    }
+    const body = (req.body || {}) as { status?: string; adminNote?: string; approvedAmount?: number };
+    const nextStatus = String(body.status || '').toUpperCase();
+    if (nextStatus !== 'APPROVED' && nextStatus !== 'REJECTED') {
+      res.status(400).json({ error: 'status must be APPROVED or REJECTED', errorAr: 'القرار يجب أن يكون APPROVED أو REJECTED' });
+      return;
+    }
+    const adminNote = String(body.adminNote || '').trim().slice(0, 400);
+
+    const txResult = await db.transaction(async (tx) => {
+      const lockedClaim = await tx.execute(
+        sql`SELECT id, user_id, order_id, category, message, status FROM support_tickets WHERE id = ${claimId} FOR UPDATE`,
+      );
+      const claimRow = lockedClaim.rows?.[0] as
+        | { id: number; user_id: number | null; order_id: number | null; category: string; message: string; status: string }
+        | undefined;
+      if (!claimRow || claimRow.category !== 'COMPENSATION_CLAIM') {
+        return { kind: 'NOT_FOUND' as const };
+      }
+      if (claimRow.status !== 'OPEN') {
+        return { kind: 'ALREADY_PROCESSED' as const, status: claimRow.status };
+      }
+
+      let meta: { orderNumber?: string; currencyCode?: string; lateMinutes?: number; requestedAmount?: number } = {};
+      try {
+        const parsed = JSON.parse(claimRow.message);
+        if (parsed && typeof parsed === 'object') meta = parsed;
+      } catch {
+        // ignore
+      }
+
+      const requestedAmount = Number(meta.requestedAmount || 0);
+      const overrideAmt = Number(body.approvedAmount);
+      const finalAmount =
+        nextStatus === 'APPROVED'
+          ? Number.isFinite(overrideAmt) && overrideAmt > 0
+            ? Math.min(overrideAmt, Math.max(requestedAmount * 2, 50000))
+            : requestedAmount
+          : 0;
+
+      if (nextStatus === 'APPROVED' && finalAmount <= 0) {
+        return { kind: 'INVALID_AMOUNT' as const };
+      }
+
+      await tx
+        .update(supportTickets)
+        .set({
+          status: nextStatus,
+          adminReply:
+            adminNote ||
+            (nextStatus === 'APPROVED'
+              ? `تم اعتماد وصرف تعويض بقيمة ${finalAmount.toFixed(0)} ${meta.currencyCode || 'YER'} في محفظة العميل.`
+              : 'تم رفض طلب التعويض بعد مراجعة الإدارة.'),
+          repliedAt: new Date(),
+          repliedByUserId: req.authUser!.id,
+        })
+        .where(eq(supportTickets.id, claimId));
+
+      let walletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
+      if (nextStatus === 'APPROVED' && claimRow.user_id) {
+        const custWallet = await ensureWalletForUser(claimRow.user_id, meta.currencyCode || 'YER');
+        const orderRef = meta.orderNumber || `CLAIM-${claimId}`;
+        const [existingCredit] = await tx
+          .select({ id: walletTransactions.id })
+          .from(walletTransactions)
+          .where(
+            and(
+              eq(walletTransactions.walletId, custWallet.id),
+              eq(walletTransactions.referenceType, 'LATE_GUARANTEE'),
+              eq(walletTransactions.referenceId, orderRef),
+            ),
+          )
+          .limit(1);
+        if (!existingCredit) {
+          const lockedW = await tx.execute(sql`SELECT id, balance FROM wallets WHERE id = ${custWallet.id} FOR UPDATE`);
+          const wRow = lockedW.rows?.[0] as { id?: number; balance?: string } | undefined;
+          const curBal = Number(wRow?.balance ?? custWallet.balance ?? 0);
+          const nextBal = Number((curBal + finalAmount).toFixed(2)).toFixed(2);
+          await tx
+            .update(wallets)
+            .set({ balance: nextBal, updatedAt: new Date() })
+            .where(eq(wallets.id, custWallet.id));
+          await tx.insert(walletTransactions).values({
+            walletId: custWallet.id,
+            type: 'CREDIT',
+            amount: finalAmount.toFixed(2),
+            referenceType: 'LATE_GUARANTEE',
+            referenceId: orderRef,
+            note: adminNote || `تعويض ضمان الموعد المعتمد من الإدارة للطلب #${orderRef}`,
+          });
+          walletEvent = { userId: claimRow.user_id, walletId: custWallet.id, balance: nextBal, delta: finalAmount };
+        }
+      }
+
+      await tx.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        action: `COMPENSATION_CLAIM_${nextStatus}`,
+        entityType: 'TICKET',
+        entityId: String(claimId),
+        metadataJson: {
+          orderId: claimRow.order_id,
+          orderNumber: meta.orderNumber ?? '',
+          approvedAmount: finalAmount,
+          adminNote,
+        },
+        ipAddress: req.ip ?? '',
+      });
+
+      return {
+        kind: 'OK' as const,
+        customerUserId: claimRow.user_id,
+        orderId: claimRow.order_id,
+        orderNumber: meta.orderNumber || '',
+        currencyCode: meta.currencyCode || 'YER',
+        finalAmount,
+        walletEvent,
+      };
+    });
+
+    if (txResult.kind === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Compensation claim not found', errorAr: 'طلب التعويض غير موجود' });
+      return;
+    }
+    if (txResult.kind === 'ALREADY_PROCESSED') {
+      res.status(409).json({ error: 'Compensation claim was already processed', errorAr: 'تمت معالجة طلب التعويض مسبقاً' });
+      return;
+    }
+    if (txResult.kind === 'INVALID_AMOUNT') {
+      res.status(400).json({ error: 'Approved compensation amount must be positive', errorAr: 'يجب أن يكون مبلغ التعويض المعتمد أكبر من صفر' });
+      return;
+    }
+
+    if (txResult.customerUserId) {
+      await dispatchDomainNotification({
+        eventType: nextStatus === 'APPROVED' ? 'WALLET_CREDITED' : 'SUPPORT_TICKET_REPLIED',
+        recipients: [{ userId: txResult.customerUserId }],
+        titleAr:
+          nextStatus === 'APPROVED'
+            ? `تم اعتماد وصرف تعويض الطلب ${txResult.orderNumber}`
+            : `تم رفض طلب التعويض للطلب ${txResult.orderNumber}`,
+        titleEn:
+          nextStatus === 'APPROVED'
+            ? `Compensation Approved — ${txResult.orderNumber}`
+            : `Compensation Declined — ${txResult.orderNumber}`,
+        bodyAr:
+          nextStatus === 'APPROVED'
+            ? `اعتمدت الإدارة تعويضك بمبلغ ${txResult.finalAmount.toFixed(0)} ${txResult.currencyCode} وتم إيداعه في محفظتك فوراً.`
+            : adminNote || `تعذر اعتماد طلب التعويض للطلب ${txResult.orderNumber} بعد مراجعة الإدارة.`,
+        bodyEn:
+          nextStatus === 'APPROVED'
+            ? `Admin approved ${txResult.finalAmount.toFixed(0)} ${txResult.currencyCode} compensation — credited to your wallet.`
+            : adminNote || `Your compensation claim for ${txResult.orderNumber} was declined.`,
+        entityType: 'WALLET',
+        entityId: claimId,
+        targetRoute: '/wallet',
+        idempotencyKey: `COMPENSATION_DECISION:${claimId}:${nextStatus}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+
+      wsHub.broadcast(
+        'compensation:updated',
+        {
+          claimId,
+          orderId: txResult.orderId,
+          orderNumber: txResult.orderNumber,
+          status: nextStatus,
+          amount: txResult.finalAmount,
+        },
+        { userIds: [txResult.customerUserId] },
+      );
+    }
+
+    if (txResult.walletEvent) {
+      wsHub.broadcast(
+        'wallet:updated',
+        {
+          userId: txResult.walletEvent.userId,
+          walletId: txResult.walletEvent.walletId,
+          balance: txResult.walletEvent.balance,
+          delta: txResult.walletEvent.delta,
+          reason: 'LATE_GUARANTEE',
+        },
+        { userIds: [txResult.walletEvent.userId] },
+      );
+    }
+
+    res.json({ ok: true, status: nextStatus, approvedAmount: txResult.finalAmount });
   });
 }

@@ -314,4 +314,22 @@ export function registerInAppCallRoutes(router: Router): void {
     }
     res.json({ ok: true, delivered: Boolean(result.delivered) });
   });
+
+  // Real ICE configuration endpoint: uses Google STUN servers plus optional TURN relay from server env vars (no hardcoded secrets)
+  router.get('/calls/ice-config', requireAuth, (_req: AuthRequest, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ];
+    const turnUrl = String(process.env.TURN_URL || '').trim();
+    const turnUsername = String(process.env.TURN_USERNAME || '').trim();
+    const turnCredential = String(process.env.TURN_CREDENTIAL || '').trim();
+    if (turnUrl) {
+      const entry: { urls: string; username?: string; credential?: string } = { urls: turnUrl };
+      if (turnUsername) entry.username = turnUsername;
+      if (turnCredential) entry.credential = turnCredential;
+      iceServers.push(entry);
+    }
+    res.json({ iceServers, turnConfigured: Boolean(turnUrl) });
+  });
 }
