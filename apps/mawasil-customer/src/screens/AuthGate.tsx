@@ -210,7 +210,7 @@ export function AuthGate({
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
+      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} translucent={false} />
       <View style={[styles.topHeader, { flexDirection: isAr ? 'row' : 'row-reverse' }]}>
         <View style={styles.headerControls}>
           <Pressable onPress={onToggleLang} style={styles.headerBtn}>

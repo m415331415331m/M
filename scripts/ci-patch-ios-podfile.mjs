@@ -45,7 +45,7 @@ const wesalRubyHelper = [
   '          bc.build_settings["GCC_OPTIMIZATION_LEVEL"] = "s"',
   '          bc.build_settings["DEBUG_INFORMATION_FORMAT"] = "dwarf"',
   '        end',
-  '        if ENV["IOS_CERTIFICATE_BASE64"].to_s.empty?',
+  '        if ENV["WESAL_FORCE_UNSIGNED"] == "true" || ENV["IOS_CERTIFICATE_BASE64"].to_s.empty?',
   '          bc.build_settings["CODE_SIGNING_ALLOWED"] = "NO"',
   '          bc.build_settings["CODE_SIGNING_REQUIRED"] = "NO"',
   '          bc.build_settings["CODE_SIGN_IDENTITY"] = ""',
@@ -100,7 +100,7 @@ if (fs.existsSync(iosDir)) {
     const pbxPath = path.join(iosDir, entry, 'project.pbxproj');
     if (!fs.existsSync(pbxPath)) continue;
     let pbx = fs.readFileSync(pbxPath, 'utf8');
-    if (!process.env.IOS_CERTIFICATE_BASE64) {
+    if (process.env.WESAL_FORCE_UNSIGNED === 'true' || !process.env.IOS_CERTIFICATE_BASE64) {
       pbx = pbx.replace(/ProvisioningStyle = Automatic;/g, 'ProvisioningStyle = Manual;');
       pbx = pbx.replace(/CODE_SIGN_STYLE = Automatic;/g, 'CODE_SIGN_STYLE = Manual;');
     }

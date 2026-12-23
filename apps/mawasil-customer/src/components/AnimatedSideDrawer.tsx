@@ -72,7 +72,7 @@ export function AnimatedSideDrawer({
   const screenWidth = Dimensions.get('window').width;
   const drawerWidth = Math.min(278, Math.round(screenWidth * 0.75));
   const offscreenX = isAr ? drawerWidth : -drawerWidth;
-  const heroPaddingTop = Math.max(insets.top + 10, 16);
+  const heroPaddingTop = Platform.OS === 'android' ? 16 : Math.max(insets.top + 10, 16);
   const footerPaddingBottom = Math.max(insets.bottom + 12, Platform.OS === 'android' ? 18 : 24);
 
   const [rendered, setRendered] = useState(visible);
