@@ -72,6 +72,9 @@ export function AdminWorkspace({
   } | null>(null);
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
   const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
+  const [merchantFilter, setMerchantFilter] = useState<'PENDING' | 'APPROVED' | 'ALL'>('PENDING');
+  const [crModalMerchant, setCrModalMerchant] = useState<Record<string, any> | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<Record<string, any> | null>(null);
   const [customers, setCustomers] = useState<Array<Record<string, any>>>([]);
   const [usersList, setUsersList] = useState<Array<Record<string, any>>>([]);
   const [coupons, setCoupons] = useState<Array<Record<string, any>>>([]);
@@ -163,19 +166,89 @@ export function AdminWorkspace({
     loadAdmin();
   }, [loadAdmin, wsTick]);
 
+  const handleVerifyMerchant = async (merchantId: number, status: 'APPROVED' | 'REJECTED') => {
+    try {
+      await apiCall(`/api/admin/merchants/${merchantId}/verify`, 'POST', { status });
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              merchants: prev.merchants.map((item: Record<string, any>) =>
+                item.id === merchantId ? { ...item, verificationStatus: status, isOpen: status === 'APPROVED' } : item,
+              ),
+            }
+          : prev,
+      );
+      setCrModalMerchant(null);
+      onStatus(
+        status === 'APPROVED'
+          ? t('تم اعتماد المتجر وتفعيله فوراً في الموقع والتطبيقات', 'Merchant approved and activated live')
+          : t('تم رفض طلب المتجر', 'Merchant rejected'),
+      );
+      await loadAdmin();
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
   const handleReviewDocument = async (docId: number, status: 'APPROVED' | 'NEEDS_INFO' | 'REJECTED') => {
     try {
       const note = docNoteMap[docId]?.trim() || '';
-      await apiCall(`/api/admin/documents/${docId}/review`, 'POST', { status, note });
+      const res = await apiCall<{
+        document?: { id: number; entityType?: string; entityId?: number; status?: string };
+        entityUpdated?: boolean;
+      }>(`/api/admin/documents/${docId}/review`, 'POST', { status, note });
       setDocuments((prev) =>
         prev.map((d) => (d.id === docId ? { ...d, status, reviewNote: note } : d)),
       );
+      const reviewedType = String(res?.document?.entityType || '').toUpperCase();
+      const reviewedId = Number(res?.document?.entityId || 0);
+      const autoApprovedMerchant = Boolean(res?.entityUpdated && reviewedType === 'MERCHANT' && reviewedId > 0);
+      setDashboard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          merchants: prev.merchants.map((item: Record<string, any>) => {
+            const nextDocs = (item.documents ?? []).map((d: Record<string, any>) =>
+              d.id === docId ? { ...d, status, reviewNote: note } : d,
+            );
+            if (autoApprovedMerchant && item.id === reviewedId) {
+              return {
+                ...item,
+                verificationStatus: status === 'APPROVED' ? 'APPROVED' : status === 'REJECTED' ? 'REJECTED' : 'PENDING',
+                isOpen: status === 'APPROVED' ? true : item.isOpen,
+                documents: nextDocs,
+              };
+            }
+            return { ...item, documents: nextDocs };
+          }),
+        };
+      });
+      setCrModalMerchant((prev) => {
+        if (!prev) return null;
+        if (autoApprovedMerchant && prev.id === reviewedId && status === 'APPROVED') return null;
+        const nextDocs = (prev.documents ?? []).map((d: Record<string, any>) =>
+          d.id === docId ? { ...d, status, reviewNote: note } : d,
+        );
+        return {
+          ...prev,
+          ...(autoApprovedMerchant && prev.id === reviewedId
+            ? { verificationStatus: status === 'REJECTED' ? 'REJECTED' : 'PENDING' }
+            : {}),
+          documents: nextDocs,
+        };
+      });
       setDocNoteMap((prev) => {
         const next = { ...prev };
         delete next[docId];
         return next;
       });
-      onStatus(t(`تم تحديث حالة الوثيقة #${docId} إلى ${status}`, `Document #${docId} marked ${status}`));
+      setPreviewDoc(null);
+      onStatus(
+        autoApprovedMerchant && status === 'APPROVED'
+          ? t(`تم اعتماد المستند #${docId} وتفعيل المتجر فوراً`, `Document #${docId} approved & merchant activated live`)
+          : t(`تم تحديث حالة الوثيقة #${docId} إلى ${status}`, `Document #${docId} marked ${status}`),
+      );
       await loadAdmin();
     } catch (err) {
       onError((err as Error).message);
@@ -304,7 +377,8 @@ export function AdminWorkspace({
   );
 
   return (
-    <DesktopDrawerLayout
+    <>
+      <DesktopDrawerLayout
       isAr={isAr}
       theme={theme}
       sidebarContent={sidebarBody}
@@ -545,15 +619,72 @@ export function AdminWorkspace({
           </div>
         )}
 
-        {dashboard && tab === 'approvals' && (
+        {dashboard && tab === 'approvals' && (() => {
+          const allM = (dashboard.merchants || []) as Array<Record<string, any>>;
+          const pendingM = allM.filter((m) => m.verificationStatus !== 'APPROVED' && m.verificationStatus !== 'REJECTED');
+          const approvedM = allM.filter((m) => m.verificationStatus === 'APPROVED');
+          const visibleM = merchantFilter === 'ALL' ? allM : merchantFilter === 'APPROVED' ? approvedM : pendingM;
+          return (
           <div style={{ display: 'grid', gap: 16 }}>
-            <h3 style={{ margin: 0 }}>{t('اعتماد المتاجر', 'Merchant Approvals')}</h3>
-            {dashboard.merchants.map((m: Record<string, any>) => (
-              <div key={m.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>{isAr ? m.nameAr : m.nameEn} ({m.verificationStatus})</span>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/merchants/${m.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/merchants/${m.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <h3 style={{ margin: 0 }}>{t('اعتماد المتاجر والمطاعم', 'Merchant & Restaurant Approvals')}</h3>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {[
+                  { id: 'PENDING' as const, ar: `معلقة (${pendingM.length})`, en: `Pending (${pendingM.length})` },
+                  { id: 'APPROVED' as const, ar: `معتمدة (${approvedM.length})`, en: `Approved (${approvedM.length})` },
+                  { id: 'ALL' as const, ar: `الكل (${allM.length})`, en: `All (${allM.length})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setMerchantFilter(f.id)}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      border: `1px solid ${theme.border}`,
+                      background: merchantFilter === f.id ? theme.accentHover : theme.surface,
+                      color: merchantFilter === f.id ? theme.accentText : theme.text,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isAr ? f.ar : f.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {visibleM.length === 0 ? (
+              <div style={{ ...cardStyle, fontSize: 12, color: theme.textMuted }}>
+                {t('لا توجد متاجر في هذا التصنيف حالياً.', 'No merchants in this filter.')}
+              </div>
+            ) : visibleM.map((m) => (
+              <div key={m.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <strong>{isAr ? m.nameAr : m.nameEn} <span style={{ fontSize: 11, color: theme.textMuted }}>({m.verificationStatus})</span></strong>
+                  <span style={{ fontSize: 11, color: theme.textMuted }}>
+                    CR: {m.crNumber || '-'} · {m.ownerName || ''} {m.ownerPhone ? `· ${m.ownerPhone}` : ''} · {t('المستندات:', 'Docs:')} {m.documents?.length ?? 0}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => setCrModalMerchant(m)} style={{ padding: '6px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.accent}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('عرض السجل التجاري', 'View CR')}</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (m.documents?.length === 1) setPreviewDoc(m.documents[0]);
+                      else setCrModalMerchant(m);
+                    }}
+                    style={{ padding: '6px 10px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 600 }}
+                  >
+                    {t(`فتح المستندات (${m.documents?.length ?? 0})`, `Documents (${m.documents?.length ?? 0})`)}
+                  </button>
+                  {m.verificationStatus !== 'APPROVED' && (
+                    <button type="button" onClick={() => void handleVerifyMerchant(m.id, 'APPROVED')} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>{t('اعتماد وتفعيل فوري', 'Approve & Activate')}</button>
+                  )}
+                  {m.verificationStatus !== 'REJECTED' && (
+                    <button type="button" onClick={() => void handleVerifyMerchant(m.id, 'REJECTED')} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+                  )}
                 </div>
               </div>
             ))}
@@ -581,13 +712,15 @@ export function AdminWorkspace({
                 <div key={doc.id} style={{ ...cardStyle, display: 'grid', gap: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, flexWrap: 'wrap', gap: 8 }}>
                     <div>
-                      <strong>{doc.entityType} #{doc.entityId}</strong> · {doc.docType} · {doc.ownerName}
+                      <strong>{doc.entityNameAr || `${doc.entityType} #${doc.entityId}`}</strong> · {doc.docType} {doc.crNumber ? `· CR: ${doc.crNumber}` : ''} · {doc.ownerName}
                     </div>
-                    {doc.fileUrl && (
-                      <a href={doc.fileUrl} target="_blank" rel="noreferrer" style={{ color: theme.accent, fontWeight: 600 }}>
-                        {t('معاينة الملف', 'View File')}
-                      </a>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDoc(doc)}
+                      style={{ padding: '6px 12px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+                    >
+                      {t('فتح المستند', 'Open Document')}
+                    </button>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                     <input
@@ -596,7 +729,7 @@ export function AdminWorkspace({
                       placeholder={t('ملاحظة المراجع (اختياري / سبب الرفض أو الاستكمال)', 'Reviewer note (optional)')}
                       style={{ ...inputStyle, flex: 1, minWidth: 200 }}
                     />
-                    <button type="button" onClick={() => handleReviewDocument(doc.id, 'APPROVED')} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('اعتماد', 'Approve')}</button>
+                    <button type="button" onClick={() => handleReviewDocument(doc.id, 'APPROVED')} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('اعتماد وتفعيل', 'Approve & Activate')}</button>
                     <button type="button" onClick={() => handleReviewDocument(doc.id, 'NEEDS_INFO')} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('استكمال', 'Needs Info')}</button>
                     <button type="button" onClick={() => handleReviewDocument(doc.id, 'REJECTED')} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('رفض', 'Reject')}</button>
                   </div>
@@ -608,15 +741,19 @@ export function AdminWorkspace({
               <>
                 <h4 style={{ margin: '8px 0 0', color: theme.textMuted }}>{t(`الوثائق المراجعة (${reviewedDocs.length})`, `Reviewed KYC Documents (${reviewedDocs.length})`)}</h4>
                 {reviewedDocs.slice(0, 12).map((doc) => (
-                  <div key={doc.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', fontSize: 12, color: theme.textMuted }}>
-                    <span>{doc.entityType} #{doc.entityId} · {doc.docType} · {doc.ownerName} {doc.reviewNote ? `— ${doc.reviewNote}` : ''}</span>
-                    <strong style={{ color: doc.status === 'APPROVED' ? '#10B981' : doc.status === 'NEEDS_INFO' ? '#F59E0B' : '#EF4444' }}>{doc.status}</strong>
+                  <div key={doc.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: theme.textMuted, gap: 8, flexWrap: 'wrap' }}>
+                    <span>{doc.entityNameAr || `${doc.entityType} #${doc.entityId}`} · {doc.docType} · {doc.ownerName} {doc.reviewNote ? `— ${doc.reviewNote}` : ''}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <button type="button" onClick={() => setPreviewDoc(doc)} style={{ padding: '4px 10px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('فتح', 'Open')}</button>
+                      <strong style={{ color: doc.status === 'APPROVED' ? '#10B981' : doc.status === 'NEEDS_INFO' ? '#F59E0B' : '#EF4444' }}>{doc.status}</strong>
+                    </div>
                   </div>
                 ))}
               </>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {tab === 'customers' && (
           <div style={{ display: 'grid', gap: 16 }}>
@@ -958,5 +1095,81 @@ export function AdminWorkspace({
           </div>
         )}
     </DesktopDrawerLayout>
+
+      {crModalMerchant && (
+        <div
+          onClick={() => setCrModalMerchant(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.68)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 75 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 680, maxHeight: '88vh', overflowY: 'auto', background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: 14, padding: 22, display: 'grid', gap: 14 }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 16 }}>{t('السجل التجاري وبيانات المتجر', 'Commercial Registry & Store Details')} — {isAr ? crModalMerchant.nameAr : crModalMerchant.nameEn}</strong>
+              <button type="button" onClick={() => setCrModalMerchant(null)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: 18 }}>✕</button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, fontSize: 12 }}>
+              <div style={{ padding: 10, background: theme.bg, borderRadius: 8, border: `1px solid ${theme.border}` }}>
+                <div style={{ color: theme.textMuted }}>{t('رقم السجل التجاري', 'CR Number')}</div>
+                <div style={{ fontWeight: 700, marginTop: 4 }}>{crModalMerchant.crNumber || '-'}</div>
+              </div>
+              <div style={{ padding: 10, background: theme.bg, borderRadius: 8, border: `1px solid ${theme.border}` }}>
+                <div style={{ color: theme.textMuted }}>{t('المالك والهاتف', 'Owner')}</div>
+                <div style={{ fontWeight: 700, marginTop: 4 }}>{crModalMerchant.ownerName || '-'} {crModalMerchant.ownerPhone ? `· ${crModalMerchant.ownerPhone}` : ''}</div>
+              </div>
+              <div style={{ padding: 10, background: theme.bg, borderRadius: 8, border: `1px solid ${theme.border}` }}>
+                <div style={{ color: theme.textMuted }}>{t('العمولة / المنتجات', 'Fee / Items')}</div>
+                <div style={{ fontWeight: 700, marginTop: 4 }}>{(Number(crModalMerchant.commissionRateBps || 0) / 100).toFixed(1)}% · {crModalMerchant.productsCount ?? 0}</div>
+              </div>
+            </div>
+            <div style={{ display: 'grid', gap: 6, fontSize: 12 }}>
+              <strong>{t('المستندات المرفقة:', 'Attached Documents:')}</strong>
+              {(crModalMerchant.documents?.length ?? 0) === 0 ? (
+                <div style={{ color: theme.textMuted }}>{t('لا توجد مستندات مرفوعة بعد.', 'No documents uploaded yet.')}</div>
+              ) : (
+                crModalMerchant.documents.map((d: Record<string, any>) => (
+                  <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 8, background: theme.bg, borderRadius: 8, border: `1px solid ${theme.border}` }}>
+                    <span>{d.docType} · <strong>{d.status}</strong></span>
+                    <button type="button" onClick={() => setPreviewDoc(d)} style={{ padding: '4px 10px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('فتح المستند', 'Open')}</button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" onClick={() => void handleVerifyMerchant(crModalMerchant.id, 'REJECTED')} style={{ padding: '8px 14px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+              <button type="button" onClick={() => void handleVerifyMerchant(crModalMerchant.id, 'APPROVED')} style={{ padding: '8px 14px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>{t('اعتماد وتفعيل فوري', 'Approve & Activate')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewDoc && (
+        <div
+          onClick={() => setPreviewDoc(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 85 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 760, maxHeight: '90vh', overflowY: 'auto', background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: 14, padding: 20, display: 'grid', gap: 12 }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>{previewDoc.docType} — {previewDoc.entityNameAr || `${previewDoc.entityType} #${previewDoc.entityId}`} ({previewDoc.status})</strong>
+              <button type="button" onClick={() => setPreviewDoc(null)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: 18 }}>✕</button>
+            </div>
+            <iframe
+              title={`desktop-doc-${previewDoc.id}`}
+              src={`${serverUrl}/api/documents/${previewDoc.id}/content?token=${encodeURIComponent(token)}`}
+              style={{ width: '100%', height: 420, border: `1px solid ${theme.border}`, borderRadius: 8, background: '#fff' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" onClick={() => void handleReviewDocument(previewDoc.id, 'REJECTED')} style={{ padding: '8px 14px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+              <button type="button" onClick={() => void handleReviewDocument(previewDoc.id, 'NEEDS_INFO')} style={{ padding: '8px 14px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}>{t('طلب استكمال', 'Needs Info')}</button>
+              <button type="button" onClick={() => void handleReviewDocument(previewDoc.id, 'APPROVED')} style={{ padding: '8px 14px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>{t('اعتماد وتفعيل', 'Approve & Activate')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

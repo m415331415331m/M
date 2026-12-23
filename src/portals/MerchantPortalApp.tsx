@@ -31,7 +31,9 @@ import { LiveMap } from '../components/LiveMap';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
 import { InAppCallOverlay, type OutgoingCallTarget } from '../components/InAppCallOverlay';
 import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
+import { PortalHeaderBar } from '../components/PortalHeaderBar';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
+import { DocumentPreviewModal, type PreviewableDocumentItem } from '../components/DocumentPreviewModal';
 import type {
   AuthUserDto,
   CategoryDto,
@@ -177,7 +179,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [kdsOrders, setKdsOrders] = useState<KdsOrderDto[]>([]);
   const [kdsSoundEnabled, setKdsSoundEnabled] = useState(true);
-  const [merchantDocs, setMerchantDocs] = useState<Array<{ id: number; docType: string; fileUrl: string; status: string; createdAt: string }>>([]);
+  const [merchantDocs, setMerchantDocs] = useState<PreviewableDocumentItem[]>([]);
+  const [previewDoc, setPreviewDoc] = useState<PreviewableDocumentItem | null>(null);
   const [activityLogs, setActivityLogs] = useState<Array<{ id: number; action: string; userName: string; createdAt: string }>>([]);
   const [settlements, setSettlements] = useState<Array<{ id: number; netAmount: string; status: string; createdAt: string }>>([]);
 
@@ -388,11 +391,24 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           'settlement:updated',
         ].includes(eventName)
       ) {
+        if (eventName === 'kyc:updated' && payload?.status === 'APPROVED') {
+          if (kdsSoundEnabled) playNotificationChime('success');
+          pushToast('success', isAr ? 'تم اعتماد متجرك/مستنداتك وتفعيل الظهور في الموقع والتطبيقات!' : 'Your store/document was approved and is now live!');
+        }
         loadMerchantWorkspace();
       }
     });
     return unsub;
-  }, [user, isAr, kdsSoundEnabled, loadMerchantWorkspace]);
+  }, [user, isAr, kdsSoundEnabled, loadMerchantWorkspace, pushToast]);
+
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadMerchantWorkspace(false);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [user, loadMerchantWorkspace]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -791,66 +807,27 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         onTouchStart={swipeHandlers.onTouchStart}
         onTouchEnd={swipeHandlers.onTouchEnd}
       >
-        <header className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              aria-label={t('فتح القائمة', 'Open Menu')}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#101216] text-[#D4AF37] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
-            >
-              <Menu className="w-4 h-4" />
-              <span>{t('القائمة', 'Menu')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
-            >
-              <Menu className="w-4 h-4 text-[#D4AF37]" />
-              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
-            </button>
-            {lastSyncedAt && (
-              <span className="hidden sm:inline-block text-[11px] font-mono text-stone-500 dark:text-stone-400">
-                {t('آخر تحديث:', 'Synced:')} {lastSyncedAt.toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="merchant-refresh-btn"
-              disabled={refreshing}
-              onClick={() => void loadMerchantWorkspace(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-65"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>{refreshing ? t('جاري التحديث...', 'Syncing...') : t('تحديث البيانات', 'Refresh')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNotifDrawerOpen(true)}
-              aria-label={t('الإشعارات', 'Notifications')}
-              className="relative p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-[#101216] dark:text-[#D4AF37] active:scale-95 transition-transform cursor-pointer"
-            >
-              <Bell className="w-4 h-4" />
-              {notifications.filter((n) => !n.isRead).length > 0 && (
-                <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-[#D4AF37] text-[#101216] text-[10px] font-bold flex items-center justify-center font-mono">
-                  {notifications.filter((n) => !n.isRead).length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              aria-label={t('تبديل المظهر', 'Toggle theme')}
-              className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] active:scale-95 transition-transform cursor-pointer"
-            >
-              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4 text-[#20242B]" />}
-            </button>
-            <span className="hidden md:inline-block text-xs font-mono text-[#697386] dark:text-[#A7B0BE] px-1">{currency}</span>
-          </div>
-        </header>
+        <PortalHeaderBar
+          isAr={isAr}
+          portalBadge={t('بوابة التاجر', 'WESAL MERCHANT')}
+          sectionTitle={(() => {
+            const active = navItems.find((item) => item.id === tab);
+            return active ? (isAr ? active.labelAr : active.labelEn) : t('العمليات', 'Operations');
+          })()}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+          onRefresh={() => void loadMerchantWorkspace(true)}
+          refreshing={refreshing}
+          lastSyncedAt={lastSyncedAt}
+          themeMode={themeMode}
+          onToggleTheme={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          onToggleLang={() => setLang(isAr ? 'en' : 'ar')}
+          unreadNotifications={notifications.filter((n) => !n.isRead).length}
+          onOpenNotifications={() => setNotifDrawerOpen(true)}
+          currency={currency}
+          refreshTestId="merchant-refresh-btn"
+        />
 
         <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
         <InAppCallOverlay
@@ -1700,17 +1677,27 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
             <div className="space-y-2 pt-2">
               {merchantDocs.map((d) => (
-                <div key={d.id} className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between text-xs">
-                  <div>
-                    <span className="font-bold">{d.docType}</span>
-                    <a href={d.fileUrl} target="_blank" rel="noreferrer" className="mx-3 underline text-[#A67812]">
-                      {t('معاينة الملف', 'View File')}
-                    </a>
+                <div key={d.id} className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <div>
+                      <span className="font-bold">{d.docType}</span>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(d)}
+                        className="mx-3 underline text-[#A67812] dark:text-[#E6C65A] font-semibold cursor-pointer"
+                      >
+                        {t('معاينة الملف', 'Preview File')}
+                      </button>
+                    </div>
+                    {d.reviewNote && (
+                      <div className="text-[11px] text-stone-500">{t('ملاحظة الإدارة:', 'Admin note:')} {d.reviewNote}</div>
+                    )}
                   </div>
                   <span className="font-mono font-bold">{d.status}</span>
                 </div>
               ))}
             </div>
+            <DocumentPreviewModal doc={previewDoc} isAr={isAr} onClose={() => setPreviewDoc(null)} />
           </div>
         )}
 

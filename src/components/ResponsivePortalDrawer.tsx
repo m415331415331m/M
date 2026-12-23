@@ -65,7 +65,7 @@ export function ResponsivePortalDrawer({
           />
           <aside
             aria-label={isAr ? 'القائمة الجانبية' : 'Sidebar Navigation'}
-            className={`relative z-10 w-72 max-w-[85vw] h-full overflow-y-auto shadow-2xl transition-transform duration-200 border-e-2 border-[#D4AF37]/60 ${asideClassName}`}
+            className={`relative z-10 w-[268px] max-w-[78vw] h-full overflow-y-auto shadow-2xl transition-transform duration-200 rounded-e-2xl border-e border-stone-200/80 dark:border-[#2A313C] ${asideClassName}`}
           >
             <div className="flex justify-end mb-2">
               <button

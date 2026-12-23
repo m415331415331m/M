@@ -227,7 +227,7 @@ export function PortalNotificationsDrawer({
         role="dialog"
         aria-modal="true"
         aria-label={t('مركز الإشعارات والرد الفوري', 'Notifications & Instant Reply')}
-        className="w-80 sm:w-[410px] max-w-[94vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#F8FAFC] border-e-2 border-[#D4AF37]/70 shadow-2xl flex flex-col"
+        className="w-80 sm:w-[390px] max-w-[88vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#F8FAFC] rounded-e-2xl border-e border-stone-200 dark:border-[#2A313C] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-4 sm:p-5 bg-gradient-to-l from-[#101216] via-[#181B22] to-[#261E0D] text-[#FAF9F7] border-b border-[#D4AF37]/45 flex items-center justify-between gap-2">

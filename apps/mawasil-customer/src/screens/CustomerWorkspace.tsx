@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Image,
   Linking,
   Modal,
@@ -253,6 +254,7 @@ export function CustomerWorkspace({
     orderId: null,
   });
   const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [catalogSpinning, setCatalogSpinning] = useState(false);
 
   // Auto-dismissing sleek toast banners
   useEffect(() => {
@@ -267,16 +269,20 @@ export function CustomerWorkspace({
     return () => clearTimeout(timer);
   }, [bannerError]);
 
-  const loadPublicCatalog = useCallback(async () => {
+  const loadPublicCatalog = useCallback(async (forceFresh = false) => {
+    if (forceFresh) {
+      invalidateApiCache('/api/public/');
+    }
     const params = new URLSearchParams();
     if (searchQ.trim()) params.set('q', searchQ.trim());
     if (activeType !== 'all') params.set('type', activeType);
     if (selectedZoneId) params.set('zoneId', String(selectedZoneId));
 
+    const reqOpts = { swr: !forceFresh };
     const [zRes, sRes, oRes] = await Promise.all([
-      apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones'),
-      apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`),
-      apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers'),
+      apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones', reqOpts),
+      apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`, reqOpts),
+      apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers', reqOpts),
     ]);
     setZones(zRes.zones ?? []);
     setStores(sRes.stores ?? []);
@@ -350,7 +356,7 @@ export function CustomerWorkspace({
     // Non-blocking health & offline queue flush so catalog & orders render immediately
     syncOfflineAndHealth().catch(() => {});
     try {
-      await Promise.all([loadPublicCatalog(), loadCustomerData()]);
+      await Promise.all([loadPublicCatalog(true), loadCustomerData()]);
     } catch (err) {
       setBannerError((err as Error).message);
     } finally {
@@ -402,9 +408,29 @@ export function CustomerWorkspace({
   }, [refreshAll]);
 
   useEffect(() => {
-    if (!user) return;
     return subscribeRealtimeEvents(
       (eventName, payload) => {
+        if (eventName === 'catalog:updated') {
+          invalidateApiCache('/api/public/');
+          loadPublicCatalog(true).catch(() => {});
+          if (selectedStoreSlug) {
+            apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
+              `/api/public/stores/${encodeURIComponent(selectedStoreSlug)}`,
+              { swr: false },
+            )
+              .then((res) => setStoreDetail(res))
+              .catch(() => {});
+          }
+          if (payload?.status === 'APPROVED' && (payload?.storeNameAr || payload?.storeNameEn)) {
+            setBannerSuccess(
+              isAr
+                ? `تم اعتماد وتفعيل «${String(payload.storeNameAr || payload.storeNameEn)}» وأصبح متاحاً للطلب الآن`
+                : `«${String(payload.storeNameEn || payload.storeNameAr)}» is now live for ordering`,
+            );
+          }
+          return;
+        }
+        if (!user) return;
         if (eventName === 'order:delay_alert' || eventName === 'order:delay_alarm') {
           void triggerAlertFeedback('alarm');
           setDelayAlertBanner({
@@ -471,16 +497,39 @@ export function CustomerWorkspace({
                 : prev,
             );
           }
-        } else if (eventName === 'catalog:updated') {
-          invalidateApiCache('/api/public/');
-          loadPublicCatalog().catch(() => {});
         }
       },
       () => {
         refreshAll().catch(() => {});
       },
     );
-  }, [user, isAr, activeOrderModal, loadCustomerData, loadPublicCatalog, refreshAll]);
+  }, [user, isAr, activeOrderModal, selectedStoreSlug, loadCustomerData, loadPublicCatalog, refreshAll]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        loadPublicCatalog(true).catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, [loadPublicCatalog]);
+
+  // Automatic 12s live catalog & store detail sync for all users (guests & signed-in) while app is foregrounded
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (AppState.currentState !== 'active') return;
+      loadPublicCatalog(true).catch(() => {});
+      if (selectedStoreSlug) {
+        apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
+          `/api/public/stores/${encodeURIComponent(selectedStoreSlug)}`,
+          { swr: false },
+        )
+          .then((res) => setStoreDetail(res))
+          .catch(() => {});
+      }
+    }, 12_000);
+    return () => clearInterval(timer);
+  }, [loadPublicCatalog, selectedStoreSlug]);
 
   // Poll active orders status while user has an active order or modal open
   useEffect(() => {
@@ -507,6 +556,7 @@ export function CustomerWorkspace({
     try {
       const res = await apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
         `/api/public/stores/${encodeURIComponent(slug)}`,
+        { swr: false },
       );
       setStoreDetail(res);
     } catch (err) {
@@ -1051,7 +1101,7 @@ export function CustomerWorkspace({
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
+      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} translucent={false} />
 
       {/* Sleek Vector-Icon Top Navigation Bar */}
       <View style={[styles.header, { backgroundColor: c.headerBg }]}>
@@ -1493,9 +1543,34 @@ export function CustomerWorkspace({
               </ScrollView>
             ) : null}
 
-            <Text style={[styles.sectionHeading, { color: c.ink }]}>
-              {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
-            </Text>
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <Text style={[styles.sectionHeading, { color: c.ink, flex: 1 }]}>
+                {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
+              </Text>
+              <Pressable
+                onPress={() => {
+                  setCatalogSpinning(true);
+                  Promise.all([loadPublicCatalog(true), user ? loadCustomerData() : Promise.resolve()])
+                    .catch(() => {})
+                    .finally(() => setCatalogSpinning(false));
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t('تحديث فوري للقائمة', 'Instant silent refresh')}
+                style={[
+                  styles.zoneChip,
+                  {
+                    backgroundColor: c.card,
+                    borderColor: c.gold,
+                    flexDirection: isAr ? 'row-reverse' : 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                  },
+                ]}
+              >
+                <Ionicons name={catalogSpinning ? 'sync' : 'refresh-outline'} size={14} color={c.goldTextOnBg} />
+                <Text style={{ color: c.goldTextOnBg, fontSize: 11, fontWeight: '800' }}>{t('تحديث', 'Refresh')}</Text>
+              </Pressable>
+            </View>
 
             {displayedStores.length === 0 ? (
               <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
@@ -3180,9 +3255,10 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   header: {
     backgroundColor: '#14171F',
-    paddingHorizontal: 16,
-    paddingTop: Platform.OS === 'android' ? 8 : 4,
-    paddingBottom: 12,
+    paddingHorizontal: 14,
+    paddingTop: Platform.OS === 'android' ? 8 : 6,
+    paddingBottom: 10,
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -3341,7 +3417,7 @@ const styles = StyleSheet.create({
   logoutBtnText: { fontSize: 13, fontWeight: '800' },
   topNavBar: {
     borderBottomWidth: 1,
-    paddingVertical: 8,
+    paddingVertical: 6,
   },
   topNavScroll: {
     paddingHorizontal: 12,

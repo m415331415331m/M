@@ -61,6 +61,7 @@ import { ensureSeeded } from './seed.ts';
 import { wsHub } from './wsHub.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
+import { groupMerchantDocuments } from '../core/verificationWorkflow.ts';
 import {
   calculateOrderPricing,
   computeDriverDailyMission,
@@ -437,6 +438,7 @@ export function createApiRouter() {
       storeNameEn?: string;
       storeType?: string;
       crNumber?: string;
+      crDocUrl?: string;
       addressText?: string;
       city?: string;
       lat?: number;
@@ -559,6 +561,20 @@ export function createApiRouter() {
             isOpen: true,
           })
           .returning();
+
+        const rawCrDocUrl = String(body.crDocUrl || '').trim();
+        const isSafeCrDoc =
+          rawCrDocUrl.startsWith('/api/uploads/') || /^https?:\/\/.+/.test(rawCrDocUrl);
+        if (isSafeCrDoc && !rawCrDocUrl.includes('..')) {
+          await tx.insert(documents).values({
+            ownerUserId: newUser.id,
+            entityType: 'MERCHANT',
+            entityId: merchant.id,
+            docType: 'COMMERCIAL_REGISTRY',
+            fileUrl: rawCrDocUrl.slice(0, 1000),
+            status: 'PENDING',
+          });
+        }
       } else if (requestedRole === 'DRIVER') {
         const [defaultZone] = await tx.select().from(deliveryZones).limit(1);
         [driver] = await tx
@@ -597,6 +613,36 @@ export function createApiRouter() {
       { role: requestedRole, email },
       req.ip ?? '',
     );
+
+    if (requestedRole === 'MERCHANT' && createdResult.merchant) {
+      const adminRecipients = await resolveAdminRecipients().catch(() => []);
+      if (adminRecipients.length > 0) {
+        await dispatchDomainNotification({
+          eventType: 'MERCHANT_VERIFICATION_STATUS',
+          recipients: adminRecipients,
+          titleAr: `طلب اعتماد متجر جديد: ${createdResult.merchant.nameAr}`,
+          titleEn: `New Merchant Application: ${createdResult.merchant.nameEn}`,
+          bodyAr: `تقدّم ${fullName} بطلب تسجيل متجر "${createdResult.merchant.nameAr}" (السجل التجاري: ${createdResult.merchant.crNumber || 'غير محدد'}) بانتظار المراجعة والاعتماد.`,
+          bodyEn: `${fullName} applied to register store "${createdResult.merchant.nameEn}" awaiting review.`,
+          entityType: 'KYC',
+          entityId: createdResult.merchant.id,
+          targetRoute: '/merchants',
+          idempotencyKey: `MERCH_REG:${createdResult.merchant.id}:${Date.now()}`,
+          actorRole: 'MERCHANT',
+        }).catch(() => {});
+      }
+      wsHub.broadcast(
+        'kyc:updated',
+        {
+          entityType: 'MERCHANT',
+          entityId: createdResult.merchant.id,
+          status: 'PENDING',
+          action: 'CREATED',
+          nameAr: createdResult.merchant.nameAr,
+        },
+        {},
+      );
+    }
 
     res.status(201).json({
       token: signed.token,
@@ -1033,6 +1079,7 @@ export function createApiRouter() {
   });
 
   router.get('/public/stores', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const typeFilter = String(req.query.type || '').trim();
     const search = String(req.query.search || '').trim().toLowerCase();
     const zoneIdFilter = req.query.zoneId ? Number(req.query.zoneId) : null;
@@ -1092,6 +1139,7 @@ export function createApiRouter() {
   });
 
   router.get('/public/stores/:slug', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const slug = String(req.params.slug || '').trim();
     const rows = await db
       .select({
@@ -2944,7 +2992,37 @@ export function createApiRouter() {
         return { merchant, store: createdStore };
       });
 
-      wsHub.broadcast('catalog:updated', { storeId: result.store.id }, { publicEvent: true });
+      if (result.merchant.verificationStatus === 'APPROVED') {
+        wsHub.broadcast(
+          'catalog:updated',
+          {
+            merchantId: result.merchant.id,
+            storeId: result.store.id,
+            status: 'APPROVED',
+            storeNameAr: result.store.nameAr,
+            storeNameEn: result.store.nameEn,
+          },
+          { publicEvent: true },
+        );
+      } else {
+        const adminRecipients = await resolveAdminRecipients().catch(() => []);
+        if (adminRecipients.length > 0) {
+          await dispatchDomainNotification({
+            eventType: 'MERCHANT_VERIFICATION_STATUS',
+            recipients: adminRecipients,
+            titleAr: `فرع/متجر بانتظار الاعتماد: ${result.store.nameAr}`,
+            titleEn: `Store Pending Verification: ${result.store.nameEn}`,
+            bodyAr: `أضاف التاجر فرعاً جديداً (${result.store.nameAr}) بانتظار الاعتماد.`,
+            bodyEn: `Merchant submitted store ${result.store.nameEn} for verification.`,
+            entityType: 'KYC',
+            entityId: result.merchant.id,
+            targetRoute: '/merchants',
+            idempotencyKey: `MERCH_STORE_REG:${result.store.id}:${Date.now()}`,
+            actorRole: authUser.roleCode,
+          }).catch(() => {});
+        }
+        wsHub.broadcast('kyc:updated', { entityType: 'MERCHANT', entityId: result.merchant.id, status: result.merchant.verificationStatus }, {});
+      }
       res.status(201).json(result);
     },
   );
@@ -4818,10 +4896,10 @@ export function createApiRouter() {
     requireAuth,
     requireRole('ADMIN', 'SUPER_ADMIN'),
     async (_req, res) => {
-      const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs, recentDocs] = await Promise.all([
+      const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs, recentDocs, productAgg] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(stores),
-        db.select().from(merchants),
+        db.select().from(merchants).orderBy(desc(merchants.id)),
         db
           .select({
             driver: drivers,
@@ -4833,8 +4911,59 @@ export function createApiRouter() {
           .innerJoin(users, eq(drivers.userId, users.id)),
         db.select().from(deliveryZones).orderBy(deliveryZones.id),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(25),
-        db.select().from(documents).orderBy(desc(documents.createdAt)).limit(50),
+        db.select().from(documents).orderBy(desc(documents.createdAt)).limit(150),
+        db
+          .select({
+            storeId: products.storeId,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(products)
+          .groupBy(products.storeId),
       ]);
+
+      const ownerUserIds = Array.from(
+        new Set(
+          allMerchants
+            .map((m) => m.ownerUserId)
+            .filter((id): id is number => id != null && Number.isInteger(id) && id > 0),
+        ),
+      );
+      const ownerRows =
+        ownerUserIds.length > 0
+          ? await db
+              .select({ id: users.id, fullName: users.fullName, email: users.email, phone: users.phone })
+              .from(users)
+              .where(inArray(users.id, ownerUserIds))
+          : [];
+      const ownerMap = new Map(ownerRows.map((u) => [u.id, u]));
+      const productCountMap = new Map(productAgg.map((p) => [p.storeId, p.cnt]));
+
+      const enrichedMerchants = allMerchants.map((m) => {
+        const owner = m.ownerUserId ? ownerMap.get(m.ownerUserId) : undefined;
+        const mStores = allStores.filter((s) => s.merchantId === m.id);
+        const mDocs = groupMerchantDocuments(recentDocs, m.id, m.ownerUserId);
+        const productsCount = mStores.reduce((sum, st) => sum + (productCountMap.get(st.id) ?? 0), 0);
+        return {
+          ...m,
+          ownerName: owner?.fullName ?? '',
+          ownerEmail: owner?.email ?? '',
+          ownerPhone: owner?.phone ?? '',
+          stores: mStores.map((st) => ({
+            id: st.id,
+            nameAr: st.nameAr,
+            nameEn: st.nameEn,
+            slug: st.slug,
+            type: st.type,
+            city: st.city,
+            district: st.district,
+            addressText: st.addressText,
+            isOpen: st.isOpen,
+            isTemporarilyClosed: st.isTemporarilyClosed,
+          })),
+          productsCount,
+          documents: mDocs,
+        };
+      });
 
       const delivered = allOrders.filter((o) => o.status === 'DELIVERED');
       const totalRevenue = delivered.reduce((s, o) => s + Number(o.totalAmount), 0);
@@ -4860,7 +4989,7 @@ export function createApiRouter() {
         livePresence,
         orders: allOrders.slice(0, 50),
         stores: allStores,
-        merchants: allMerchants,
+        merchants: enrichedMerchants,
         drivers: allDrivers.map((d) => ({
           ...d.driver,
           fullName: d.fullName,
@@ -5021,39 +5150,105 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Invalid merchant ID' });
         return;
       }
-      const status = (req.body as { status?: string })?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+      const body = (req.body || {}) as { status?: string; note?: string; approveDocuments?: boolean };
+      const status = body.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+      const reviewNote = String(body.note || '').trim().slice(0, 400);
+
       const [updated] = await db
         .update(merchants)
-        .set({ verificationStatus: status })
+        .set({
+          verificationStatus: status,
+          ...(status === 'APPROVED' ? { isOpen: true } : { isOpen: false }),
+        })
         .where(eq(merchants.id, merchantId))
         .returning();
 
-      if (updated?.ownerUserId) {
+      if (!updated) {
+        res.status(404).json({ error: 'Merchant not found', errorAr: 'المتجر غير موجود' });
+        return;
+      }
+
+      let updatedStores = await db.select().from(stores).where(eq(stores.merchantId, merchantId));
+      let approvedDocsCount = 0;
+
+      if (status === 'APPROVED') {
+        updatedStores = await db
+          .update(stores)
+          .set({ isOpen: true, isTemporarilyClosed: false, closureReason: '' })
+          .where(eq(stores.merchantId, merchantId))
+          .returning();
+
+        if (body.approveDocuments !== false) {
+          const approvedDocs = await db
+            .update(documents)
+            .set({
+              status: 'APPROVED',
+              reviewedAt: new Date(),
+              reviewedByUserId: req.authUser!.id,
+              ...(reviewNote ? { reviewNote } : {}),
+            })
+            .where(
+              and(
+                eq(documents.entityType, 'MERCHANT'),
+                eq(documents.entityId, merchantId),
+                eq(documents.status, 'PENDING'),
+              ),
+            )
+            .returning();
+          approvedDocsCount = approvedDocs.length;
+        }
+      }
+
+      if (updated.ownerUserId) {
         await dispatchDomainNotification({
           eventType: 'MERCHANT_VERIFICATION_STATUS',
           recipients: [{ userId: updated.ownerUserId, roleCode: 'MERCHANT' }],
           titleAr: `تحديث اعتماد المتجر: ${status === 'APPROVED' ? 'مقبول' : 'مرفوض'}`,
           titleEn: `Merchant Verification Status: ${status}`,
           bodyAr:
-            status === 'APPROVED'
+            reviewNote ||
+            (status === 'APPROVED'
               ? 'تم اعتماد متجرك في وِصَال بنجاح وأصبح متاحاً لاستقبال الطلبات فوراً.'
-              : 'تم رفض طلب اعتماد المتجر، يرجى مراجعة المستندات وإعادة الإرسال.',
+              : 'تم رفض طلب اعتماد المتجر، يرجى مراجعة المستندات وإعادة الإرسال.'),
           bodyEn:
-            status === 'APPROVED'
+            reviewNote ||
+            (status === 'APPROVED'
               ? 'Your store has been approved on WESAL and is now live for orders.'
-              : 'Your store verification was rejected. Please review KYC documents.',
+              : 'Your store verification was rejected. Please review KYC documents.'),
           entityType: 'KYC',
           entityId: merchantId,
           targetRoute: '/documents',
-          idempotencyKey: `MERCH_VERIFY:${merchantId}:${status}`,
+          idempotencyKey: `MERCH_VERIFY:${merchantId}:${status}:${Date.now()}`,
           actorRole: req.authUser!.roleCode,
         });
       }
 
-      await logAudit(req.authUser!.id, `MERCHANT_${status}`, 'MERCHANT', merchantId, { status }, req.ip ?? '');
-      wsHub.broadcast('catalog:updated', { merchantId }, { publicEvent: true });
-      wsHub.broadcast('kyc:updated', { entityType: 'MERCHANT', entityId: merchantId, status }, { userIds: updated?.ownerUserId ? [updated.ownerUserId] : [] });
-      res.json({ merchant: updated });
+      await logAudit(
+        req.authUser!.id,
+        `MERCHANT_${status}`,
+        'MERCHANT',
+        merchantId,
+        { status, reviewNote, approvedDocsCount, storeCount: updatedStores.length },
+        req.ip ?? '',
+      );
+
+      wsHub.broadcast(
+        'catalog:updated',
+        {
+          merchantId,
+          storeIds: updatedStores.map((s) => s.id),
+          status,
+          storeNameAr: updated.nameAr,
+          storeNameEn: updated.nameEn,
+        },
+        { publicEvent: true },
+      );
+      wsHub.broadcast(
+        'kyc:updated',
+        { entityType: 'MERCHANT', entityId: merchantId, status },
+        { userIds: updated.ownerUserId ? [updated.ownerUserId] : [] },
+      );
+      res.json({ merchant: updated, stores: updatedStores, approvedDocsCount });
     },
   );
 

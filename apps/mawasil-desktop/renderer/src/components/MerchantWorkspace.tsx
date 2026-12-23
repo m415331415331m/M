@@ -62,6 +62,7 @@ export function MerchantWorkspace({
   const [staff, setStaff] = useState<Array<Record<string, any>>>([]);
   const [activity, setActivity] = useState<Array<Record<string, any>>>([]);
   const [docs, setDocs] = useState<Array<{ id: number; docType: string; status: string; reviewNote?: string; createdAt: string }>>([]);
+  const [previewDoc, setPreviewDoc] = useState<{ id: number; docType: string; status: string } | null>(null);
   const [finance, setFinance] = useState<{ grossRevenue: number; commissionPaid: number; netRevenue: number; ordersCount: number } | null>(null);
   const [notifications, setNotifications] = useState<Array<{
     id: number;
@@ -1008,8 +1009,17 @@ export function MerchantWorkspace({
                 </label>
               </div>
               {docs.map((d) => (
-                <div key={d.id} style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-                  • {d.docType} — <strong>[{d.status}]</strong> {d.reviewNote ? `(${d.reviewNote})` : ''}
+                <div key={d.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, color: theme.textMuted, marginTop: 6, padding: '6px 8px', background: theme.bg, borderRadius: 6 }}>
+                  <span>
+                    • {d.docType} — <strong>[{d.status}]</strong> {d.reviewNote ? `(${d.reviewNote})` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDoc(d)}
+                    style={{ padding: '4px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+                  >
+                    {t('معاينة', 'Preview')}
+                  </button>
                 </div>
               ))}
             </div>
@@ -1052,6 +1062,27 @@ export function MerchantWorkspace({
                 {t('إرسال', 'Send')}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {previewDoc && (
+        <div
+          onClick={() => setPreviewDoc(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 80 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 680, background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: 14, padding: 20, display: 'grid', gap: 10 }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>{previewDoc.docType} ({previewDoc.status})</strong>
+              <button type="button" onClick={() => setPreviewDoc(null)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: 16 }}>✕</button>
+            </div>
+            <iframe
+              title={`merchant-doc-${previewDoc.id}`}
+              src={`${serverUrl}/api/documents/${previewDoc.id}/content?token=${encodeURIComponent(token)}`}
+              style={{ width: '100%', height: 400, border: `1px solid ${theme.border}`, borderRadius: 8, background: '#fff' }}
+            />
           </div>
         </div>
       )}

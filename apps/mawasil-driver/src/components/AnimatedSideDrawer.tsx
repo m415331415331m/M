@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   SUPPORT_ATTRIBUTION_AR,
   SUPPORT_ATTRIBUTION_EN,
@@ -69,9 +70,12 @@ export function AnimatedSideDrawer({
   onToggleSound,
   onOpenSupport,
 }: AnimatedSideDrawerProps) {
+  const insets = useSafeAreaInsets();
   const screenWidth = Dimensions.get('window').width;
-  const drawerWidth = Math.min(292, Math.round(screenWidth * 0.78));
+  const drawerWidth = Math.min(278, Math.round(screenWidth * 0.75));
   const offscreenX = isAr ? drawerWidth : -drawerWidth;
+  const heroPaddingTop = Math.max(insets.top + 10, 16);
+  const footerPaddingBottom = Math.max(insets.bottom + 12, Platform.OS === 'android' ? 18 : 24);
 
   const [rendered, setRendered] = useState(visible);
   const slideAnim = useRef(new Animated.Value(offscreenX)).current;
@@ -129,7 +133,7 @@ export function AnimatedSideDrawer({
     .toUpperCase();
 
   return (
-    <Modal visible={rendered} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={rendered} transparent animationType="none" onRequestClose={onClose}>
       <View style={styles.root}>
         <Animated.View
           style={[
@@ -154,16 +158,21 @@ export function AnimatedSideDrawer({
             {
               width: drawerWidth,
               backgroundColor: panelBg,
-              borderColor: isDark ? 'rgba(212,175,55,0.48)' : 'rgba(184,134,11,0.38)',
-              borderLeftWidth: isAr ? 1.5 : 0,
-              borderRightWidth: isAr ? 0 : 1.5,
+              borderColor: divider,
+              borderLeftWidth: isAr ? StyleSheet.hairlineWidth : 0,
+              borderRightWidth: isAr ? 0 : StyleSheet.hairlineWidth,
+              borderTopLeftRadius: isAr ? 22 : 0,
+              borderBottomLeftRadius: isAr ? 22 : 0,
+              borderTopRightRadius: isAr ? 0 : 22,
+              borderBottomRightRadius: isAr ? 0 : 22,
+              overflow: 'hidden',
               right: isAr ? 0 : undefined,
               left: isAr ? undefined : 0,
               transform: [{ translateX: slideAnim }],
             },
           ]}
         >
-          <View style={styles.heroHeader}>
+          <View style={[styles.heroHeader, { paddingTop: heroPaddingTop }]}>
             <View style={[styles.headerRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
               <View style={styles.avatar}>
                 <Text style={styles.avatarText}>{initials}</Text>
@@ -386,7 +395,7 @@ export function AnimatedSideDrawer({
             </View>
           </ScrollView>
 
-          <View style={[styles.footer, { borderTopColor: divider }]}>
+          <View style={[styles.footer, { borderTopColor: divider, paddingBottom: footerPaddingBottom }]}>
             <Pressable
               onPress={() => {
                 onClose();
@@ -419,12 +428,12 @@ const styles = StyleSheet.create({
   },
   heroHeader: {
     backgroundColor: '#12161F',
-    paddingTop: Platform.OS === 'android' ? 46 : 54,
+    paddingTop: 18,
     paddingHorizontal: 16,
-    paddingBottom: 16,
+    paddingBottom: 15,
     gap: 12,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(212,175,55,0.28)',
+    borderBottomColor: 'rgba(212,175,55,0.22)',
   },
   headerRow: { alignItems: 'center', gap: 11 },
   avatar: {

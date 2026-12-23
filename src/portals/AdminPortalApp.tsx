@@ -34,7 +34,10 @@ import { DispatchControlCenter } from '../components/DispatchControlCenter';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
 import { InAppCallOverlay, type OutgoingCallTarget } from '../components/InAppCallOverlay';
 import { PortalNotificationsDrawer } from '../components/PortalNotificationsDrawer';
+import { PortalHeaderBar } from '../components/PortalHeaderBar';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
+import { CommercialRegistryModal, type AdminMerchantDetail } from '../components/CommercialRegistryModal';
+import { DocumentPreviewModal, type PreviewableDocumentItem } from '../components/DocumentPreviewModal';
 import type {
   AuthUserDto,
   DeliveryZoneDto,
@@ -47,6 +50,13 @@ import type {
 } from '../types/ecosystem';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 import { formatMoney } from '../core/i18n';
+import {
+  filterDocumentsByTab,
+  filterMerchantsByTab,
+  summarizeMerchantQueue,
+  type DocumentFilterTab,
+  type MerchantFilterTab,
+} from '../core/verificationWorkflow';
 
 type Lang = 'ar' | 'en';
 type AdminTab =
@@ -160,7 +170,7 @@ export function AdminPortalApp() {
     livePresence?: LivePresenceSummaryDto;
     orders: OrderDto[];
     stores: StoreDto[];
-    merchants: Array<{ id: number; nameAr: string; nameEn: string; verificationStatus: string; crNumber: string; commissionRateBps: number }>;
+    merchants: AdminMerchantDetail[];
     drivers: Array<{
       id: number;
       fullName: string;
@@ -191,9 +201,14 @@ export function AdminPortalApp() {
     Array<{ id: number; userId: number; fullName: string; email: string; phone: string; ordersCount: number; totalSpent: number; loyaltyPoints: number }>
   >([]);
   const [walletAdj, setWalletAdj] = useState<{ userId: string; amount: string; note: string }>({ userId: '', amount: '', note: '' });
-  const [kycDocs, setKycDocs] = useState<
-    Array<{ id: number; entityType: string; entityId: number; docType: string; fileUrl: string; status: string; ownerName: string; ownerEmail: string }>
-  >([]);
+  const [kycDocs, setKycDocs] = useState<PreviewableDocumentItem[]>([]);
+  const [merchantFilter, setMerchantFilter] = useState<MerchantFilterTab>('PENDING');
+  const [docFilter, setDocFilter] = useState<DocumentFilterTab>('PENDING');
+  const [crModalMerchant, setCrModalMerchant] = useState<AdminMerchantDetail | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<PreviewableDocumentItem | null>(null);
+  const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
+  const [merchantNoteMap, setMerchantNoteMap] = useState<Record<number, string>>({});
+  const [busyVerifyId, setBusyVerifyId] = useState<string | null>(null);
 
   const [finance, setFinance] = useState<{
     payments: Array<{ id: number; orderId: number; method: string; amount: string; status: string }>;
@@ -303,10 +318,10 @@ export function AdminPortalApp() {
       setUser(session.user);
 
       const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes, notifRes, notifHealthRes] = await Promise.all([
-        apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard'),
-        apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops'),
+        apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard', { bypassCache: true }),
+        apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops', { bypassCache: true }),
         apiRequest<{ customers: typeof customersList }>('/api/admin/customers'),
-        apiRequest<{ documents: typeof kycDocs }>('/api/admin/documents'),
+        apiRequest<{ documents: typeof kycDocs }>('/api/admin/documents', { bypassCache: true }),
         apiRequest<NonNullable<typeof finance>>('/api/admin/finance'),
         apiRequest<{ users: typeof adminUsers }>('/api/admin/users'),
         apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons'),
@@ -395,11 +410,153 @@ export function AdminPortalApp() {
       } else if (eventName === 'order:message_created') {
         playNotificationChime('order');
         pushToast('info', isAr ? 'رسالة جديدة ضمن محادثة الطلب' : 'New message in order chat');
+      } else if (eventName === 'kyc:updated' && payload?.action === 'CREATED') {
+        playNotificationChime('order');
+        const nameAr = typeof payload?.nameAr === 'string' && payload.nameAr ? payload.nameAr : '';
+        pushToast(
+          'info',
+          isAr
+            ? `طلب اعتماد أو مستند جديد وصل للمراجعة${nameAr ? `: ${nameAr}` : ''}`
+            : `New merchant verification or KYC document arrived${nameAr ? `: ${nameAr}` : ''}`,
+        );
       }
       void loadAdminData(false);
     });
     return unsub;
   }, [user, isAr, loadAdminData, pushToast]);
+
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadAdminData(false);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [user, loadAdminData]);
+
+  const handleVerifyMerchant = useCallback(
+    async (merchantId: number, status: 'APPROVED' | 'REJECTED', note = '') => {
+      setBusyVerifyId(`merchant-${merchantId}`);
+      try {
+        await apiRequest(`/api/admin/merchants/${merchantId}/verify`, {
+          method: 'POST',
+          body: { status, note },
+        });
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                merchants: prev.merchants.map((item) =>
+                  item.id === merchantId ? { ...item, verificationStatus: status, isOpen: status === 'APPROVED' } : item,
+                ),
+              }
+            : prev,
+        );
+        if (status === 'APPROVED') {
+          setKycDocs((prev) =>
+            prev.map((d) =>
+              d.entityType === 'MERCHANT' && Number(d.entityId) === merchantId && d.status === 'PENDING'
+                ? { ...d, status: 'APPROVED' }
+                : d,
+            ),
+          );
+        }
+        setCrModalMerchant(null);
+        playNotificationChime(status === 'APPROVED' ? 'success' : 'alert');
+        pushToast(
+          status === 'APPROVED' ? 'success' : 'warning',
+          status === 'APPROVED'
+            ? t('تم اعتماد المتجر وتفعيله فوراً في الموقع والتطبيقات', 'Merchant approved and activated live everywhere')
+            : t('تم رفض طلب اعتماد المتجر', 'Merchant application rejected'),
+        );
+        await loadAdminData(false);
+      } catch (err) {
+        pushToast('error', (err as Error).message);
+      } finally {
+        setBusyVerifyId(null);
+      }
+    },
+    [loadAdminData, pushToast, t],
+  );
+
+  const handleReviewDocument = useCallback(
+    async (docId: number, status: 'APPROVED' | 'NEEDS_INFO' | 'REJECTED', explicitNote?: string) => {
+      setBusyVerifyId(`doc-${docId}`);
+      try {
+        const note = explicitNote !== undefined ? explicitNote.trim() : (docNoteMap[docId] || '').trim();
+        const res = await apiRequest<{
+          document?: { id: number; entityType?: string; entityId?: number; status?: string };
+          entityUpdated?: boolean;
+        }>(`/api/admin/documents/${docId}/review`, {
+          method: 'POST',
+          body: { status, note },
+        });
+        setKycDocs((prev) =>
+          prev.map((d) => (d.id === docId ? { ...d, status, reviewNote: note } : d)),
+        );
+        const reviewedEntityType = String(res?.document?.entityType || '').toUpperCase();
+        const reviewedEntityId = Number(res?.document?.entityId || 0);
+        const autoApprovedMerchant = Boolean(res?.entityUpdated && reviewedEntityType === 'MERCHANT' && reviewedEntityId > 0);
+
+        setDashboard((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            merchants: prev.merchants.map((m) => {
+              const nextDocs = (m.documents ?? []).map((d) => (d.id === docId ? { ...d, status, reviewNote: note } : d));
+              if (autoApprovedMerchant && m.id === reviewedEntityId) {
+                return {
+                  ...m,
+                  verificationStatus: status === 'APPROVED' ? 'APPROVED' : status === 'REJECTED' ? 'REJECTED' : 'PENDING',
+                  isOpen: status === 'APPROVED' ? true : m.isOpen,
+                  documents: nextDocs,
+                };
+              }
+              return { ...m, documents: nextDocs };
+            }),
+          };
+        });
+
+        setCrModalMerchant((prev) => {
+          if (!prev) return null;
+          if (autoApprovedMerchant && prev.id === reviewedEntityId && status === 'APPROVED') {
+            return null;
+          }
+          const nextDocs = (prev.documents ?? []).map((d) => (d.id === docId ? { ...d, status, reviewNote: note } : d));
+          if (autoApprovedMerchant && prev.id === reviewedEntityId) {
+            return {
+              ...prev,
+              verificationStatus: status === 'REJECTED' ? 'REJECTED' : 'PENDING',
+              documents: nextDocs,
+            };
+          }
+          return { ...prev, documents: nextDocs };
+        });
+
+        setDocNoteMap((prev) => {
+          const next = { ...prev };
+          delete next[docId];
+          return next;
+        });
+        setPreviewDoc(null);
+        playNotificationChime(status === 'APPROVED' ? 'success' : 'alert');
+        pushToast(
+          status === 'APPROVED' ? 'success' : 'warning',
+          status === 'APPROVED'
+            ? autoApprovedMerchant
+              ? t(`تم اعتماد المستند #${docId} وتفعيل المتجر في الموقع والتطبيقات`, `Document #${docId} approved & merchant activated live`)
+              : t(`تم اعتماد المستند #${docId} وتحديث حالة الشريك`, `Document #${docId} approved`)
+            : t(`تم تحديث حالة المستند #${docId} إلى ${status}`, `Document #${docId} updated to ${status}`),
+        );
+        await loadAdminData(false);
+      } catch (err) {
+        pushToast('error', (err as Error).message);
+      } finally {
+        setBusyVerifyId(null);
+      }
+    },
+    [docNoteMap, loadAdminData, pushToast, t],
+  );
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -695,66 +852,27 @@ export function AdminPortalApp() {
         onTouchStart={swipeHandlers.onTouchStart}
         onTouchEnd={swipeHandlers.onTouchEnd}
       >
-        <header className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              aria-label={t('فتح القائمة', 'Open Menu')}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#101216] text-[#D4AF37] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
-            >
-              <Menu className="w-4 h-4" />
-              <span>{t('القائمة', 'Menu')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
-            >
-              <Menu className="w-4 h-4 text-[#D4AF37]" />
-              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse Sidebar')}</span>
-            </button>
-            {lastSyncedAt && (
-              <span className="hidden sm:inline-block text-[11px] font-mono text-stone-500 dark:text-stone-400">
-                {t('آخر تحديث:', 'Synced:')} {lastSyncedAt.toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="admin-refresh-btn"
-              disabled={refreshing}
-              onClick={() => void loadAdminData(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-65"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>{refreshing ? t('جاري التحديث...', 'Syncing...') : t('تحديث البيانات', 'Refresh')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNotifDrawerOpen(true)}
-              aria-label={t('الإشعارات', 'Notifications')}
-              className="relative p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-[#101216] dark:text-[#D4AF37] active:scale-95 transition-transform cursor-pointer"
-            >
-              <Bell className="w-4 h-4" />
-              {notifications.filter((n) => !n.isRead).length > 0 && (
-                <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-[#D4AF37] text-[#101216] text-[10px] font-bold flex items-center justify-center font-mono">
-                  {notifications.filter((n) => !n.isRead).length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              aria-label={t('تبديل المظهر', 'Toggle theme')}
-              className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] active:scale-95 transition-transform cursor-pointer"
-            >
-              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4 text-[#20242B]" />}
-            </button>
-            <span className="hidden md:inline-block text-xs font-mono text-[#697386] dark:text-[#A7B0BE] px-1">{currency}</span>
-          </div>
-        </header>
+        <PortalHeaderBar
+          isAr={isAr}
+          portalBadge={t('إدارة وِصَال', 'WESAL ADMIN')}
+          sectionTitle={(() => {
+            const active = navItems.find((item) => item.id === tab);
+            return active ? (isAr ? active.ar : active.en) : t('مركز القيادة', 'Command Center');
+          })()}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+          onRefresh={() => void loadAdminData(true)}
+          refreshing={refreshing}
+          lastSyncedAt={lastSyncedAt}
+          themeMode={themeMode}
+          onToggleTheme={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          onToggleLang={() => setLang(isAr ? 'en' : 'ar')}
+          unreadNotifications={notifications.filter((n) => !n.isRead).length}
+          onOpenNotifications={() => setNotifDrawerOpen(true)}
+          currency={currency}
+          refreshTestId="admin-refresh-btn"
+        />
 
         <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
         <InAppCallOverlay
@@ -819,39 +937,39 @@ export function AdminPortalApp() {
               </a>
             </div>
             <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('إجمالي الطلبات', 'Total Orders')}</div>
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('إجمالي الطلبات', 'Total Orders')}</div>
                 <div className="text-2xl font-bold font-mono tabular-nums mt-1">{dashboard.kpis.totalOrders}</div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('طلبات نشطة', 'Active Orders')}</div>
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('طلبات نشطة', 'Active Orders')}</div>
                 <div className="text-2xl font-bold font-mono tabular-nums mt-1">{dashboard.kpis.activeOrders}</div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('الإيرادات المحققة', 'Delivered Revenue')}</div>
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('الإيرادات المحققة', 'Delivered Revenue')}</div>
                 <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 break-words">{formatMoney(dashboard.kpis.totalRevenue, lang, currency)}</div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('عمولات المنصة', 'Commissions')}</div>
-                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812] break-words">
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('عمولات المنصة', 'Commissions')}</div>
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812] dark:text-[#E6C65A] break-words">
                   {formatMoney(dashboard.kpis.totalCommission, lang, currency)}
                 </div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('المندوبون المتصلون', 'Online Drivers')}</div>
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('المندوبون المتصلون', 'Online Drivers')}</div>
                 <div className="text-2xl font-bold font-mono tabular-nums mt-1">
                   {dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}
                 </div>
-                <div className="text-[10px] text-emerald-700 mt-0.5 font-mono">
+                <div className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-0.5 font-mono">
                   {t('متصل لحظياً:', 'Live WS:')} {dashboard.livePresence?.drivers ?? 0}
                 </div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-[#D4AF37]/50">
-                <div className="text-xs text-stone-500">{t('المتصلون الآن (فعلي)', 'Live Connected')}</div>
-                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812]">
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-[#D4AF37]/50">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('المتصلون الآن (فعلي)', 'Live Connected')}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812] dark:text-[#E6C65A]">
                   {dashboard.livePresence?.uniqueUsers ?? 0}
                 </div>
-                <div className="text-[10px] text-stone-500 mt-0.5 leading-tight">
+                <div className="text-[10px] text-stone-500 dark:text-stone-400 mt-0.5 leading-tight">
                   {t(
                     `ع:${dashboard.livePresence?.customers ?? 0} · ت:${dashboard.livePresence?.merchants ?? 0} · م:${dashboard.livePresence?.drivers ?? 0} · إ:${dashboard.livePresence?.admins ?? 0}`,
                     `C:${dashboard.livePresence?.customers ?? 0} · M:${dashboard.livePresence?.merchants ?? 0} · D:${dashboard.livePresence?.drivers ?? 0} · A:${dashboard.livePresence?.admins ?? 0}`,
@@ -878,15 +996,15 @@ export function AdminPortalApp() {
               </div>
             )}
 
-            <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
+            <div className="p-6 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3">
               <h2 className="text-base font-bold">{t('أحدث الطلبات في المنظومة', 'Latest Platform Orders')}</h2>
               {dashboard.orders.length === 0 ? (
-                <p className="text-xs text-stone-500">{t('لا توجد طلبات مسجلة بعد.', 'No orders recorded yet.')}</p>
+                <p className="text-xs text-stone-500 dark:text-stone-400">{t('لا توجد طلبات مسجلة بعد.', 'No orders recorded yet.')}</p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-start">
                     <thead>
-                      <tr className="border-b border-stone-200 text-stone-500">
+                      <tr className="border-b border-stone-200 dark:border-[#2A313C] text-stone-500 dark:text-stone-400">
                         <th className="py-2 text-start">{t('رقم الطلب', 'Order #')}</th>
                         <th className="py-2 text-start">{t('الحالة', 'Status')}</th>
                         <th className="py-2 text-start">{t('المبلغ', 'Amount')}</th>
@@ -894,7 +1012,7 @@ export function AdminPortalApp() {
                         <th className="py-2 text-start">{t('العنوان', 'Address')}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-100">
+                    <tbody className="divide-y divide-stone-100 dark:divide-[#2A313C]">
                       {dashboard.orders.slice(0, 15).map((o) => (
                         <tr key={o.id}>
                           <td className="py-2.5 font-mono font-semibold">{o.orderNumber}</td>
@@ -1068,49 +1186,146 @@ export function AdminPortalApp() {
         )}
 
         {/* MERCHANTS */}
-        {tab === 'merchants' && dashboard && (
-          <div className="space-y-4">
-            <h1 className="text-xl font-bold">{t('اعتماد المتاجر والشركاء', 'Merchants & Store Verifications')}</h1>
-            {dashboard.merchants.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
-                {t('لا يوجد تجار مسجلون بعد. يمكن للتجار التسجيل عبر /merchant.', 'No merchants registered yet. Partners can apply at /merchant.')}
-              </div>
-            ) : (
-              dashboard.merchants.map((m) => (
-                <div key={m.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between gap-4 text-sm">
-                  <div>
-                    <div className="font-bold">{isAr ? m.nameAr : m.nameEn}</div>
-                    <div className="text-xs text-stone-500">
-                      CR: {m.crNumber || '-'} · {t('الحالة', 'Status')}: {m.verificationStatus} · {t('العمولة', 'Fee')}: {(m.commissionRateBps / 100).toFixed(1)}%
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 text-xs">
+        {tab === 'merchants' && dashboard && (() => {
+          const summary = summarizeMerchantQueue(dashboard.merchants);
+          const visibleMerchants = filterMerchantsByTab(dashboard.merchants, merchantFilter);
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-bold">{t('اعتماد المتاجر والمطاعم والشركاء', 'Merchants & Restaurant Verifications')}</h1>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      { id: 'PENDING', ar: `طلبات الاعتماد (${summary.pending})`, en: `Pending (${summary.pending})` },
+                      { id: 'APPROVED', ar: `معتمدة (${summary.approved})`, en: `Approved (${summary.approved})` },
+                      { id: 'REJECTED', ar: `مرفوضة (${summary.rejected})`, en: `Rejected (${summary.rejected})` },
+                      { id: 'ALL', ar: `الكل (${summary.total})`, en: `All (${summary.total})` },
+                    ] as Array<{ id: MerchantFilterTab; ar: string; en: string }>
+                  ).map((ft) => (
                     <button
+                      key={ft.id}
                       type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/merchants/${m.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
-                        await loadAdminData();
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
+                      onClick={() => setMerchantFilter(ft.id)}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                        merchantFilter === ft.id
+                          ? 'bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] border-[#101216] dark:border-[#D4AF37]'
+                          : 'bg-white dark:bg-[#171B21] text-stone-700 dark:text-stone-300 border-stone-200 dark:border-[#2A313C]'
+                      }`}
                     >
-                      {t('اعتماد', 'Approve')}
+                      {isAr ? ft.ar : ft.en}
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/merchants/${m.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
-                        await loadAdminData();
-                      }}
-                      className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
-                    >
-                      {t('رفض', 'Reject')}
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))
-            )}
-          </div>
-        )}
+              </div>
+
+              {visibleMerchants.length === 0 ? (
+                <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-500 dark:text-stone-400">
+                  {merchantFilter === 'PENDING'
+                    ? t('لا توجد طلبات اعتماد متاجر أو مطاعم معلقة حالياً.', 'No pending restaurant/merchant approvals right now.')
+                    : t('لا توجد متاجر مطابقة لهذا التصنيف.', 'No merchants match this filter.')}
+                </div>
+              ) : (
+                visibleMerchants.map((m) => {
+                  const docsCount = m.documents?.length ?? 0;
+                  const firstStore = m.stores?.[0];
+                  const isBusy = busyVerifyId === `merchant-${m.id}`;
+                  return (
+                    <div
+                      key={m.id}
+                      data-testid={`merchant-card-${m.id}`}
+                      className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-sm"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-base">{isAr ? m.nameAr : m.nameEn}</span>
+                          <span className="text-xs font-mono text-stone-400">#{m.id}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                              m.verificationStatus === 'APPROVED'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                                : m.verificationStatus === 'REJECTED'
+                                  ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                            }`}
+                          >
+                            {m.verificationStatus}
+                          </span>
+                        </div>
+                        <div className="text-xs text-stone-500 dark:text-stone-400 flex flex-wrap gap-x-3 gap-y-1">
+                          <span>
+                            {t('السجل التجاري (CR):', 'CR:')} <strong className="font-mono text-stone-800 dark:text-stone-200">{m.crNumber || t('غير مدخل', 'N/A')}</strong>
+                          </span>
+                          {m.ownerName && <span>{t('المالك:', 'Owner:')} {m.ownerName}</span>}
+                          {m.ownerPhone && <span dir="ltr">{m.ownerPhone}</span>}
+                          {firstStore && (
+                            <span>
+                              {firstStore.city} — {firstStore.addressText}
+                            </span>
+                          )}
+                          <span>{t('العمولة:', 'Fee:')} {(m.commissionRateBps / 100).toFixed(1)}%</span>
+                          <span>{t('المستندات المرفقة:', 'Docs:')} <strong>{docsCount}</strong></span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setCrModalMerchant(m)}
+                          className="px-3 py-1.5 rounded-lg border border-[#D4AF37]/70 bg-[#F4E7B2]/35 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] font-bold cursor-pointer hover:opacity-90"
+                        >
+                          {t('عرض السجل التجاري', 'View CR')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (m.documents && m.documents.length === 1) {
+                              setPreviewDoc(m.documents[0]);
+                            } else {
+                              setCrModalMerchant(m);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] font-semibold cursor-pointer hover:bg-stone-50 dark:hover:bg-white/5"
+                        >
+                          {t(`فتح المستندات (${docsCount})`, `Documents (${docsCount})`)}
+                        </button>
+                        {m.verificationStatus !== 'APPROVED' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyMerchant(m.id, 'APPROVED', (merchantNoteMap[m.id] || '').trim())}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            {isBusy ? t('جاري التفعيل...', 'Approving...') : t('اعتماد وتفعيل فوري', 'Approve & Activate')}
+                          </button>
+                        )}
+                        {m.verificationStatus !== 'REJECTED' && (
+                          <>
+                            <input
+                              type="text"
+                              value={merchantNoteMap[m.id] ?? ''}
+                              onChange={(e) => setMerchantNoteMap((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                              placeholder={t('سبب الرفض (اختياري)', 'Rejection note (optional)')}
+                              aria-label={t('سبب الرفض الاختياري', 'Optional rejection reason')}
+                              className="w-36 sm:w-44 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleVerifyMerchant(m.id, 'REJECTED', (merchantNoteMap[m.id] || '').trim())}
+                              className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 dark:text-red-400 font-semibold cursor-pointer hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50"
+                            >
+                              {t('رفض', 'Reject')}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          );
+        })()}
 
         {/* DRIVERS */}
         {tab === 'drivers' && dashboard && (
@@ -1288,54 +1503,127 @@ export function AdminPortalApp() {
         )}
 
         {/* KYC DOCUMENTS REVIEW */}
-        {tab === 'documents' && (
-          <div className="space-y-4">
-            <h1 className="text-xl font-bold">{t('مراجعة واعتماد مستندات التجار والمندوبين (KYC)', 'Merchant & Driver KYC Documents Queue')}</h1>
-            {kycDocs.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
-                {t('لا توجد مستندات مرفوعة للمراجعة بعد.', 'No uploaded KYC documents yet.')}
-              </div>
-            ) : (
-              kycDocs.map((d) => (
-                <div key={d.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-wrap items-center justify-between gap-4 text-xs">
-                  <div>
-                    <div className="font-bold text-sm">
-                      {d.entityType} #{d.entityId} — {d.docType}
-                    </div>
-                    <div className="text-stone-500">
-                      {d.ownerName} ({d.ownerEmail}) · <strong>{d.status}</strong>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <a href={d.fileUrl} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded border border-stone-300 underline">
-                      {t('فتح المستند', 'Open File')}
-                    </a>
+        {tab === 'documents' && (() => {
+          const pendingDocs = filterDocumentsByTab(kycDocs, 'PENDING');
+          const reviewedDocs = filterDocumentsByTab(kycDocs, 'REVIEWED');
+          const visibleDocs = filterDocumentsByTab(kycDocs, docFilter);
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-bold">{t('مراجعة واعتماد مستندات التجار والمندوبين (KYC)', 'Merchant & Driver KYC Documents Queue')}</h1>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      { id: 'PENDING', ar: `معلقة (${pendingDocs.length})`, en: `Pending (${pendingDocs.length})` },
+                      { id: 'REVIEWED', ar: `مكتملة المراجعة (${reviewedDocs.length})`, en: `Reviewed (${reviewedDocs.length})` },
+                      { id: 'ALL', ar: `الكل (${kycDocs.length})`, en: `All (${kycDocs.length})` },
+                    ] as Array<{ id: DocumentFilterTab; ar: string; en: string }>
+                  ).map((ft) => (
                     <button
+                      key={ft.id}
                       type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/documents/${d.id}/review`, { method: 'POST', body: { status: 'APPROVED' } });
-                        await loadAdminData();
-                      }}
-                      className="px-3 py-1.5 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
+                      onClick={() => setDocFilter(ft.id)}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                        docFilter === ft.id
+                          ? 'bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] border-[#101216] dark:border-[#D4AF37]'
+                          : 'bg-white dark:bg-[#171B21] text-stone-700 dark:text-stone-300 border-stone-200 dark:border-[#2A313C]'
+                      }`}
                     >
-                      {t('اعتماد', 'Approve')}
+                      {isAr ? ft.ar : ft.en}
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/documents/${d.id}/review`, { method: 'POST', body: { status: 'REJECTED' } });
-                        await loadAdminData();
-                      }}
-                      className="px-3 py-1.5 rounded border border-red-300 text-red-700 font-semibold cursor-pointer"
-                    >
-                      {t('رفض', 'Reject')}
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))
-            )}
-          </div>
-        )}
+              </div>
+
+              {visibleDocs.length === 0 ? (
+                <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-500">
+                  {docFilter === 'PENDING'
+                    ? t('لا توجد مستندات معلقة بانتظار المراجعة حالياً.', 'No pending KYC documents awaiting review.')
+                    : t('لا توجد مستندات في هذا التصنيف.', 'No documents in this filter.')}
+                </div>
+              ) : (
+                visibleDocs.map((d) => {
+                  const isBusy = busyVerifyId === `doc-${d.id}`;
+                  const entityLabel = isAr ? d.entityNameAr || `${d.entityType} #${d.entityId}` : d.entityNameEn || `${d.entityType} #${d.entityId}`;
+                  return (
+                    <div
+                      key={d.id}
+                      data-testid={`kyc-doc-card-${d.id}`}
+                      className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+                            <span>{entityLabel}</span>
+                            <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 font-mono text-[11px]">{d.docType}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                                d.status === 'APPROVED'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                                  : d.status === 'REJECTED'
+                                    ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                              }`}
+                            >
+                              {d.status}
+                            </span>
+                          </div>
+                          <div className="text-stone-500 dark:text-stone-400 flex flex-wrap gap-x-3 gap-y-1">
+                            <span>#{d.id}</span>
+                            {d.crNumber && <span className="font-mono">{t('السجل / الهوية:', 'CR/ID:')} {d.crNumber}</span>}
+                            <span>{d.ownerName} ({d.ownerEmail})</span>
+                            {d.reviewNote && <span className="text-amber-700 dark:text-amber-300">{t('ملاحظة:', 'Note:')} {d.reviewNote}</span>}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(d)}
+                          className="px-3.5 py-1.5 rounded-lg bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold cursor-pointer hover:opacity-90"
+                        >
+                          {t('فتح المستند', 'Open Document')}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          value={docNoteMap[d.id] ?? ''}
+                          onChange={(e) => setDocNoteMap({ ...docNoteMap, [d.id]: e.target.value })}
+                          placeholder={t('ملاحظة المراجع (اختياري / سبب القرار)', 'Reviewer note (optional)')}
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewDocument(d.id, 'APPROVED')}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          {t('اعتماد وتفعيل', 'Approve & Activate')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewDocument(d.id, 'NEEDS_INFO')}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          {t('استكمال', 'Needs Info')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewDocument(d.id, 'REJECTED')}
+                          className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 dark:text-red-400 font-semibold cursor-pointer hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50"
+                        >
+                          {t('رفض', 'Reject')}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          );
+        })()}
 
         {/* ZONES */}
         {tab === 'zones' && dashboard && (
@@ -1905,6 +2193,22 @@ export function AdminPortalApp() {
             </form>
           </div>
         )}
+
+        <CommercialRegistryModal
+          merchant={crModalMerchant}
+          isAr={isAr}
+          busy={Boolean(crModalMerchant && busyVerifyId === `merchant-${crModalMerchant.id}`)}
+          onClose={() => setCrModalMerchant(null)}
+          onOpenDocument={(doc) => setPreviewDoc(doc)}
+          onVerify={(merchantId, status, note) => handleVerifyMerchant(merchantId, status, note)}
+        />
+        <DocumentPreviewModal
+          doc={previewDoc}
+          isAr={isAr}
+          busy={Boolean(previewDoc && busyVerifyId === `doc-${previewDoc.id}`)}
+          onClose={() => setPreviewDoc(null)}
+          onReview={(docId, status, note) => handleReviewDocument(docId, status, note)}
+        />
       </main>
     </div>
   );

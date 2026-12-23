@@ -10,7 +10,7 @@ const USER_CACHE_KEY = 'wesal_customer_user_cache';
 const LEGACY_USER_CACHE_KEY = 'mawasil_customer_user_cache';
 const GET_CACHE_PREFIX = 'wesal_cust_get_cache_v1:';
 const OFFLINE_QUEUE_KEY = 'wesal_customer_offline_queue_v1';
-const SWR_FRESH_MS = 45_000;
+const SWR_FRESH_MS = 10_000;
 
 export type ApiErrorCode = 'OFFLINE' | 'TIMEOUT' | 'UNAUTHORIZED' | 'SERVER' | 'CLIENT';
 
@@ -267,9 +267,14 @@ export async function apiRequest<T>(
   const execNetwork = async (): Promise<T> => {
     const baseUrl = getApiBaseUrl();
     const token = await getStoredToken();
+    const isFreshPublic = method === 'GET' && (options.swr === false || path.startsWith('/api/public/'));
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
+    if (isFreshPublic) {
+      headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+      headers['Pragma'] = 'no-cache';
+    }
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
@@ -291,6 +296,7 @@ export async function apiRequest<T>(
         const res = await fetch(`${baseUrl}${path}`, {
           method,
           headers,
+          cache: isFreshPublic ? 'no-store' : 'default',
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
           signal: controller.signal,
         });
@@ -438,10 +444,10 @@ export function subscribeRealtimeEvents(
   const connect = async () => {
     if (closed) return;
     const token = await getStoredToken();
-    if (!token || closed) return;
+    if (closed) return;
 
     const wsBase = getApiBaseUrl().replace(/^http/i, 'ws');
-    const wsUrl = `${wsBase}/ws?token=${encodeURIComponent(token)}`;
+    const wsUrl = token ? `${wsBase}/ws?token=${encodeURIComponent(token)}` : `${wsBase}/ws`;
     let ws: WebSocket;
     try {
       ws = new WebSocket(wsUrl);

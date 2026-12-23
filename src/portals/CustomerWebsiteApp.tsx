@@ -232,6 +232,8 @@ export function CustomerWebsiteApp() {
   const [sortBy, setSortBy] = useState<string>('rating');
   const [openOnly, setOpenOnly] = useState<boolean>(false);
   const [loadingStores, setLoadingStores] = useState<boolean>(() => !(initialCatalogCache?.stores?.length));
+  const [catalogRefreshing, setCatalogRefreshing] = useState<boolean>(false);
+  const storesCountRef = useRef<number>(initialCatalogCache?.stores?.length ?? 0);
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
   const [searchResults, setSearchResults] = useState<{
     stores: StoreDto[];
@@ -546,8 +548,13 @@ export function CustomerWebsiteApp() {
     }
   }, [selectedAddressId]);
 
-  const loadMarketplace = useCallback(async () => {
-    setLoadingStores((prev) => (stores.length === 0 ? prev : false));
+  const loadMarketplace = useCallback(async (forceFresh = false, showInlineSpin = false) => {
+    if (storesCountRef.current === 0 && !forceFresh) {
+      setLoadingStores(true);
+    }
+    if (showInlineSpin) {
+      setCatalogRefreshing(true);
+    }
     try {
       const params = new URLSearchParams();
       if (activeType !== 'all') params.set('type', activeType);
@@ -556,10 +563,17 @@ export function CustomerWebsiteApp() {
 
       const storeCacheKey = `stores:${params.toString() || 'all'}`;
       const [zonesRes, storesRes, offersRes] = await Promise.all([
-        apiRequest<{ zones: DeliveryZoneDto[] }>('/api/public/zones', { swrCacheKey: 'zones' }),
-        apiRequest<{ stores: StoreDto[] }>(`/api/public/stores?${params.toString()}`, { swrCacheKey: storeCacheKey }),
+        apiRequest<{ zones: DeliveryZoneDto[] }>('/api/public/zones', {
+          swrCacheKey: forceFresh ? undefined : 'zones',
+          bypassCache: forceFresh,
+        }),
+        apiRequest<{ stores: StoreDto[] }>(`/api/public/stores?${params.toString()}`, {
+          swrCacheKey: forceFresh ? undefined : storeCacheKey,
+          bypassCache: forceFresh,
+        }),
         apiRequest<{ promotions: PromotionDto[]; coupons: OfferCouponDto[] }>('/api/public/offers', {
-          swrCacheKey: 'offers',
+          swrCacheKey: forceFresh ? undefined : 'offers',
+          bypassCache: forceFresh,
         }).catch(() => ({
           promotions: [],
           coupons: [],
@@ -578,6 +592,7 @@ export function CustomerWebsiteApp() {
         promotions: Array.isArray(offersRes?.promotions) ? offersRes.promotions : [],
         coupons: Array.isArray(offersRes?.coupons) ? offersRes.coupons : [],
       };
+      storesCountRef.current = list.length;
       setStores(list);
       setOffers(nextOffers);
 
@@ -592,13 +607,18 @@ export function CustomerWebsiteApp() {
         }
       }
     } catch (err) {
-      setBannerError((err as Error).message);
+      if (!forceFresh) {
+        setBannerError((err as Error).message);
+      }
     } finally {
       setLoadingStores(false);
+      if (showInlineSpin) {
+        setCatalogRefreshing(false);
+      }
     }
-  }, [activeType, searchQuery, selectedZoneId, openOnly, sortBy, stores.length]);
+  }, [activeType, searchQuery, selectedZoneId, openOnly, sortBy]);
 
-  const loadStoreDetail = useCallback(async (slug: string) => {
+  const loadStoreDetail = useCallback(async (slug: string, forceFresh = false) => {
     if (!slug) return;
     try {
       const data = await apiRequest<{
@@ -606,7 +626,10 @@ export function CustomerWebsiteApp() {
         categories: CategoryDto[];
         products: ProductDto[];
         reviews: Array<{ id: number; merchantRating: number; comment: string; createdAt: string }>;
-      }>(`/api/public/stores/${encodeURIComponent(slug)}`, { swrCacheKey: `store:${slug}` });
+      }>(`/api/public/stores/${encodeURIComponent(slug)}`, {
+        swrCacheKey: forceFresh ? undefined : `store:${slug}`,
+        bypassCache: forceFresh,
+      });
       setStoreDetail(data);
       setActiveCategoryId('all');
     } catch (err) {
@@ -750,12 +773,37 @@ export function CustomerWebsiteApp() {
           }
         }
       } else if (eventName === 'catalog:updated') {
-        loadMarketplace();
-        if (view === 'store' && selectedSlug) loadStoreDetail(selectedSlug);
+        void loadMarketplace(true);
+        if (view === 'store' && selectedSlug) void loadStoreDetail(selectedSlug, true);
+        if (view === 'search') void runUnifiedSearch(searchQuery);
+        if (payload?.status === 'APPROVED' && (payload?.storeNameAr || payload?.storeNameEn)) {
+          setBannerSuccess(
+            isAr
+              ? `تم اعتماد وتفعيل «${String(payload.storeNameAr || payload.storeNameEn)}» وأصبح متاحاً للطلب الآن`
+              : `«${String(payload.storeNameEn || payload.storeNameAr)}» is now approved and live for ordering`,
+          );
+        }
       }
     });
     return unsub;
-  }, [user, isAr, view, selectedOrderId, selectedSlug, loadOrderDetail, loadMarketplace, loadStoreDetail]);
+  }, [user, isAr, view, selectedOrderId, selectedSlug, searchQuery, loadOrderDetail, loadMarketplace, loadStoreDetail, runUnifiedSearch]);
+
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadMarketplace(true);
+      if (view === 'store' && selectedSlug) void loadStoreDetail(selectedSlug, true);
+      if (view === 'search') void runUnifiedSearch(searchQuery);
+    };
+    window.addEventListener('focus', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    const intervalId = window.setInterval(refreshIfVisible, 12_000);
+    return () => {
+      window.removeEventListener('focus', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+      window.clearInterval(intervalId);
+    };
+  }, [view, selectedSlug, searchQuery, loadMarketplace, loadStoreDetail, runUnifiedSearch]);
 
   useEffect(() => {
     if (cart.length === 0) {
@@ -1206,7 +1254,7 @@ export function CustomerWebsiteApp() {
 
       {/* 3-Zone Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 shrink-0 min-w-0">
             <button
               type="button"
@@ -1383,7 +1431,7 @@ export function CustomerWebsiteApp() {
 
         {/* Mobile Top Horizontal Quick-Switch Bar (Zero Bottom Tabs) */}
         <div className="lg:hidden border-t border-[#E5E7EB] dark:border-[#2A313C] bg-[#F8F9FB] dark:bg-[#14171F]">
-          <div className="max-w-7xl mx-auto px-3 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
+          <div className="max-w-7xl mx-auto px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {(
               [
                 { id: 'home', path: '/', label: t('الرئيسية', 'Home'), Icon: Home, active: view === 'home', badge: 0 },
@@ -1444,7 +1492,7 @@ export function CustomerWebsiteApp() {
             aria-modal="true"
             aria-label={t('القائمة الجانبية الذهبية', 'Gold Navigation Drawer')}
             data-testid="gold-side-nav-drawer"
-            className="w-72 sm:w-80 max-w-[85vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#F8FAFC] border-e-2 border-[#D4AF37]/70 shadow-2xl flex flex-col justify-between overflow-y-auto"
+            className="w-[268px] sm:w-[300px] max-w-[78vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#F8FAFC] rounded-e-2xl border-e border-stone-200 dark:border-[#2A313C] shadow-2xl flex flex-col justify-between overflow-y-auto overflow-x-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div>
@@ -1578,7 +1626,7 @@ export function CustomerWebsiteApp() {
             role="dialog"
             aria-modal="true"
             aria-label={t('مركز الدعم السريع', 'Quick Support Desk')}
-            className="w-80 sm:w-96 max-w-[90vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#F8FAFC] border-e-2 border-[#D4AF37]/70 shadow-2xl flex flex-col justify-between overflow-y-auto"
+            className="w-80 sm:w-96 max-w-[86vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#F8FAFC] rounded-e-2xl border-e border-stone-200 dark:border-[#2A313C] shadow-2xl flex flex-col justify-between overflow-y-auto overflow-x-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-5 bg-gradient-to-l from-[#101216] via-[#181B22] to-[#261E0D] text-[#FAF9F7] border-b border-[#D4AF37]/45 flex items-center justify-between">
@@ -1771,7 +1819,7 @@ export function CustomerWebsiteApp() {
             role="dialog"
             aria-modal="true"
             aria-label={t('مركز الإشعارات والتنبيهات', 'Notifications & Alerts Center')}
-            className="w-80 max-w-[90vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#FAF9F7] border-e-2 border-[#D4AF37]/70 shadow-2xl flex flex-col"
+            className="w-80 max-w-[86vw] h-full bg-white dark:bg-[#171B21] text-[#141519] dark:text-[#FAF9F7] rounded-e-2xl border-e border-stone-200 dark:border-[#2A313C] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-5 bg-gradient-to-l from-[#101216] via-[#181B22] to-[#261E0D] text-white border-b border-[#D4AF37]/45 flex items-center justify-between">
@@ -2010,21 +2058,34 @@ export function CustomerWebsiteApp() {
                     {t('تُعرض المتاجر هنا فور تسجيلها واعتمادها من الإدارة فقط.', 'Only verified and approved stores appear here.')}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-100 dark:bg-[#1D202A] rounded-lg self-start border border-stone-200/70 dark:border-stone-800">
-                  {typeTabs.map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveType(tab.id)}
-                      className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        activeType === tab.id
-                          ? 'bg-white dark:bg-[#0D0E11] text-[#0D0E11] dark:text-[#D4AF37] shadow-sm'
-                          : 'text-stone-600 dark:text-stone-300 hover:text-[#0D0E11] dark:hover:text-white'
-                      }`}
-                    >
-                      {isAr ? tab.ar : tab.en}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2 self-start">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-100 dark:bg-[#1D202A] rounded-lg border border-stone-200/70 dark:border-stone-800">
+                    {typeTabs.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveType(tab.id)}
+                        className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeType === tab.id
+                            ? 'bg-white dark:bg-[#0D0E11] text-[#0D0E11] dark:text-[#D4AF37] shadow-sm'
+                            : 'text-stone-600 dark:text-stone-300 hover:text-[#0D0E11] dark:hover:text-white'
+                        }`}
+                      >
+                        {isAr ? tab.ar : tab.en}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="catalog-refresh-btn"
+                    disabled={catalogRefreshing}
+                    onClick={() => void loadMarketplace(true, true)}
+                    aria-label={t('تحديث المتاجر فوراً', 'Instant refresh stores')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-70"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${catalogRefreshing ? 'animate-spin' : ''}`} />
+                    <span>{t('تحديث فوري', 'Refresh')}</span>
+                  </button>
                 </div>
               </div>
 
@@ -2102,6 +2163,16 @@ export function CustomerWebsiteApp() {
                   <input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} />
                   <span>{t('مفتوح الآن فقط', 'Open Now Only')}</span>
                 </label>
+                <button
+                  type="button"
+                  disabled={catalogRefreshing}
+                  onClick={() => void loadMarketplace(true, true)}
+                  aria-label={t('تحديث المتاجر فوراً', 'Instant refresh stores')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-70"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${catalogRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{t('تحديث', 'Refresh')}</span>
+                </button>
               </div>
             </div>
 

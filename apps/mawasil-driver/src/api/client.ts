@@ -12,7 +12,7 @@ const DRIVER_PROFILE_CACHE_KEY = 'wesal_driver_profile_cache';
 const GPS_QUEUE_KEY = 'wesal_driver_offline_gps_v1';
 const ACTION_QUEUE_KEY = 'wesal_driver_offline_actions_v1';
 const GET_CACHE_PREFIX = 'wesal_drv_get_cache_v1:';
-const SWR_FRESH_MS = 20_000;
+const SWR_FRESH_MS = 10_000;
 
 export type ApiErrorCode = 'OFFLINE' | 'TIMEOUT' | 'UNAUTHORIZED' | 'SERVER' | 'CLIENT';
 
@@ -328,9 +328,14 @@ export async function apiRequest<T>(
   const execNetwork = async (): Promise<T> => {
     const baseUrl = getApiBaseUrl();
     const token = await getStoredToken();
+    const isFreshGet = method === 'GET' && options.swr === false;
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
+    if (isFreshGet) {
+      headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+      headers['Pragma'] = 'no-cache';
+    }
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
@@ -352,6 +357,7 @@ export async function apiRequest<T>(
         const res = await fetch(`${baseUrl}${path}`, {
           method,
           headers,
+          cache: isFreshGet ? 'no-store' : 'default',
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
           signal: controller.signal,
         });

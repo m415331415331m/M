@@ -26,6 +26,7 @@ import {
   stores,
   storeStaff,
   supportTickets,
+  uploads,
   users,
   wallets,
   walletTransactions,
@@ -299,6 +300,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       .where(and(eq(products.storeId, storeRow.store.id), eq(products.isAvailable, true)))
       .limit(8);
 
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       product,
       category: cat ?? null,
@@ -308,6 +310,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   });
 
   router.get('/public/search', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const q = String(req.query.q || '').trim().toLowerCase();
     const city = String(req.query.city || '').trim();
     const typeFilter = String(req.query.type || '').trim();
@@ -525,6 +528,28 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       })
       .returning();
 
+    const adminRecipients = await resolveAdminRecipients().catch(() => []);
+    if (adminRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'KYC_DOCUMENT_STATUS',
+        recipients: adminRecipients,
+        titleAr: `مستند توثيق متجر جديد: ${scope.merchant.nameAr}`,
+        titleEn: `New Merchant KYC Document: ${scope.merchant.nameEn}`,
+        bodyAr: `قام المتجر برفع مستند (${created.docType}) للمراجعة والاعتماد.`,
+        bodyEn: `Merchant uploaded (${created.docType}) for review.`,
+        entityType: 'KYC',
+        entityId: created.id,
+        targetRoute: '/documents',
+        idempotencyKey: `KYC_DOC_SUBMIT:${created.id}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+    }
+    wsHub.broadcast(
+      'kyc:updated',
+      { documentId: created.id, entityType: 'MERCHANT', entityId: scope.merchant.id, status: 'PENDING', action: 'CREATED' },
+      {},
+    );
+
     res.status(201).json({ document: created });
   });
 
@@ -653,6 +678,28 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         status: 'PENDING',
       })
       .returning();
+
+    const adminRecipients = await resolveAdminRecipients().catch(() => []);
+    if (adminRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'KYC_DOCUMENT_STATUS',
+        recipients: adminRecipients,
+        titleAr: `مستند توثيق مندوب جديد: ${req.authUser!.fullName}`,
+        titleEn: `New Driver KYC Document: ${req.authUser!.fullName}`,
+        bodyAr: `قام المندوب برفع مستند (${created.docType}) للمراجعة.`,
+        bodyEn: `Driver uploaded (${created.docType}) for review.`,
+        entityType: 'KYC',
+        entityId: created.id,
+        targetRoute: '/documents',
+        idempotencyKey: `KYC_DOC_SUBMIT:${created.id}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+    }
+    wsHub.broadcast(
+      'kyc:updated',
+      { documentId: created.id, entityType: 'DRIVER', entityId: drv.id, status: 'PENDING', action: 'CREATED' },
+      {},
+    );
 
     res.status(201).json({ document: created });
   });
@@ -859,18 +906,63 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         doc: documents,
         ownerName: users.fullName,
         ownerEmail: users.email,
+        ownerPhone: users.phone,
       })
       .from(documents)
       .leftJoin(users, eq(documents.ownerUserId, users.id))
       .orderBy(desc(documents.createdAt))
-      .limit(100);
+      .limit(150);
+
+    const merchantIds = Array.from(
+      new Set(docs.filter((d) => d.doc.entityType === 'MERCHANT' && d.doc.entityId).map((d) => d.doc.entityId)),
+    );
+    const driverIds = Array.from(
+      new Set(docs.filter((d) => d.doc.entityType === 'DRIVER' && d.doc.entityId).map((d) => d.doc.entityId)),
+    );
+    const uploadFilenames = Array.from(
+      new Set(
+        docs
+          .map((d) => String(d.doc.fileUrl || '').trim())
+          .filter((u) => u.startsWith('/api/uploads/'))
+          .map((u) => u.slice('/api/uploads/'.length).split('?')[0]),
+      ),
+    );
+
+    const [merchantRows, driverRows, uploadRows] = await Promise.all([
+      merchantIds.length > 0 ? db.select().from(merchants).where(inArray(merchants.id, merchantIds)) : Promise.resolve([]),
+      driverIds.length > 0
+        ? db
+            .select({ driver: drivers, fullName: users.fullName })
+            .from(drivers)
+            .innerJoin(users, eq(drivers.userId, users.id))
+            .where(inArray(drivers.id, driverIds))
+        : Promise.resolve([]),
+      uploadFilenames.length > 0
+        ? db.select({ filename: uploads.filename, mimeType: uploads.mimeType }).from(uploads).where(inArray(uploads.filename, uploadFilenames))
+        : Promise.resolve([]),
+    ]);
+
+    const merchantMap = new Map(merchantRows.map((m) => [m.id, m]));
+    const driverMap = new Map(driverRows.map((d) => [d.driver.id, d]));
+    const uploadMimeMap = new Map(uploadRows.map((u) => [u.filename, u.mimeType]));
 
     res.json({
-      documents: docs.map((d) => ({
-        ...d.doc,
-        ownerName: d.ownerName ?? '',
-        ownerEmail: d.ownerEmail ?? '',
-      })),
+      documents: docs.map((d) => {
+        const m = d.doc.entityType === 'MERCHANT' ? merchantMap.get(d.doc.entityId) : undefined;
+        const drv = d.doc.entityType === 'DRIVER' ? driverMap.get(d.doc.entityId) : undefined;
+        const url = String(d.doc.fileUrl || '').trim();
+        const filename = url.startsWith('/api/uploads/') ? url.slice('/api/uploads/'.length).split('?')[0] : '';
+        return {
+          ...d.doc,
+          ownerName: d.ownerName ?? '',
+          ownerEmail: d.ownerEmail ?? '',
+          ownerPhone: d.ownerPhone ?? '',
+          entityNameAr: m?.nameAr ?? drv?.fullName ?? '',
+          entityNameEn: m?.nameEn ?? drv?.fullName ?? '',
+          crNumber: m?.crNumber ?? drv?.driver.nationalId ?? '',
+          mimeType: filename ? uploadMimeMap.get(filename) ?? null : null,
+        };
+      }),
     });
   });
 
@@ -911,12 +1003,28 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           .where(and(eq(documents.entityType, 'MERCHANT'), eq(documents.entityId, updated.entityId)));
         const hasPendingOrRejected = siblingDocs.some((d) => d.id !== updated.id && d.status !== 'APPROVED');
         if (!hasPendingOrRejected) {
-          await db
+          const [approvedMerchant] = await db
             .update(merchants)
-            .set({ verificationStatus: 'APPROVED' })
-            .where(eq(merchants.id, updated.entityId));
+            .set({ verificationStatus: 'APPROVED', isOpen: true })
+            .where(eq(merchants.id, updated.entityId))
+            .returning();
+          const activatedStores = await db
+            .update(stores)
+            .set({ isOpen: true, isTemporarilyClosed: false, closureReason: '' })
+            .where(eq(stores.merchantId, updated.entityId))
+            .returning();
           entityUpdated = true;
-          wsHub.broadcast('catalog:updated', { merchantId: updated.entityId }, { publicEvent: true });
+          wsHub.broadcast(
+            'catalog:updated',
+            {
+              merchantId: updated.entityId,
+              storeIds: activatedStores.map((s) => s.id),
+              status: 'APPROVED',
+              storeNameAr: approvedMerchant?.nameAr,
+              storeNameEn: approvedMerchant?.nameEn,
+            },
+            { publicEvent: true },
+          );
         }
       } else if (status === 'REJECTED' || status === 'NEEDS_INFO') {
         await db
@@ -979,7 +1087,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         entityType: 'KYC',
         entityId: docId,
         targetRoute: '/documents',
-        idempotencyKey: `KYC_DOC:${docId}:${status}`,
+        idempotencyKey: `KYC_DOC:${docId}:${status}:${Date.now()}`,
         actorRole: req.authUser!.roleCode,
       });
     }

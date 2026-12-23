@@ -20,6 +20,7 @@ import {
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
 import { playNotificationChime } from '../lib/soundAlert';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
+import { PortalHeaderBar } from '../components/PortalHeaderBar';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type { AuthUserDto } from '../types/ecosystem';
 
@@ -222,6 +223,15 @@ export function SystemAdminApp() {
     return unsub;
   }, [user, loadSysAdmin]);
 
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadSysAdmin(false);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [user, loadSysAdmin]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (authSubmitting) return;
@@ -395,52 +405,24 @@ export function SystemAdminApp() {
         onTouchStart={swipeHandlers.onTouchStart}
         onTouchEnd={swipeHandlers.onTouchEnd}
       >
-        <header className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/95 dark:bg-[#101216]/95 backdrop-blur border-b border-[#E5E7EB] dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              aria-label={t('فتح القائمة', 'Open Menu')}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#101216] text-[#D4AF37] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
-            >
-              <Menu className="w-4 h-4" />
-              <span>{t('القائمة', 'Menu')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
-            >
-              <Menu className="w-4 h-4 text-[#D4AF37]" />
-              <span>{sidebarCollapsed ? t('إظهار القائمة', 'Show Sidebar') : t('طي القائمة', 'Collapse')}</span>
-            </button>
-            <h1 className="text-sm sm:text-base font-bold truncate">{t('وحدة إدارة النظام المستقلة (/sysadmin)', 'System Administration')}</h1>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {lastSyncedAt && (
-              <span className="hidden md:inline-block text-[11px] font-mono text-stone-500 dark:text-stone-400">
-                {lastSyncedAt.toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={refreshing}
-              onClick={() => void loadSysAdmin(true)}
-              className="px-3.5 py-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-65"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>{refreshing ? t('جاري التحديث...', 'Syncing...') : t('تحديث القراءات', 'Refresh Metrics')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              aria-label={t('تبديل المظهر', 'Toggle theme')}
-              className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#2A313C] bg-white dark:bg-[#1C2128] active:scale-95 transition-transform cursor-pointer"
-            >
-              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4 text-[#20242B]" />}
-            </button>
-          </div>
-        </header>
+        <PortalHeaderBar
+          isAr={isAr}
+          portalBadge={t('النظام التقني', 'WESAL SYSADMIN')}
+          sectionTitle={(() => {
+            const active = navItems.find((item) => item.id === tab);
+            return active ? (isAr ? active.ar : active.en) : t('صحة الخادم', 'System Health');
+          })()}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+          onRefresh={() => void loadSysAdmin(true)}
+          refreshing={refreshing}
+          lastSyncedAt={lastSyncedAt}
+          themeMode={themeMode}
+          onToggleTheme={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          onToggleLang={() => setLang(isAr ? 'en' : 'ar')}
+          refreshTestId="sysadmin-refresh-btn"
+        />
 
         <FloatingToastStack toasts={toasts} onDismiss={dismissToast} isAr={isAr} />
 
@@ -454,37 +436,37 @@ export function SystemAdminApp() {
         {tab === 'health' && overview && (
           <div className="space-y-6">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500 flex items-center gap-1.5">
-                  <Database className="w-3.5 h-3.5" /> PostgreSQL
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-[#D4AF37]" /> PostgreSQL
                 </div>
-                <div className="text-xl font-bold font-mono mt-1 text-emerald-700">
+                <div className="text-xl font-bold font-mono mt-1 text-emerald-700 dark:text-emerald-400">
                   {overview.database.connected ? `Connected (${overview.database.latencyMs}ms)` : 'Offline'}
                 </div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5" /> Memory / Uptime
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-[#D4AF37]" /> Memory / Uptime
                 </div>
                 <div className="text-xl font-bold font-mono mt-1">
                   {overview.server.rssMb}MB · {overview.server.uptimeSeconds}s
                 </div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('اتصالات WebSocket / الجلسات', 'WS Clients / Sessions')}</div>
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('اتصالات WebSocket / الجلسات', 'WS Clients / Sessions')}</div>
                 <div className="text-xl font-bold font-mono mt-1">
                   {overview.server.wsClients} / {overview.security.activeSessions}
                 </div>
               </div>
-              <div className="p-4 bg-white rounded-xl border border-stone-200">
-                <div className="text-xs text-stone-500">{t('أخطاء / دخول فاشل 24س', 'Errors / Failed Logins')}</div>
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('أخطاء / دخول فاشل 24س', 'Errors / Failed Logins')}</div>
                 <div className="text-xl font-bold font-mono mt-1">
                   {overview.errorsCount} / {overview.security.failedLogins24h}
                 </div>
               </div>
             </div>
 
-            <div className="p-5 bg-white rounded-xl border border-stone-200 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+            <div className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
               <div><strong>Users:</strong> {overview.database.tables.users}</div>
               <div><strong>Stores:</strong> {overview.database.tables.stores}</div>
               <div><strong>Orders:</strong> {overview.database.tables.orders}</div>
@@ -498,7 +480,7 @@ export function SystemAdminApp() {
                 setSuccessMsg(maintForm.enabled ? t('تم تفعيل وضع الصيانة', 'Maintenance mode enabled') : t('تم إيقاف وضع الصيانة', 'Maintenance mode disabled'));
                 await loadSysAdmin();
               }}
-              className="p-6 bg-white rounded-xl border border-stone-200 space-y-4 max-w-2xl"
+              className="p-6 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-4 max-w-2xl"
             >
               <h2 className="text-base font-bold flex items-center gap-2">
                 <Power className="w-4 h-4 text-[#C59B27]" />

@@ -1,0 +1,138 @@
+export type VerificationStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'NEEDS_MORE_INFO' | string;
+export type DocumentReviewStatus = 'PENDING' | 'APPROVED' | 'NEEDS_INFO' | 'REJECTED' | string;
+
+export interface VerificationQueueMerchant {
+  id: number;
+  verificationStatus: VerificationStatus;
+}
+
+export interface VerificationQueueDocument {
+  id: number;
+  entityType: string;
+  entityId: number;
+  ownerUserId?: number | null;
+  status: DocumentReviewStatus;
+  fileUrl: string;
+}
+
+export type MerchantFilterTab = 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL';
+export type DocumentFilterTab = 'PENDING' | 'REVIEWED' | 'ALL';
+
+export function isMerchantPending(status?: string | null): boolean {
+  const normalized = String(status || 'PENDING').toUpperCase();
+  return normalized === 'PENDING' || normalized === 'NEEDS_MORE_INFO';
+}
+
+export function filterMerchantsByTab<T extends VerificationQueueMerchant>(
+  items: readonly T[],
+  filter: MerchantFilterTab,
+): T[] {
+  if (filter === 'ALL') return [...items];
+  if (filter === 'PENDING') {
+    return items.filter((m) => isMerchantPending(m.verificationStatus));
+  }
+  return items.filter((m) => String(m.verificationStatus || '').toUpperCase() === filter);
+}
+
+export function summarizeMerchantQueue<T extends VerificationQueueMerchant>(items: readonly T[]): {
+  pending: number;
+  approved: number;
+  rejected: number;
+  total: number;
+} {
+  let pending = 0;
+  let approved = 0;
+  let rejected = 0;
+  for (const item of items) {
+    const s = String(item.verificationStatus || 'PENDING').toUpperCase();
+    if (s === 'APPROVED') approved += 1;
+    else if (s === 'REJECTED') rejected += 1;
+    else pending += 1;
+  }
+  return { pending, approved, rejected, total: items.length };
+}
+
+export function isDocumentPending(status?: string | null): boolean {
+  const normalized = String(status || 'PENDING').toUpperCase();
+  return normalized === '' || normalized === 'PENDING';
+}
+
+export function filterDocumentsByTab<T extends VerificationQueueDocument>(
+  items: readonly T[],
+  filter: DocumentFilterTab,
+): T[] {
+  if (filter === 'ALL') return [...items];
+  if (filter === 'PENDING') {
+    return items.filter((d) => isDocumentPending(d.status));
+  }
+  return items.filter((d) => !isDocumentPending(d.status));
+}
+
+export function groupMerchantDocuments<T extends VerificationQueueDocument>(
+  docs: readonly T[],
+  merchantId: number,
+  ownerUserId?: number | null,
+): T[] {
+  return docs.filter((d) => {
+    const type = String(d.entityType || '').toUpperCase();
+    if (type === 'MERCHANT' && Number(d.entityId) === merchantId) return true;
+    if (ownerUserId && Number(d.ownerUserId) === Number(ownerUserId) && (type === 'MERCHANT' || type === 'MERCHANT_KYC')) {
+      return true;
+    }
+    return false;
+  });
+}
+
+export type DocumentPreviewKind = 'image' | 'pdf' | 'generated' | 'external';
+
+export function classifyDocumentPreview(fileUrl: string, mimeType?: string | null): DocumentPreviewKind {
+  const url = String(fileUrl || '').trim().toLowerCase();
+  const mime = String(mimeType || '').trim().toLowerCase();
+  if (url.includes('docs.mawasil.sa/')) return 'generated';
+  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)(\?|#|$)/i.test(url)) return 'image';
+  if (mime === 'application/pdf' || /\.pdf(\?|#|$)/i.test(url)) return 'pdf';
+  if (url.startsWith('/api/uploads/')) return 'image';
+  return 'external';
+}
+
+export interface WsAudienceCheckContext {
+  userId: number;
+  roleCode: string;
+  storeIds: number[];
+  driverId: number | null;
+}
+
+export interface WsEventAudienceScope {
+  userIds?: number[];
+  storeId?: number | null;
+  driverId?: number | null;
+  publicEvent?: boolean;
+}
+
+export function canWsClientReceiveEvent(
+  ctx: WsAudienceCheckContext,
+  event: string,
+  payload: Record<string, unknown>,
+  scope?: WsEventAudienceScope,
+): boolean {
+  const isPublic = Boolean(scope?.publicEvent) || event === 'catalog:updated' || event === 'maintenance:updated';
+
+  // Read-only unauthenticated guest visitors may ONLY receive public catalog/maintenance broadcasts.
+  if (ctx.roleCode === 'GUEST' || ctx.userId <= 0) {
+    return isPublic;
+  }
+
+  const isAdmin = ctx.roleCode === 'ADMIN' || ctx.roleCode === 'SUPER_ADMIN';
+  if (isPublic || isAdmin) return true;
+
+  const targetUserIds = new Set(scope?.userIds ?? []);
+  if (targetUserIds.has(ctx.userId)) return true;
+
+  const payloadStoreId = scope?.storeId ?? (typeof payload.storeId === 'number' ? payload.storeId : null);
+  if (payloadStoreId !== null && ctx.storeIds.includes(payloadStoreId)) return true;
+
+  const payloadDriverId = scope?.driverId ?? (typeof payload.driverId === 'number' ? payload.driverId : null);
+  if (payloadDriverId !== null && ctx.driverId === payloadDriverId) return true;
+
+  return false;
+}

@@ -31,6 +31,7 @@ export function AuthPanel({ lang, theme, apiCall, onAuthenticated }: AuthPanelPr
     storeNameAr: '',
     storeNameEn: '',
     storeType: 'restaurant',
+    crNumber: '',
     city: 'صنعاء',
     addressText: '',
   });
@@ -114,6 +115,7 @@ export function AuthPanel({ lang, theme, apiCall, onAuthenticated }: AuthPanelPr
         storeNameAr: merchantForm.storeNameAr.trim(),
         storeNameEn: (merchantForm.storeNameEn || merchantForm.storeNameAr).trim(),
         storeType: merchantForm.storeType,
+        crNumber: merchantForm.crNumber.trim(),
         city: merchantForm.city.trim(),
         addressText: merchantForm.addressText.trim(),
       });
@@ -425,6 +427,12 @@ export function AuthPanel({ lang, theme, apiCall, onAuthenticated }: AuthPanelPr
                 style={inputStyle}
               />
             </div>
+            <input
+              value={merchantForm.crNumber}
+              onChange={(e) => setMerchantForm({ ...merchantForm, crNumber: e.target.value })}
+              placeholder={t('رقم السجل التجاري / الرخصة', 'Commercial Registration #')}
+              style={inputStyle}
+            />
             <input
               required
               value={merchantForm.addressText}

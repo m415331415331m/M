@@ -13,6 +13,7 @@ import {
   processPendingNotificationOutbox,
   sweepSmartDelayAlerts,
 } from './src/server/notificationEngine.ts';
+import { ensureUploadsSchema } from './src/server/routesUploadsAndAuthExtra.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +27,9 @@ async function startServer() {
   await ensureNotificationSchema().catch((err) => {
     console.warn('Notification schema ensure deferred:', err?.message || err);
   });
+  await ensureUploadsSchema().catch((err) => {
+    console.warn('Uploads schema ensure deferred:', err?.message || err);
+  });
 
   app.set('trust proxy', 1);
   app.use((req, res, next) => {
@@ -38,7 +42,9 @@ async function startServer() {
   });
   app.use(createCompressionMiddleware(1024));
   app.use('/api', (req, res, next) => {
-    res.setHeader('X-Frame-Options', 'DENY');
+    const isDocumentPreviewPath =
+      req.path.startsWith('/uploads/') || /^\/documents\/\d+\/content$/.test(req.path);
+    res.setHeader('X-Frame-Options', isDocumentPreviewPath ? 'SAMEORIGIN' : 'DENY');
     const origin = req.headers.origin;
     const isAllowed =
       !origin ||

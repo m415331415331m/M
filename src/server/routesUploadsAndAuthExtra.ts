@@ -8,6 +8,7 @@ import {
   auditLogs,
   biometricCredentials,
   customers,
+  documents,
   drivers,
   merchants,
   orderMessages,
@@ -23,9 +24,15 @@ import {
   uploads,
   users,
 } from '../db/schema.ts';
-import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
+import {
+  requireAuth,
+  resolveAuthUserFromToken,
+  type AuthRequest,
+  type AuthenticatedUser,
+} from '../middleware/auth.ts';
 import {
   clearSessionCookie,
+  extractCookieFromHeader,
   hashOneTimeToken,
   hashPassword,
   isExpectedPortalAllowed,
@@ -42,6 +49,68 @@ import {
 import { wsHub } from './wsHub.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
+let ensureUploadsPromise: Promise<void> | null = null;
+
+export async function ensureUploadsSchema(): Promise<void> {
+  if (!ensureUploadsPromise) {
+    ensureUploadsPromise = (async () => {
+      const check = await db.execute(
+        sql.raw(
+          `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'uploads' AND column_name = 'data_base64' LIMIT 1;`,
+        ),
+      );
+      if ((check.rows?.length ?? 0) > 0) return;
+      try {
+        await db.execute(sql.raw(`ALTER TABLE uploads ADD COLUMN IF NOT EXISTS data_base64 text;`));
+      } catch (err) {
+        console.warn('Uploads DDL skipped (run schema update with admin user):', (err as Error)?.message || err);
+      }
+    })().catch((err) => {
+      ensureUploadsPromise = null;
+      throw err;
+    });
+  }
+  return ensureUploadsPromise;
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function resolveUploadBinary(filename: string): Promise<{ data: Buffer; mimeType: string; originalName: string } | null> {
+  if (!/^[a-f0-9-]+\.(png|jpg|jpeg|webp|pdf)$/i.test(filename)) return null;
+  const targetPath = path.resolve(UPLOAD_ROOT, filename);
+  if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) return null;
+
+  const [record] = await db.select().from(uploads).where(eq(uploads.filename, filename)).limit(1);
+  try {
+    const diskData = await fs.readFile(targetPath);
+    return {
+      data: diskData,
+      mimeType: record?.mimeType || 'application/octet-stream',
+      originalName: record?.originalName || filename,
+    };
+  } catch {
+    if (record?.dataBase64) {
+      const recovered = Buffer.from(record.dataBase64, 'base64');
+      if (recovered.length > 0) {
+        await fs.mkdir(UPLOAD_ROOT, { recursive: true }).catch(() => {});
+        await fs.writeFile(targetPath, recovered).catch(() => {});
+        return {
+          data: recovered,
+          mimeType: record.mimeType || 'application/octet-stream',
+          originalName: record.originalName || filename,
+        };
+      }
+    }
+    return null;
+  }
+}
 
 function detectSafeMimeFromBuffer(buf: Buffer): { mime: string; ext: string } | null {
   if (buf.length < 8) return null;
@@ -778,6 +847,7 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       return;
     }
 
+    await ensureUploadsSchema();
     await fs.mkdir(UPLOAD_ROOT, { recursive: true });
     const safeFileName = `${crypto.randomUUID()}.${detected.ext}`;
     const targetPath = path.resolve(UPLOAD_ROOT, safeFileName);
@@ -797,13 +867,14 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         originalName,
         mimeType: detected.mime,
         sizeBytes: buffer.length,
+        dataBase64: buffer.toString('base64'),
         entityType: String(body.entityType || 'GENERAL').slice(0, 40),
         entityId: body.entityId ? Number(body.entityId) : null,
       })
       .returning();
 
     res.status(201).json({
-      upload: record,
+      upload: { ...record, dataBase64: undefined },
       fileUrl: `/api/uploads/${safeFileName}`,
     });
   });
@@ -814,23 +885,146 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       res.status(400).json({ error: 'Invalid file identifier' });
       return;
     }
-    const targetPath = path.resolve(UPLOAD_ROOT, filename);
-    if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) {
-      res.status(403).json({ error: 'Forbidden' });
+    const resolved = await resolveUploadBinary(filename);
+    if (!resolved) {
+      res.status(404).json({ error: 'File not found', errorAr: 'الملف غير موجود على الخادم' });
+      return;
+    }
+    res.setHeader('Content-Type', resolved.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(resolved.originalName)}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(resolved.data);
+  });
+
+  router.get('/documents/:id/content', async (req, res) => {
+    const docId = Number(req.params.id);
+    if (!Number.isInteger(docId) || docId <= 0) {
+      res.status(400).json({ error: 'Invalid document ID' });
       return;
     }
 
-    const [record] = await db.select().from(uploads).where(eq(uploads.filename, filename)).limit(1);
-    try {
-      const data = await fs.readFile(targetPath);
-      res.setHeader('Content-Type', record?.mimeType || 'application/octet-stream');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(data);
-    } catch {
-      res.status(404).json({ error: 'File not found' });
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null;
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : null;
+    const cookieToken = extractCookieFromHeader(req.headers.cookie);
+    const token = bearerToken || queryToken || cookieToken;
+    const auth = token ? await resolveAuthUserFromToken(token) : null;
+    if (!auth) {
+      res.status(401).json({ error: 'Unauthorized', errorAr: 'يرجى تسجيل الدخول لعرض المستند' });
+      return;
     }
+
+    const [doc] = await db.select().from(documents).where(eq(documents.id, docId)).limit(1);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found', errorAr: 'المستند غير موجود' });
+      return;
+    }
+
+    const isAdmin = auth.user.roleCode === 'ADMIN' || auth.user.roleCode === 'SUPER_ADMIN';
+    if (!isAdmin && doc.ownerUserId !== auth.user.id) {
+      res.status(403).json({ error: 'Forbidden', errorAr: 'غير مصرح لك بعرض هذا المستند' });
+      return;
+    }
+
+    const rawUrl = String(doc.fileUrl || '').trim();
+    if (rawUrl.startsWith('/api/uploads/')) {
+      const filename = rawUrl.slice('/api/uploads/'.length).split('?')[0];
+      const resolved = await resolveUploadBinary(filename);
+      if (resolved) {
+        res.setHeader('Content-Type', resolved.mimeType);
+        res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(resolved.originalName)}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(resolved.data);
+        return;
+      }
+    }
+
+    if (/^https?:\/\//i.test(rawUrl) && !rawUrl.includes('docs.mawasil.sa/')) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const upstream = await fetch(rawUrl, { signal: controller.signal });
+        clearTimeout(timer);
+        if (upstream.ok) {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Content-Disposition', 'inline');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(buf);
+          return;
+        }
+      } catch {
+        // Fallback cleanly to verified document record sheet below
+      }
+    }
+
+    const ownerRow = doc.ownerUserId
+      ? (await db.select().from(users).where(eq(users.id, doc.ownerUserId)).limit(1))[0]
+      : undefined;
+    let entityTitle = `${doc.entityType} #${doc.entityId}`;
+    let crOrId = '';
+    if (doc.entityType === 'MERCHANT' && doc.entityId) {
+      const [m] = await db.select().from(merchants).where(eq(merchants.id, doc.entityId)).limit(1);
+      if (m) {
+        entityTitle = `${m.nameAr}${m.nameEn ? ` / ${m.nameEn}` : ''}`;
+        crOrId = m.crNumber || '';
+      }
+    } else if (doc.entityType === 'DRIVER' && doc.entityId) {
+      const [d] = await db.select().from(drivers).where(eq(drivers.id, doc.entityId)).limit(1);
+      if (d) {
+        crOrId = d.nationalId || d.plateNumber || '';
+      }
+    }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(`<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>WESAL Document #${doc.id}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #f5f5f4; color: #111827; }
+    .sheet { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #d4af37; border-radius: 14px; padding: 28px; box-shadow: 0 8px 24px rgba(0,0,0,0.06); }
+    .head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .brand { font-weight: 800; font-size: 18px; color: #101216; }
+    .badge { padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fef3c7; color: #92400e; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; font-size: 13px; }
+    .cell { background: #fafaf9; border: 1px solid #e7e5e4; border-radius: 8px; padding: 12px; }
+    .label { color: #78716c; font-size: 11px; margin-bottom: 4px; }
+    .val { font-weight: 700; word-break: break-word; }
+    .note { margin-top: 18px; padding: 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; font-size: 12px; color: #166534; }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="head">
+      <div class="brand">وِصَال | WESAL — وثيقة توثيق رسمية</div>
+      <span class="badge">${escapeHtml(doc.status)}</span>
+    </div>
+    <div class="grid">
+      <div class="cell"><div class="label">رقم المستند</div><div class="val">#${doc.id} — ${escapeHtml(doc.docType)}</div></div>
+      <div class="cell"><div class="label">الجهة المرتبطة</div><div class="val">${escapeHtml(entityTitle)}</div></div>
+      <div class="cell"><div class="label">صاحب الحساب</div><div class="val">${escapeHtml(ownerRow?.fullName || '-')} (${escapeHtml(ownerRow?.email || '-')})</div></div>
+      <div class="cell"><div class="label">رقم السجل / الهوية</div><div class="val">${escapeHtml(crOrId || 'غير مرفق رقميا')}</div></div>
+      <div class="cell"><div class="label">تاريخ الإدراج</div><div class="val">${escapeHtml(new Date(doc.createdAt).toLocaleString('en-GB'))}</div></div>
+      <div class="cell"><div class="label">مرجع المصدر</div><div class="val">${escapeHtml(rawUrl)}</div></div>
+    </div>
+    <div class="note">
+      هذه بطاقة تحقق إلكترونية صادرة من قاعدة بيانات وِصَال للمستند المؤرشف. إذا احتجت نسخة مصورة محدثة من الشريك، استخدم زر «طلب استكمال» أو تواصل معه لإعادة الرفع.
+    </div>
+  </div>
+</body>
+</html>`);
   });
 
   // 6. Per-Order Real-Time Chat (Strictly isolated to order participants & admins)

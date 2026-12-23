@@ -6,6 +6,7 @@ import { db } from '../db/index.ts';
 import { drivers, merchants, orders, stores, storeStaff } from '../db/schema.ts';
 import { resolveAuthUserFromToken } from '../middleware/auth.ts';
 import { extractCookieFromHeader } from './authTokens.ts';
+import { canWsClientReceiveEvent } from '../core/verificationWorkflow.ts';
 
 export interface WsBroadcastEvent {
   event:
@@ -109,51 +110,52 @@ class WsHub {
         const cookieToken = extractCookieFromHeader(req.headers.cookie);
         const token = bearerToken || queryToken || cookieToken;
 
-        if (!token) {
-          socket.close(4001, 'Unauthorized: authentication required');
-          return;
-        }
-
-        const resolved = await resolveAuthUserFromToken(token);
-        if (!resolved) {
-          socket.close(4001, 'Unauthorized: invalid or revoked session');
-          return;
-        }
-
+        let userId = 0;
+        let roleCode = 'GUEST';
         const storeIds: number[] = [];
         let driverId: number | null = null;
 
-        if (resolved.user.roleCode === 'MERCHANT' || resolved.user.roleCode === 'MERCHANT_STAFF') {
-          const ownedMerchants = await db
-            .select({ id: merchants.id })
-            .from(merchants)
-            .where(eq(merchants.ownerUserId, resolved.user.id));
-          if (ownedMerchants.length > 0) {
-            const ownedStores = await db
-              .select({ id: stores.id })
-              .from(stores)
-              .where(inArray(stores.merchantId, ownedMerchants.map((m) => m.id)));
-            for (const s of ownedStores) storeIds.push(s.id);
+        if (token) {
+          const resolved = await resolveAuthUserFromToken(token);
+          if (!resolved) {
+            socket.close(4001, 'Unauthorized: invalid or revoked session');
+            return;
           }
-          const staffRows = await db
-            .select({ storeId: storeStaff.storeId })
-            .from(storeStaff)
-            .where(and(eq(storeStaff.userId, resolved.user.id), eq(storeStaff.isActive, true)));
-          for (const sr of staffRows) {
-            if (!storeIds.includes(sr.storeId)) storeIds.push(sr.storeId);
+          userId = resolved.user.id;
+          roleCode = resolved.user.roleCode;
+
+          if (roleCode === 'MERCHANT' || roleCode === 'MERCHANT_STAFF') {
+            const ownedMerchants = await db
+              .select({ id: merchants.id })
+              .from(merchants)
+              .where(eq(merchants.ownerUserId, userId));
+            if (ownedMerchants.length > 0) {
+              const ownedStores = await db
+                .select({ id: stores.id })
+                .from(stores)
+                .where(inArray(stores.merchantId, ownedMerchants.map((m) => m.id)));
+              for (const s of ownedStores) storeIds.push(s.id);
+            }
+            const staffRows = await db
+              .select({ storeId: storeStaff.storeId })
+              .from(storeStaff)
+              .where(and(eq(storeStaff.userId, userId), eq(storeStaff.isActive, true)));
+            for (const sr of staffRows) {
+              if (!storeIds.includes(sr.storeId)) storeIds.push(sr.storeId);
+            }
+          } else if (roleCode === 'DRIVER') {
+            const [drv] = await db
+              .select({ id: drivers.id })
+              .from(drivers)
+              .where(eq(drivers.userId, userId))
+              .limit(1);
+            driverId = drv?.id ?? null;
           }
-        } else if (resolved.user.roleCode === 'DRIVER') {
-          const [drv] = await db
-            .select({ id: drivers.id })
-            .from(drivers)
-            .where(eq(drivers.userId, resolved.user.id))
-            .limit(1);
-          driverId = drv?.id ?? null;
         }
 
         const ctx: WsClientContext = {
-          userId: resolved.user.id,
-          roleCode: resolved.user.roleCode,
+          userId,
+          roleCode,
           storeIds,
           driverId,
           isAlive: true,
@@ -228,7 +230,7 @@ class WsHub {
   }
 
   sendToUser(targetUserId: number, event: WsBroadcastEvent['event'], payload: Record<string, unknown>): boolean {
-    if (!this.wss) return false;
+    if (!this.wss || !Number.isInteger(targetUserId) || targetUserId <= 0) return false;
     this.seqCounter += 1;
     const message: WsBroadcastEvent = {
       event,
@@ -268,7 +270,7 @@ class WsHub {
     const storeIds = new Set<number>();
 
     for (const [socket, ctx] of this.clients.entries()) {
-      if (socket.readyState !== WebSocket.OPEN) continue;
+      if (socket.readyState !== WebSocket.OPEN || ctx.userId <= 0 || ctx.roleCode === 'GUEST') continue;
       userIds.add(ctx.userId);
       if (ctx.roleCode === 'CUSTOMER') customerIds.add(ctx.userId);
       else if (ctx.roleCode === 'MERCHANT' || ctx.roleCode === 'MERCHANT_STAFF') {
@@ -311,20 +313,9 @@ class WsHub {
     };
     const serialized = JSON.stringify(message);
 
-    const payloadStoreId = scope?.storeId ?? (typeof payload.storeId === 'number' ? payload.storeId : null);
-    const payloadDriverId = scope?.driverId ?? (typeof payload.driverId === 'number' ? payload.driverId : null);
-    const targetUserIds = new Set(scope?.userIds ?? []);
-    const isPublic = Boolean(scope?.publicEvent) || event === 'catalog:updated' || event === 'maintenance:updated';
-
     for (const [client, ctx] of this.clients.entries()) {
       if (client.readyState !== WebSocket.OPEN) continue;
-
-      const isAdmin = ctx.roleCode === 'ADMIN' || ctx.roleCode === 'SUPER_ADMIN';
-      const matchesUser = targetUserIds.has(ctx.userId);
-      const matchesStore = payloadStoreId !== null && ctx.storeIds.includes(payloadStoreId);
-      const matchesDriver = payloadDriverId !== null && ctx.driverId === payloadDriverId;
-
-      if (isPublic || isAdmin || matchesUser || matchesStore || matchesDriver) {
+      if (canWsClientReceiveEvent(ctx, event, payload, scope)) {
         client.send(serialized);
       }
     }

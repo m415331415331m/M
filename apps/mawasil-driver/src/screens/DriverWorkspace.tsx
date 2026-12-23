@@ -827,7 +827,7 @@ export function DriverWorkspace({
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: c.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} />
+      <StatusBar barStyle="light-content" backgroundColor={c.headerBg} translucent={false} />
 
       <View style={[styles.header, { backgroundColor: c.headerBg }]}>
         <View style={styles.headerActions}>
@@ -2283,9 +2283,10 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   header: {
     backgroundColor: '#14171F',
-    paddingHorizontal: 16,
-    paddingTop: Platform.OS === 'android' ? 8 : 4,
-    paddingBottom: 12,
+    paddingHorizontal: 14,
+    paddingTop: Platform.OS === 'android' ? 8 : 6,
+    paddingBottom: 10,
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2370,7 +2371,7 @@ const styles = StyleSheet.create({
   logoutBtnText: { fontSize: 13, fontWeight: '800' },
   topNavBar: {
     borderBottomWidth: 1,
-    paddingVertical: 8,
+    paddingVertical: 6,
   },
   topNavScroll: {
     paddingHorizontal: 12,

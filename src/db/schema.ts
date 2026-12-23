@@ -1021,6 +1021,7 @@ export const uploads = pgTable(
     originalName: text('original_name').notNull(),
     mimeType: text('mime_type').notNull(),
     sizeBytes: integer('size_bytes').notNull(),
+    dataBase64: text('data_base64'),
     entityType: text('entity_type').default('GENERAL'),
     entityId: integer('entity_id'),
     createdAt: timestamp('created_at').defaultNow().notNull(),

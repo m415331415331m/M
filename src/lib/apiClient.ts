@@ -76,6 +76,7 @@ export async function apiRequest<T>(
     idempotencyKey?: string;
     swrCacheKey?: string;
     swrMaxAgeMs?: number;
+    bypassCache?: boolean;
     timeoutMs?: number;
     retries?: number;
   } = {},
@@ -83,7 +84,7 @@ export async function apiRequest<T>(
   const method = (options.method ?? 'GET').toUpperCase();
   const profile = readNetworkProfile();
 
-  if (method === 'GET' && !options.body) {
+  if (method === 'GET' && !options.body && !options.bypassCache) {
     const existing = inFlightGets.get(path);
     if (existing) {
       return existing as Promise<T>;
@@ -104,11 +105,16 @@ export async function apiRequest<T>(
       headers['X-Idempotency-Key'] = options.idempotencyKey;
     }
 
+    const shouldBypassHttpCache = Boolean(options.bypassCache) || (method === 'GET' && path.startsWith('/api/public/'));
+    if (shouldBypassHttpCache) {
+      headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+      headers['Pragma'] = 'no-cache';
+    }
     const canRetry = canRetryRequest(method, Boolean(options.idempotencyKey));
     const maxRetries = canRetry ? Math.min(2, options.retries ?? profile.maxGetRetries) : 0;
     const timeoutMs = options.timeoutMs ?? profile.timeoutMs;
 
-    if (profile.quality === 'offline' && options.swrCacheKey && method === 'GET') {
+    if (!options.bypassCache && profile.quality === 'offline' && options.swrCacheKey && method === 'GET') {
       const cached = readSwrCache<T>(options.swrCacheKey, options.swrMaxAgeMs);
       if (cached) return cached.data;
     }
@@ -121,6 +127,7 @@ export async function apiRequest<T>(
         const response = await fetch(path, {
           method,
           headers,
+          cache: shouldBypassHttpCache ? 'no-store' : 'default',
           credentials: 'include',
           signal: controller.signal,
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -148,7 +155,7 @@ export async function apiRequest<T>(
           await sleep(computeRetryDelayMs(attempt));
           continue;
         }
-        if (isNetworkFail && method === 'GET' && options.swrCacheKey) {
+        if (!options.bypassCache && isNetworkFail && method === 'GET' && options.swrCacheKey) {
           const cached = readSwrCache<T>(options.swrCacheKey, options.swrMaxAgeMs);
           if (cached) return cached.data;
         }
