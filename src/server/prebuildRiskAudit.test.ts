@@ -120,6 +120,133 @@ test('Pre-Build Risk Audit: Release workflow forbids continue-on-error and gates
   assert.match(wf, /needs\.build-customer-android\.result == 'success'/);
   assert.match(wf, /needs\.build-driver-android\.result == 'success'/);
   assert.match(wf, /needs\.build-windows-desktop\.result == 'success'/);
-  assert.match(wf, /WESAL-Customer-iOS-Failure-Log/);
-  assert.match(wf, /WESAL-Driver-iOS-Failure-Log/);
+  assert.match(wf, /WESAL-Customer-iOS-DEV-Diagnostics/);
+  assert.match(wf, /WESAL-Driver-iOS-DEV-Diagnostics/);
 });
+
+test('Pre-Build Risk Audit: Release workflow enforces strict production vs development signing & artifact naming', () => {
+  const wf = fs.readFileSync(path.join(repoRoot, '.github/workflows/mawasil-release.yml'), 'utf8');
+  assert.match(wf, /WESAL_BUILD_PROFILE/);
+  assert.match(wf, /production/i);
+  assert.match(wf, /DEV-DEBUG/);
+  assert.match(wf, /DEV-UNSIGNED/);
+  assert.match(wf, /jarsigner\s+-verify/);
+  assert.match(wf, /apksigner["']?\s+verify/);
+  assert.match(wf, /ci-verify-android-fonts\.mjs/);
+  // Serialized driver iOS after customer iOS to avoid concurrent macOS runner cancellation
+  assert.match(wf, /needs:\s*\[verify-core-and-web,\s*build-customer-ios\]/);
+});
+
+function buildMinimalValidTtf(familyName: string, totalSizeBytes = 12288): Buffer {
+  // Build a minimal SFNT TrueType font containing `name` and `glyf` tables
+  const buf = Buffer.alloc(totalSizeBytes, 0);
+  buf.writeUInt32BE(0x00010000, 0); // TrueType magic
+  buf.writeUInt16BE(2, 4); // 2 tables: name + glyf
+  // Table record 0: name
+  buf.write('name', 12, 'ascii');
+  buf.writeUInt32BE(64, 12 + 8);
+  buf.writeUInt32BE(512, 12 + 12);
+  // Table record 1: glyf
+  buf.write('glyf', 28, 'ascii');
+  buf.writeUInt32BE(600, 28 + 8);
+  buf.writeUInt32BE(128, 28 + 12);
+
+  // `name` table at offset 64
+  const strBuf = Buffer.from(familyName, 'latin1');
+  buf.writeUInt16BE(0, 64); // format
+  buf.writeUInt16BE(1, 64 + 2); // count = 1
+  buf.writeUInt16BE(18, 64 + 4); // storage offset = 6 + 12
+  // NameRecord 0: platform 1 (Mac Roman), encoding 0, lang 0, nameId 1 (Family)
+  buf.writeUInt16BE(1, 64 + 6);
+  buf.writeUInt16BE(0, 64 + 8);
+  buf.writeUInt16BE(0, 64 + 10);
+  buf.writeUInt16BE(1, 64 + 12);
+  buf.writeUInt16BE(strBuf.length, 64 + 14);
+  buf.writeUInt16BE(0, 64 + 16);
+  strBuf.copy(buf, 64 + 18);
+  return buf;
+}
+
+function buildStoredZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localChunks: Buffer[] = [];
+  const cdChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const lh = Buffer.alloc(30 + nameBuf.length);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0, 8); // STORED
+    lh.writeUInt32LE(e.data.length, 18);
+    lh.writeUInt32LE(e.data.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(lh, 30);
+
+    const cd = Buffer.alloc(46 + nameBuf.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 10); // STORED
+    cd.writeUInt32LE(e.data.length, 20);
+    cd.writeUInt32LE(e.data.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    nameBuf.copy(cd, 46);
+
+    localChunks.push(lh, e.data);
+    cdChunks.push(cd);
+    offset += lh.length + e.data.length;
+  }
+
+  const cdBuf = Buffer.concat(cdChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localChunks, cdBuf, eocd]);
+}
+
+test('Pre-Build Risk Audit: ci-verify-android-fonts detects valid Ionicons SFNT inside AAPT2-obfuscated path res/oI.ttf and rejects corrupted fonts', async () => {
+  const {
+    parseSfntFontMetadata,
+    parseAapt2ResourcePathMap,
+    verifyAndroidArchiveFonts,
+  } = await import('../../scripts/ci-verify-android-fonts.mjs');
+
+  const ioniconsTtf = buildMinimalValidTtf('Ionicons', 14000);
+  const meta = parseSfntFontMetadata(ioniconsTtf);
+  assert.equal(meta.valid, true);
+  assert.equal(meta.hasGlyphTable, true);
+  assert.equal(meta.fontFamily, 'Ionicons');
+
+  const aapt2Map = parseAapt2ResourcePathMap(
+    'resource 0x7f0e0004 raw/node_modules_expovectoricons_build_vendor_reactnativevectoricons_fonts_ionicons\n  () (file) res/oI.ttf type=RAW\n',
+  );
+  assert.equal(
+    aapt2Map.get('res/oI.ttf'),
+    'raw/node_modules_expovectoricons_build_vendor_reactnativevectoricons_fonts_ionicons',
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wesal-font-apk-'));
+  try {
+    const validApkPath = path.join(tmpDir, 'valid-obfuscated.apk');
+    fs.writeFileSync(validApkPath, buildStoredZip([{ name: 'res/oI.ttf', data: ioniconsTtf }]));
+    const passRes = verifyAndroidArchiveFonts({ archivePath: validApkPath, requiredFamilies: ['Ionicons'] });
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.verifiedFonts[0].archivePath, 'res/oI.ttf');
+    assert.equal(passRes.verifiedFonts[0].fontFamily, 'Ionicons');
+
+    const corruptApkPath = path.join(tmpDir, 'corrupt.apk');
+    fs.writeFileSync(corruptApkPath, buildStoredZip([{ name: 'res/oI.ttf', data: Buffer.from('not-a-ttf-binary') }]));
+    const failRes = verifyAndroidArchiveFonts({ archivePath: corruptApkPath, requiredFamilies: ['Ionicons'] });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.corruptedFonts.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

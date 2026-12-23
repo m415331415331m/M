@@ -28,7 +28,7 @@ import {
 import { signInWithPopup, GoogleAuthProvider } from '@firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
-import { playNotificationChime } from '../lib/soundAlert';
+import { playNotificationChime, setSoundMuted } from '../lib/soundAlert';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
 import { DispatchControlCenter } from '../components/DispatchControlCenter';
 import { FloatingToastStack, type ToastItem } from '../components/FloatingToastStack';
@@ -98,6 +98,11 @@ export function AdminPortalApp() {
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [notifHealth, setNotifHealth] = useState<{
+    outbox: { pending: number; sent: number; failed: number; blockedNoProvider: number };
+    providers: { fcmConfigured: boolean; apnsConfigured: boolean; webPushConfigured: boolean };
+    activePushTokens: number;
+  } | null>(null);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallTarget | null>(null);
   const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
 
@@ -297,7 +302,7 @@ export function AdminPortalApp() {
       }
       setUser(session.user);
 
-      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes, notifRes] = await Promise.all([
+      const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, settRes, notifRes, notifHealthRes] = await Promise.all([
         apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard'),
         apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops'),
         apiRequest<{ customers: typeof customersList }>('/api/admin/customers'),
@@ -308,6 +313,7 @@ export function AdminPortalApp() {
         apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets'),
         apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings'),
         apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiRequest<NonNullable<typeof notifHealth>>('/api/admin/notifications/health').catch(() => null),
       ]);
 
       setDashboard(dashRes);
@@ -319,6 +325,7 @@ export function AdminPortalApp() {
       setAdminCoupons(coupRes.coupons ?? []);
       setTickets(tickRes.tickets ?? []);
       setNotifications(notifRes.notifications ?? []);
+      if (notifHealthRes) setNotifHealth(notifHealthRes);
       setLastSyncedAt(new Date());
 
       const defaults = settRes.settings.find((s) => s.key === 'delivery_defaults');
@@ -355,6 +362,20 @@ export function AdminPortalApp() {
     if (!user) return;
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
       if (eventName.startsWith('call:')) return;
+      if (eventName === 'notification:read') {
+        const notificationId = Number(payload?.notificationId ?? 0);
+        const readAll = Boolean(payload?.readAll);
+        setNotifications((prev) =>
+          prev.map((n) => (readAll || (notificationId && n.id === notificationId) ? { ...n, isRead: true } : n)),
+        );
+        return;
+      }
+      if (eventName === 'notification:preferences_updated') {
+        if (typeof payload?.soundEnabled === 'boolean') {
+          setSoundMuted(!payload.soundEnabled);
+        }
+        return;
+      }
       setWsTick((v) => v + 1);
       if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
         playNotificationChime('alert');
@@ -751,6 +772,17 @@ export function AdminPortalApp() {
           onRefresh={() => loadAdminData(false)}
           onToast={(k, m) => pushToast(k, m)}
           onOpenOrder={() => setTab('orders')}
+          onNavigateNotification={(notif) => {
+            const route = String(notif.targetRoute || '').toLowerCase();
+            if (route.includes('dispatch')) setTab('dispatch');
+            else if (route.includes('document') || route.includes('kyc')) setTab('documents');
+            else if (route.includes('merchant')) setTab('merchants');
+            else if (route.includes('driver')) setTab('drivers');
+            else if (route.includes('ticket') || route.includes('support')) setTab('tickets');
+            else if (route.includes('finance') || route.includes('settlement')) setTab('finance');
+            else if (route.includes('security') || route.includes('user')) setTab('users');
+            else setTab('orders');
+          }}
           onStartCall={(target) => setOutgoingCall(target)}
         />
 
@@ -827,6 +859,24 @@ export function AdminPortalApp() {
                 </div>
               </div>
             </div>
+
+            {notifHealth && (
+              <div className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="font-bold">
+                  {t('محرك الإشعارات وصندوق الإرسال الفوري (Outbox)', 'Real-Time Notification Outbox & Push Providers')}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono">
+                  <span>{t('مرسلة:', 'Sent:')} {notifHealth.outbox.sent}</span>
+                  <span>{t('معلقة:', 'Pending:')} {notifHealth.outbox.pending}</span>
+                  <span>{t('بانتظار مزود الدفع:', 'No Provider Key:')} {notifHealth.outbox.blockedNoProvider}</span>
+                  <span>{t('فاشلة:', 'Failed:')} {notifHealth.outbox.failed}</span>
+                  <span>{t('أجهزة مسجلة:', 'Push Tokens:')} {notifHealth.activePushTokens}</span>
+                  <span>
+                    FCM: {notifHealth.providers.fcmConfigured ? 'ON' : 'KEY_MISSING'} · APNs: {notifHealth.providers.apnsConfigured ? 'ON' : 'KEY_MISSING'}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-3">
               <h2 className="text-base font-bold">{t('أحدث الطلبات في المنظومة', 'Latest Platform Orders')}</h2>

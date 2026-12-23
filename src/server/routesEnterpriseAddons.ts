@@ -34,6 +34,11 @@ import { requireAuth, requireRole, type AuthRequest, type AuthenticatedUser } fr
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
 import { getLatestGithubReleaseMeta, mergeAppVersionsWithRelease } from './githubReleases.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
+import {
+  dispatchDomainNotification,
+  resolveAdminRecipients,
+  resolveOrderPartyRecipients,
+} from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
 
 function csvEscape(val: unknown): string {
@@ -241,6 +246,23 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         status: 'OPEN',
       })
       .returning();
+
+    const admins = await resolveAdminRecipients();
+    if (admins.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'SUPPORT_TICKET_CREATED',
+        recipients: admins,
+        titleAr: `رسالة تواصل جديدة: ${subject.slice(0, 60)}`,
+        titleEn: `New Contact Ticket: ${subject.slice(0, 60)}`,
+        bodyAr: `من ${contactName} (${contactEmail})`,
+        bodyEn: `From ${contactName} (${contactEmail})`,
+        entityType: 'SUPPORT',
+        entityId: ticket.id,
+        targetRoute: '/support',
+        idempotencyKey: `SUPPORT_TICKET_CREATED:${ticket.id}`,
+        actorRole: 'GUEST',
+      }).catch(() => {});
+    }
 
     res.status(201).json({ ticket });
   });
@@ -726,28 +748,27 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return;
     }
 
-    const adminUsers = await db
-      .select({ id: users.id })
-      .from(users)
-      .innerJoin(roles, eq(users.roleId, roles.id))
-      .where(inArray(roles.code, ['ADMIN', 'SUPER_ADMIN']));
-    if (adminUsers.length > 0) {
-      await db.insert(notifications).values(
-        adminUsers.map((adm) => ({
-          userId: adm.id,
-          titleAr: `طلب سحب أرباح جديد من المندوب #${drv.id}`,
-          titleEn: `New Driver Payout Request #${drv.id}`,
-          bodyAr: `طلب سحب بمبلغ ${amount.toFixed(0)} عبر ${method}`,
-          bodyEn: `Payout request for ${amount.toFixed(0)} via ${method}`,
-          type: 'FINANCE',
-        })),
-      );
+    const adminRecipients = await resolveAdminRecipients();
+    if (adminRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'PAYOUT_REQUESTED',
+        recipients: adminRecipients,
+        titleAr: `طلب سحب أرباح جديد من المندوب #${drv.id}`,
+        titleEn: `New Driver Payout Request #${drv.id}`,
+        bodyAr: `طلب سحب بمبلغ ${amount.toFixed(0)} عبر ${method}`,
+        bodyEn: `Payout request for ${amount.toFixed(0)} via ${method}`,
+        entityType: 'FINANCE',
+        entityId: txResult.created.id,
+        targetRoute: '/finance',
+        idempotencyKey: `PAYOUT_REQUESTED:${txResult.created.id}`,
+        actorRole: 'DRIVER',
+      });
     }
 
     wsHub.broadcast(
       'settlement:requested',
       { settlementId: txResult.created.id, entityType: 'DRIVER', entityId: drv.id, amount },
-      { userIds: adminUsers.map((u) => u.id) },
+      { userIds: adminRecipients.map((u) => u.userId) },
     );
 
     res.status(201).json({
@@ -928,8 +949,9 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     if (updated.ownerUserId) {
-      await db.insert(notifications).values({
-        userId: updated.ownerUserId,
+      await dispatchDomainNotification({
+        eventType: 'KYC_DOCUMENT_STATUS',
+        recipients: [{ userId: updated.ownerUserId }],
         titleAr:
           status === 'APPROVED'
             ? `تم اعتماد المستند: ${updated.docType}`
@@ -954,7 +976,11 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           (status === 'APPROVED'
             ? 'Your KYC document has been approved on WESAL.'
             : 'Please re-upload the requested KYC document.'),
-        type: 'KYC',
+        entityType: 'KYC',
+        entityId: docId,
+        targetRoute: '/documents',
+        idempotencyKey: `KYC_DOC:${docId}:${status}`,
+        actorRole: req.authUser!.roleCode,
       });
     }
 
@@ -966,15 +992,6 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       metadataJson: { status, reviewNote, entityType: updated.entityType, entityId: updated.entityId, entityUpdated },
       ipAddress: req.ip ?? '',
     });
-
-    if (updated.ownerUserId) {
-      void dispatchFcmPushToUsers({
-        userIds: [updated.ownerUserId],
-        title: `تحديث التوثيق (${updated.docType})`,
-        body: status === 'APPROVED' ? 'تم اعتماد مستندك بنجاح.' : 'يرجى مراجعة حالة مستند التوثيق.',
-        data: { type: 'KYC', documentId: docId, status },
-      }).catch(() => {});
-    }
 
     wsHub.broadcast(
       'kyc:updated',
@@ -1016,13 +1033,18 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     if (updated?.userId) {
-      await db.insert(notifications).values({
-        userId: updated.userId,
+      await dispatchDomainNotification({
+        eventType: 'SUPPORT_TICKET_REPLIED',
+        recipients: [{ userId: updated.userId }],
         titleAr: `رد على تذكرة الدعم #${updated.id}`,
         titleEn: `Reply to Support Ticket #${updated.id}`,
         bodyAr: body.reply.trim(),
         bodyEn: body.reply.trim(),
-        type: 'SUPPORT',
+        entityType: 'SUPPORT',
+        entityId: updated.id,
+        targetRoute: '/support',
+        idempotencyKey: `TICKET_REPLY:${updated.id}:${updated.repliedAt?.getTime() ?? Date.now()}`,
+        actorRole: req.authUser!.roleCode,
       });
     }
 
@@ -1034,15 +1056,6 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       metadataJson: { status: patch.status },
       ipAddress: req.ip ?? '',
     });
-
-    if (updated?.userId) {
-      void dispatchFcmPushToUsers({
-        userIds: [updated.userId],
-        title: `رد على تذكرة الدعم #${updated.id}`,
-        body: body.reply.trim(),
-        data: { type: 'SUPPORT', ticketId: updated.id },
-      }).catch(() => {});
-    }
 
     res.json({ ticket: updated });
   });
@@ -1153,11 +1166,35 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return rows;
     });
 
-    const [custUserRow] = await db
-      .select({ userId: customers.userId })
-      .from(customers)
-      .where(eq(customers.id, order.customerId))
-      .limit(1);
+    const parties = await resolveOrderPartyRecipients(order);
+    const recipients = [
+      ...(parties.customer ? [parties.customer] : []),
+      ...(parties.driver ? [parties.driver] : []),
+      ...parties.merchantStaff,
+    ];
+    if (recipients.length > 0) {
+      const overrideEvent =
+        targetStatus === 'CANCELLED'
+          ? 'ORDER_CANCELLED'
+          : targetStatus === 'REJECTED'
+            ? 'ORDER_REJECTED'
+            : targetStatus === 'FAILED'
+              ? 'ORDER_DELIVERY_FAILED'
+              : 'ORDER_PREPARING';
+      await dispatchDomainNotification({
+        eventType: overrideEvent,
+        recipients,
+        titleAr: `تحديث إداري للطلب #${order.orderNumber}`,
+        titleEn: `Admin Order Update #${order.orderNumber}`,
+        bodyAr: `تم تحديث حالة الطلب إدارياً إلى ${targetStatus}: ${reason}`,
+        bodyEn: `Order status administratively updated to ${targetStatus}: ${reason}`,
+        entityType: 'ORDER',
+        entityId: orderId,
+        targetRoute: `/orders/${orderId}`,
+        idempotencyKey: `ADMIN_OVERRIDE:${orderId}:${targetStatus}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+    }
 
     wsHub.broadcast(
       'order:status_changed',
@@ -1165,7 +1202,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       {
         storeId: order.storeId,
         driverId: order.driverId,
-        userIds: custUserRow?.userId ? [custUserRow.userId] : [],
+        userIds: parties.customer?.userId ? [parties.customer.userId] : [],
       },
     );
 
@@ -1218,6 +1255,20 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       metadataJson: { userId, amount, note: body.note ?? '' },
       ipAddress: req.ip ?? '',
     });
+
+    await dispatchDomainNotification({
+      eventType: amount >= 0 ? 'WALLET_CREDITED' : 'WALLET_DEBITED',
+      recipients: [{ userId }],
+      titleAr: amount >= 0 ? `تم شحن محفظتك بمبلغ ${amount.toFixed(0)}` : `تم خصم مبلغ ${Math.abs(amount).toFixed(0)} من محفظتك`,
+      titleEn: amount >= 0 ? `Wallet Credited: ${amount.toFixed(0)}` : `Wallet Debited: ${Math.abs(amount).toFixed(0)}`,
+      bodyAr: String(body.note || (amount >= 0 ? 'إيداع رصيد في محفظة وِصَال.' : 'تعديل رصيد من الإدارة.')),
+      bodyEn: String(body.note || (amount >= 0 ? 'Balance credited to your WESAL wallet.' : 'Wallet balance adjustment.')),
+      entityType: 'WALLET',
+      entityId: wallet.id,
+      targetRoute: '/wallet',
+      idempotencyKey: `WALLET_ADJ:${wallet.id}:${Date.now()}`,
+      actorRole: req.authUser!.roleCode,
+    }).catch(() => {});
 
     res.json({ wallet: updated });
   });
@@ -1286,25 +1337,6 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         targetUserId = m?.ownerUserId ?? null;
       }
 
-      if (targetUserId) {
-        await tx.insert(notifications).values({
-          userId: targetUserId,
-          titleAr: nextStatus === 'PAID' ? `تم اعتماد وصرف التسوية #${settlementId}` : `تم رفض طلب التسوية #${settlementId}`,
-          titleEn: nextStatus === 'PAID' ? `Payout Settlement #${settlementId} Paid` : `Payout Request #${settlementId} Rejected`,
-          bodyAr:
-            note ||
-            (nextStatus === 'PAID'
-              ? `تم صرف مبلغ ${existing.netPayout} بنجاح من محفظتك.`
-              : `تعذر اعتماد طلب السحب رقم #${settlementId}.`),
-          bodyEn:
-            note ||
-            (nextStatus === 'PAID'
-              ? `Payout of ${existing.netPayout} has been settled.`
-              : `Settlement request #${settlementId} was declined.`),
-          type: 'FINANCE',
-        });
-      }
-
       await tx.insert(auditLogs).values({
         actorUserId: req.authUser!.id,
         action: `SETTLEMENT_${nextStatus}`,
@@ -1327,6 +1359,28 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     if (txResult.targetUserId) {
+      await dispatchDomainNotification({
+        eventType: 'PAYOUT_STATUS_CHANGED',
+        recipients: [{ userId: txResult.targetUserId }],
+        titleAr: nextStatus === 'PAID' ? `تم اعتماد وصرف التسوية #${settlementId}` : `تم رفض طلب التسوية #${settlementId}`,
+        titleEn: nextStatus === 'PAID' ? `Payout Settlement #${settlementId} Paid` : `Payout Request #${settlementId} Rejected`,
+        bodyAr:
+          note ||
+          (nextStatus === 'PAID'
+            ? `تم صرف مبلغ ${txResult.updated.netPayout} بنجاح من محفظتك.`
+            : `تعذر اعتماد طلب السحب رقم #${settlementId}.`),
+        bodyEn:
+          note ||
+          (nextStatus === 'PAID'
+            ? `Payout of ${txResult.updated.netPayout} has been settled.`
+            : `Settlement request #${settlementId} was declined.`),
+        entityType: 'FINANCE',
+        entityId: settlementId,
+        targetRoute: '/wallet',
+        idempotencyKey: `SETTLEMENT:${settlementId}:${nextStatus}`,
+        actorRole: req.authUser!.roleCode,
+      });
+
       wsHub.broadcast(
         'settlement:updated',
         { settlementId, status: nextStatus, entityType: txResult.updated.entityType, entityId: txResult.updated.entityId },
@@ -1335,12 +1389,6 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           driverId: txResult.updated.entityType === 'DRIVER' ? txResult.updated.entityId ?? undefined : undefined,
         },
       );
-      void dispatchFcmPushToUsers({
-        userIds: [txResult.targetUserId],
-        title: nextStatus === 'PAID' ? `تم صرف التسوية #${settlementId}` : `تحديث التسوية #${settlementId}`,
-        body: nextStatus === 'PAID' ? `تم اعتماد وصرف ${txResult.updated.netPayout}` : 'يرجى مراجعة حالة طلب السحب.',
-        data: { type: 'FINANCE', settlementId, status: nextStatus },
-      }).catch(() => {});
     }
 
     res.json({ settlement: txResult.updated });

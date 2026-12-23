@@ -42,6 +42,7 @@ fs.writeFileSync(
   [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<resources xmlns:tools="http://schemas.android.com/tools"',
+    '    tools:shrinkMode="safe"',
     '    tools:keep="@raw/*,@font/*,@drawable/node_modules_*,@drawable/assets_*" />',
     '',
   ].join('\n'),
@@ -105,6 +106,8 @@ if (!pg.includes('-keep class com.wesal.**')) {
     '',
     '-keep class com.wesal.** { *; }',
     '-keep class expo.modules.** { *; }',
+    '-keep class expo.modules.font.** { *; }',
+    '-keep class com.oblador.vectoricons.** { *; }',
     '-keep class com.facebook.react.** { *; }',
     '-keep class com.facebook.react.turbomodule.** { *; }',
     '-keep class com.facebook.hermes.** { *; }',

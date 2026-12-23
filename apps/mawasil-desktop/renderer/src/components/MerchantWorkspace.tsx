@@ -63,8 +63,31 @@ export function MerchantWorkspace({
   const [activity, setActivity] = useState<Array<Record<string, any>>>([]);
   const [docs, setDocs] = useState<Array<{ id: number; docType: string; status: string; reviewNote?: string; createdAt: string }>>([]);
   const [finance, setFinance] = useState<{ grossRevenue: number; commissionPaid: number; netRevenue: number; ordersCount: number } | null>(null);
-  const [notifications, setNotifications] = useState<Array<{ id: number; titleAr: string; titleEn: string; bodyAr: string; bodyEn: string; isRead: boolean }>>([]);
+  const [notifications, setNotifications] = useState<Array<{
+    id: number;
+    titleAr: string;
+    titleEn: string;
+    bodyAr: string;
+    bodyEn: string;
+    category?: string;
+    severity?: string;
+    orderId?: number | null;
+    targetRoute?: string | null;
+    isRead: boolean;
+  }>>([]);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [notifCategory, setNotifCategory] = useState<'ALL' | 'ORDER' | 'DELAY' | 'MESSAGE' | 'FINANCE'>('ALL');
+  const [showNotifPrefs, setShowNotifPrefs] = useState(false);
+  const [notifPrefs, setNotifPrefs] = useState<Record<string, boolean>>({
+    ordersEnabled: true,
+    delaysEnabled: true,
+    chatEnabled: true,
+    walletEnabled: true,
+    supportEnabled: true,
+    promotionsEnabled: true,
+    pushEnabled: true,
+    soundEnabled: true,
+  });
 
   const [prepMinMap, setPrepMinMap] = useState<Record<number, string>>({});
   const [discountDrafts, setDiscountDrafts] = useState<Record<number, string>>({});
@@ -110,7 +133,7 @@ export function MerchantWorkspace({
 
   const loadMerchantData = useCallback(async () => {
     try {
-      const [myStoreRes, ordRes, kdsRes, couponRes, actRes, docRes, finRes, notifRes] = await Promise.all([
+      const [myStoreRes, ordRes, kdsRes, couponRes, actRes, docRes, finRes, notifRes, prefRes] = await Promise.all([
         apiCall<{
           store: Record<string, any>;
           stores?: typeof branches;
@@ -126,7 +149,11 @@ export function MerchantWorkspace({
         apiCall<{ documents: typeof docs }>('/api/merchant/documents').catch(() => ({ documents: [] })),
         apiCall<NonNullable<typeof finance>>(`/api/merchant/finance${storeQuery}`).catch(() => null),
         apiCall<{ notifications: typeof notifications }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiCall<{ preferences?: Record<string, boolean> }>('/api/notifications/preferences').catch(() => ({ preferences: undefined })),
       ]);
+      if (prefRes?.preferences) {
+        setNotifPrefs((prev) => ({ ...prev, ...prefRes.preferences }));
+      }
       setBranches(myStoreRes.stores ?? (myStoreRes.store ? [myStoreRes.store as any] : []));
       setStoreInfo(myStoreRes.store);
       setMerchantInfo(myStoreRes.merchant);
@@ -366,30 +393,128 @@ export function MerchantWorkspace({
     >
         {showNotifications && (
           <div style={cardStyle}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <strong>{t('إشعارات وِصَال للتاجر', 'WESAL Merchant Notifications')}</strong>
-              <button type="button" onClick={() => setShowNotifications(false)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer' }}>✕</button>
-            </div>
-            {notifications.length === 0 ? (
-              <div style={{ fontSize: 12, color: theme.textMuted }}>{t('لا توجد إشعارات جديدة.', 'No notifications yet.')}</div>
-            ) : (
-              <div style={{ display: 'grid', gap: 8 }}>
-                {notifications.slice(0, 8).map((n) => (
-                  <div
-                    key={n.id}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+              <strong>{t('إشعارات وِصَال للتاجر', 'WESAL Merchant Notifications')} ({unreadCount})</strong>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
                     onClick={async () => {
-                      if (!n.isRead) {
-                        await apiCall(`/api/notifications/${n.id}/read`, 'POST', {}).catch(() => {});
-                        await loadMerchantData();
-                      }
+                      await apiCall('/api/notifications/read-all', 'POST', {}).catch(() => {});
+                      await loadMerchantData();
                     }}
-                    style={{ padding: 10, borderRadius: 8, background: n.isRead ? theme.bg : theme.accentSoft, border: `1px solid ${theme.border}`, fontSize: 12, cursor: 'pointer' }}
+                    style={{ padding: '4px 8px', background: theme.accentSoft, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
                   >
-                    <div style={{ fontWeight: 700 }}>{isAr ? n.titleAr : n.titleEn}</div>
-                    <div style={{ color: theme.textMuted, marginTop: 2 }}>{isAr ? n.bodyAr : n.bodyEn}</div>
-                  </div>
+                    {t('تعليم الكل كمقروء', 'Mark all read')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowNotifPrefs((v) => !v)}
+                  style={{ padding: '4px 8px', background: showNotifPrefs ? theme.accentHover : theme.surfaceAlt, color: showNotifPrefs ? theme.accentText : theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+                >
+                  {showNotifPrefs ? t('القائمة', 'List') : t('التفضيلات', 'Preferences')}
+                </button>
+                <button type="button" onClick={() => setShowNotifications(false)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer' }}>✕</button>
+              </div>
+            </div>
+            {showNotifPrefs ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+                {[
+                  { key: 'ordersEnabled', ar: 'تحديثات الطلبات', en: 'Order updates' },
+                  { key: 'delaysEnabled', ar: 'تنبيهات التأخير', en: 'Delay alerts' },
+                  { key: 'chatEnabled', ar: 'رسائل المحادثة', en: 'Order chats' },
+                  { key: 'walletEnabled', ar: 'المالية والتسويات', en: 'Wallet & payouts' },
+                  { key: 'pushEnabled', ar: 'دفع الإشعارات', en: 'Push alerts' },
+                  { key: 'soundEnabled', ar: 'الصوت التنبيهي', en: 'Alert sound' },
+                ].map((item) => (
+                  <label key={item.key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 8, borderRadius: 6, background: theme.bg, border: `1px solid ${theme.border}`, fontSize: 11, cursor: 'pointer' }}>
+                    <span>{t(item.ar, item.en)}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(notifPrefs[item.key])}
+                      onChange={async () => {
+                        const next = !notifPrefs[item.key];
+                        setNotifPrefs((prev) => ({ ...prev, [item.key]: next }));
+                        await apiCall('/api/notifications/preferences', 'PUT', { [item.key]: next }).catch(() => {});
+                      }}
+                    />
+                  </label>
                 ))}
               </div>
+            ) : (
+              <>
+                <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+                  {(['ALL', 'ORDER', 'DELAY', 'MESSAGE', 'FINANCE'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setNotifCategory(cat)}
+                      style={{
+                        padding: '4px 9px',
+                        borderRadius: 6,
+                        border: `1px solid ${theme.border}`,
+                        background: notifCategory === cat ? theme.accentHover : theme.bg,
+                        color: notifCategory === cat ? theme.accentText : theme.textMuted,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {cat === 'ALL'
+                        ? t('الكل', 'All')
+                        : cat === 'ORDER'
+                          ? t('الطلبات', 'Orders')
+                          : cat === 'DELAY'
+                            ? t('التأخير', 'Delays')
+                            : cat === 'MESSAGE'
+                              ? t('المحادثات', 'Chats')
+                              : t('المالية والتوثيق', 'Finance/KYC')}
+                    </button>
+                  ))}
+                </div>
+                {notifications.length === 0 ? (
+                  <div style={{ fontSize: 12, color: theme.textMuted }}>{t('لا توجد إشعارات جديدة.', 'No notifications yet.')}</div>
+                ) : (
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {notifications
+                      .filter((n) => {
+                        if (notifCategory === 'ALL') return true;
+                        const cat = String(n.category || '').toUpperCase();
+                        if (notifCategory === 'ORDER') return ['ORDER', 'DELIVERY', 'DISPATCH'].includes(cat);
+                        if (notifCategory === 'DELAY') return cat === 'DELAY';
+                        if (notifCategory === 'MESSAGE') return cat === 'MESSAGE';
+                        return ['FINANCE', 'WALLET', 'KYC', 'SUPPORT', 'SECURITY', 'SYSTEM'].includes(cat);
+                      })
+                      .slice(0, 12)
+                      .map((n) => (
+                        <div
+                          key={n.id}
+                          onClick={async () => {
+                            if (!n.isRead) {
+                              await apiCall(`/api/notifications/${n.id}/read`, 'POST', {}).catch(() => {});
+                              await loadMerchantData();
+                            }
+                            const route = String(n.targetRoute || '').toLowerCase();
+                            if (route.includes('kds')) setTab('kds');
+                            else if (route.includes('document') || route.includes('kyc')) setTab('settings');
+                            else if (route.includes('finance') || route.includes('settlement')) setTab('finance');
+                            else if (n.orderId) setTab('orders');
+                          }}
+                          style={{ padding: 10, borderRadius: 8, background: n.isRead ? theme.bg : theme.accentSoft, border: `1px solid ${theme.border}`, fontSize: 12, cursor: 'pointer' }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontWeight: 700 }}>{isAr ? n.titleAr : n.titleEn}</span>
+                            {n.severity && n.severity !== 'INFO' && (
+                              <span style={{ padding: '1px 6px', borderRadius: 4, background: '#991B1B', color: '#fff', fontSize: 10, fontWeight: 700 }}>{n.severity}</span>
+                            )}
+                          </div>
+                          <div style={{ color: theme.textMuted, marginTop: 2 }}>{isAr ? n.bodyAr : n.bodyEn}</div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

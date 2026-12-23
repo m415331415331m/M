@@ -79,6 +79,9 @@ const requiredFiles = [
   'src/db/schema.ts',
   'scripts/ci-patch-android-gradle.mjs',
   'scripts/ci-patch-ios-podfile.mjs',
+  'scripts/ci-verify-android-fonts.mjs',
+  'src/core/notificationRules.ts',
+  'src/server/notificationEngine.ts',
   '.github/workflows/mawasil-release.yml',
   'apps/mawasil-customer/package.json',
   'apps/mawasil-customer/app.json',
@@ -323,8 +326,16 @@ if (wfText.includes('\t')) {
   !wfText.includes("needs.build-driver-ios.result == 'success'")
 ) {
   fail('Workflow Release Gate', 'publish-release must require both Customer and Driver iOS jobs to succeed');
+} else if (
+  !wfText.includes('ci-verify-android-fonts.mjs') ||
+  !wfText.includes('jarsigner -verify') ||
+  !/apksigner["']?\s+verify/.test(wfText) ||
+  !wfText.includes('DEV-DEBUG') ||
+  !wfText.includes('DEV-UNSIGNED')
+) {
+  fail('Workflow Signing & Font Gates', 'Workflow missing binary font verifier, AAB/APK signing verifier, or DEV artifact isolation');
 } else {
-  pass('Workflow Integrity', 'No tabs, no continue-on-error masking, Gradle cache active, <250MB checks & all 6 jobs gated');
+  pass('Workflow Integrity', 'No tabs, no continue-on-error masking, Gradle cache active, <250MB checks, signing isolation, & all 6 jobs gated');
 }
 
 for (const staleDir of [

@@ -269,6 +269,27 @@ export default function DesktopApp() {
           if (msg.event === 'order:created') {
             bridge?.notify(t('طلب جديد في وِصَال', 'New WESAL Order'), String(msg.payload?.orderNumber || ''));
             setWsTick((n) => n + 1);
+          } else if (msg.event === 'order:delay_alarm' || msg.event === 'order:delay_alert') {
+            const title = isAr
+              ? String(msg.payload?.titleAr || 'تنبيه تأخير في الطلب')
+              : String(msg.payload?.titleEn || 'Order Delay Alert');
+            const body = isAr
+              ? String(msg.payload?.bodyAr || msg.payload?.messageAr || '')
+              : String(msg.payload?.bodyEn || msg.payload?.messageEn || '');
+            bridge?.notify(title, body);
+            setWsTick((n) => n + 1);
+          } else if (msg.event === 'notification:created') {
+            const severity = String(msg.payload?.severity || '').toUpperCase();
+            if (severity === 'URGENT' || severity === 'CRITICAL') {
+              const title = isAr
+                ? String(msg.payload?.titleAr || 'تنبيه وِصَال')
+                : String(msg.payload?.titleEn || 'WESAL Alert');
+              const body = isAr
+                ? String(msg.payload?.bodyAr || '')
+                : String(msg.payload?.bodyEn || '');
+              bridge?.notify(title, body);
+            }
+            setWsTick((n) => n + 1);
           } else if (
             msg.event === 'order:status_changed' ||
             msg.event === 'driver:location_updated' ||
@@ -276,7 +297,8 @@ export default function DesktopApp() {
             msg.event === 'order:message_created' ||
             msg.event === 'kyc:updated' ||
             msg.event === 'catalog:updated' ||
-            msg.event === 'notification:created'
+            msg.event === 'notification:read' ||
+            msg.event === 'notification:preferences_updated'
           ) {
             setWsTick((n) => n + 1);
           }

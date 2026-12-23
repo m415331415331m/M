@@ -234,8 +234,26 @@ export interface NotificationItem {
   bodyAr: string;
   bodyEn: string;
   type: string;
+  category?: string;
+  severity?: 'INFO' | 'WARNING' | 'URGENT' | 'CRITICAL' | string;
+  orderId?: number | null;
+  targetRoute?: string | null;
+  isMandatory?: boolean;
   isRead: boolean;
+  readAt?: string | null;
   createdAt: string;
+}
+
+export interface NotificationPreferences {
+  ordersEnabled: boolean;
+  delaysEnabled: boolean;
+  chatEnabled: boolean;
+  promotionsEnabled: boolean;
+  walletEnabled: boolean;
+  supportEnabled: boolean;
+  systemAlertsEnabled: boolean;
+  soundEnabled: boolean;
+  pushEnabled: boolean;
 }
 
 export interface SupportTicket {

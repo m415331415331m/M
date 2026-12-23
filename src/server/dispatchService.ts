@@ -22,6 +22,7 @@ import {
 import { computeOnTimeGuarantee } from '../core/pricingEngine.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
+import { dispatchDomainNotification, resolveAdminRecipients } from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
 
 export type DispatchMode = 'AUTO' | 'MANUAL';
@@ -169,30 +170,28 @@ async function notifyAdminsDispatchAttention(params: {
   }
   lastNoDriverAlertAt.set(params.orderId, Date.now());
 
-  const adminRoles = await db
-    .select({ id: roles.id })
-    .from(roles)
-    .where(inArray(roles.code, ['ADMIN', 'SUPER_ADMIN']));
-  const adminRoleIds = adminRoles.map((r) => r.id);
-  const adminUsers =
-    adminRoleIds.length > 0
-      ? await db
-          .select({ id: users.id })
-          .from(users)
-          .where(and(inArray(users.roleId, adminRoleIds), eq(users.isActive, true)))
-      : [];
-
-  if (adminUsers.length > 0) {
-    await db.insert(notifications).values(
-      adminUsers.map((u) => ({
-        userId: u.id,
-        titleAr: params.titleAr,
-        titleEn: params.titleEn,
-        bodyAr: params.bodyAr,
-        bodyEn: params.bodyEn,
-        type: 'DISPATCH_ALERT',
-      })),
-    );
+  const adminRecipients = await resolveAdminRecipients();
+  if (adminRecipients.length > 0) {
+    const eventType =
+      params.reasonCode === 'MANUAL_MODE_QUEUE' ? 'DISPATCH_MANUAL_REQUIRED' : 'DISPATCH_FAILED_ALERT';
+    await dispatchDomainNotification({
+      eventType,
+      recipients: adminRecipients,
+      titleAr: params.titleAr,
+      titleEn: params.titleEn,
+      bodyAr: params.bodyAr,
+      bodyEn: params.bodyEn,
+      entityType: 'ORDER',
+      entityId: params.orderId,
+      targetRoute: '/dispatch',
+      idempotencyKey: `${eventType}:${params.orderId}:${Math.floor(Date.now() / 30_000)}`,
+      actorRole: 'SYSTEM',
+      metadataJson: {
+        orderNumber: params.orderNumber,
+        reasonCode: params.reasonCode,
+        ...(params.payloadExtra ?? {}),
+      },
+    });
   }
 
   wsHub.broadcast('dispatch:needs_attention', {
@@ -220,6 +219,23 @@ export async function expireStaleOffersForOrder(orderId?: number): Promise<numbe
   const expiredOrderIds = new Set<number>();
   for (const offer of expired) {
     expiredOrderIds.add(offer.orderId);
+    const [drvRow] = await db.select({ userId: drivers.userId }).from(drivers).where(eq(drivers.id, offer.driverId)).limit(1);
+    if (drvRow?.userId) {
+      await dispatchDomainNotification({
+        eventType: 'DRIVER_OFFER_EXPIRED',
+        recipients: [{ userId: drvRow.userId, roleCode: 'DRIVER' }],
+        titleAr: 'انتهت مهلة عرض التوصيل',
+        titleEn: 'Delivery Offer Expired',
+        bodyAr: `انتهت مهلة قبول عرض التوصيل #${offer.id} وتم تحويله لمندوب آخر.`,
+        bodyEn: `Delivery offer #${offer.id} timed out and was cascaded.`,
+        entityType: 'ORDER',
+        entityId: offer.orderId,
+        targetRoute: `/orders/${offer.orderId}`,
+        idempotencyKey: `DRIVER_OFFER_EXPIRED:${offer.id}`,
+        actorRole: 'SYSTEM',
+        skipPush: true,
+      }).catch(() => {});
+    }
     wsHub.broadcast(
       'driver:offer_expired',
       {
@@ -680,21 +696,25 @@ async function notifyDriverOffer(
   distanceKm: number,
   directAssigned: boolean,
 ) {
-  const [driverUser] = await db.select().from(users).where(eq(users.id, driverUserId)).limit(1);
-  if (driverUser) {
-    await db.insert(notifications).values({
-      userId: driverUser.id,
-      titleAr: directAssigned ? 'تم إسناد مهمة توصيل إليك مباشرة' : 'عرض مهمة توصيل جديدة',
-      titleEn: directAssigned ? 'Direct Delivery Assignment' : 'New Delivery Task Offer',
-      bodyAr: directAssigned
-        ? `أسندت لك الإدارة الطلب ${orderNumber} من ${storeNameAr}`
-        : `الطلب ${orderNumber} جاهز للاستلام من ${storeNameAr} (${distanceKm.toFixed(1)} كم)`,
-      bodyEn: directAssigned
-        ? `Operations assigned order ${orderNumber} (${storeNameEn}) to you`
-        : `Order ${orderNumber} is ready at ${storeNameEn} (${distanceKm.toFixed(1)} km)`,
-      type: 'DISPATCH',
-    });
-  }
+  const eventType = directAssigned ? 'DRIVER_DIRECT_ASSIGNED' : 'DRIVER_OFFER_CREATED';
+  await dispatchDomainNotification({
+    eventType,
+    recipients: [{ userId: driverUserId, roleCode: 'DRIVER' }],
+    titleAr: directAssigned ? 'تم إسناد مهمة توصيل إليك مباشرة' : 'عرض مهمة توصيل جديدة',
+    titleEn: directAssigned ? 'Direct Delivery Assignment' : 'New Delivery Task Offer',
+    bodyAr: directAssigned
+      ? `أسندت لك الإدارة الطلب ${orderNumber} من ${storeNameAr}`
+      : `الطلب ${orderNumber} جاهز للاستلام من ${storeNameAr} (${distanceKm.toFixed(1)} كم)`,
+    bodyEn: directAssigned
+      ? `Operations assigned order ${orderNumber} (${storeNameEn}) to you`
+      : `Order ${orderNumber} is ready at ${storeNameEn} (${distanceKm.toFixed(1)} km)`,
+    entityType: 'ORDER',
+    entityId: orderId,
+    targetRoute: `/orders/${orderId}`,
+    idempotencyKey: `${eventType}:${assignmentId}`,
+    actorRole: directAssigned ? 'ADMIN' : 'SYSTEM',
+    metadataJson: { assignmentId, driverId, orderNumber, distanceKm },
+  });
 
   wsHub.broadcast(
     directAssigned ? 'order:status_changed' : 'driver:offer_created',
@@ -708,13 +728,6 @@ async function notifyDriverOffer(
     },
     { driverId, userIds: [driverUserId] },
   );
-
-  void dispatchFcmPushToUsers({
-    userIds: [driverUserId],
-    title: directAssigned ? 'مهمة توصيل مسندة — وِصَال' : 'عرض مهمة توصيل جديدة — وِصَال',
-    body: `الطلب ${orderNumber} جاهز للاستلام من ${storeNameAr}`,
-    data: { type: 'DISPATCH', orderId, assignmentId },
-  }).catch(() => {});
 }
 
 export async function getDriverLatestOffers(driverId: number) {

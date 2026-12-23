@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   CheckCircle2,
   ClipboardList,
   DollarSign,
@@ -80,6 +81,35 @@ export function AdminWorkspace({
     settlements: Array<Record<string, any>>;
     refunds: Array<Record<string, any>>;
   } | null>(null);
+  const [notifications, setNotifications] = useState<Array<{
+    id: number;
+    titleAr: string;
+    titleEn: string;
+    bodyAr: string;
+    bodyEn: string;
+    category?: string;
+    severity?: string;
+    orderId?: number | null;
+    targetRoute?: string | null;
+    isRead: boolean;
+  }>>([]);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showNotifPrefs, setShowNotifPrefs] = useState(false);
+  const [notifPrefs, setNotifPrefs] = useState<Record<string, boolean>>({
+    ordersEnabled: true,
+    delaysEnabled: true,
+    chatEnabled: true,
+    walletEnabled: true,
+    supportEnabled: true,
+    promotionsEnabled: true,
+    pushEnabled: true,
+    soundEnabled: true,
+  });
+  const [notifHealth, setNotifHealth] = useState<{
+    outbox: { pending: number; sent: number; failed: number; blockedNoProvider: number };
+    providers: { fcmConfigured: boolean; apnsConfigured: boolean };
+    activePushTokens: number;
+  } | null>(null);
 
   const [walletAdjust, setWalletAdjust] = useState({ userId: '', amount: '', note: '' });
   const [ticketReplyMap, setTicketReplyMap] = useState<Record<number, string>>({});
@@ -100,7 +130,7 @@ export function AdminWorkspace({
 
   const loadAdmin = useCallback(async () => {
     try {
-      const [dash, live, docs, cust, usrs, cpns, tks, fin] = await Promise.all([
+      const [dash, live, docs, cust, usrs, cpns, tks, fin, notifRes, prefRes, notifHealthRes] = await Promise.all([
         apiCall<Record<string, any>>('/api/admin/dashboard'),
         apiCall<NonNullable<typeof liveOps>>('/api/admin/live-ops').catch(() => null),
         apiCall<{ documents: typeof documents }>('/api/admin/documents').catch(() => ({ documents: [] })),
@@ -109,6 +139,9 @@ export function AdminWorkspace({
         apiCall<{ coupons: typeof coupons }>('/api/admin/coupons').catch(() => ({ coupons: [] })),
         apiCall<{ tickets: typeof tickets }>('/api/admin/tickets').catch(() => ({ tickets: [] })),
         apiCall<NonNullable<typeof finance>>('/api/admin/finance').catch(() => null),
+        apiCall<{ notifications: typeof notifications }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiCall<{ preferences?: Record<string, boolean> }>('/api/notifications/preferences').catch(() => ({ preferences: undefined })),
+        apiCall<NonNullable<typeof notifHealth>>('/api/admin/notifications/health').catch(() => null),
       ]);
       setDashboard(dash);
       if (live) setLiveOps(live);
@@ -118,6 +151,9 @@ export function AdminWorkspace({
       setCoupons(cpns.coupons ?? []);
       setTickets(tks.tickets ?? []);
       if (fin) setFinance(fin);
+      setNotifications(notifRes.notifications ?? []);
+      if (prefRes?.preferences) setNotifPrefs((prev) => ({ ...prev, ...prefRes.preferences }));
+      if (notifHealthRes) setNotifHealth(notifHealthRes);
     } catch (err) {
       onError((err as Error).message);
     }
@@ -193,11 +229,41 @@ export function AdminWorkspace({
     { id: 'audit', ar: 'سجل التدقيق', en: 'Audit Logs', Icon: FileText },
   ];
 
+  const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
+
   const sidebarBody = (
     <>
       <div style={{ fontSize: 11, fontWeight: 700, color: theme.accent, padding: '4px 8px', textTransform: 'uppercase' }}>
         {t('إدارة العمليات — وِصَال', 'WESAL Operations Admin')}
       </div>
+      <button
+        type="button"
+        onClick={() => setShowNotifications((v) => !v)}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '8px 12px',
+          borderRadius: 8,
+          border: `1px solid ${theme.border}`,
+          background: showNotifications ? theme.accentSoft : theme.surfaceAlt,
+          color: theme.text,
+          fontSize: 12,
+          fontWeight: 700,
+          cursor: 'pointer',
+          marginBottom: 4,
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Bell size={14} color={theme.accent} />
+          {t('إشعارات العمليات', 'Operations Alerts')}
+        </span>
+        {unreadNotifCount > 0 && (
+          <span style={{ padding: '1px 7px', borderRadius: 99, background: theme.accentHover, color: theme.accentText, fontSize: 11, fontWeight: 800 }}>
+            {unreadNotifCount}
+          </span>
+        )}
+      </button>
       {navItems.map((it) => {
         const IconComp = it.Icon;
         const active = tab === it.id;
@@ -257,6 +323,91 @@ export function AdminWorkspace({
         </div>
       }
     >
+      {showNotifications && (
+        <div style={{ ...cardStyle, marginBottom: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+            <strong>{t('إشعارات الإدارة والنظام', 'Admin & Security Notifications')} ({unreadNotifCount})</strong>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {unreadNotifCount > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiCall('/api/notifications/read-all', 'POST', {}).catch(() => {});
+                    await loadAdmin();
+                  }}
+                  style={{ padding: '4px 8px', background: theme.accentSoft, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+                >
+                  {t('تعليم الكل كمقروء', 'Mark all read')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowNotifPrefs((v) => !v)}
+                style={{ padding: '4px 8px', background: showNotifPrefs ? theme.accentHover : theme.surfaceAlt, color: showNotifPrefs ? theme.accentText : theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+              >
+                {showNotifPrefs ? t('القائمة', 'List') : t('التفضيلات', 'Preferences')}
+              </button>
+              <button type="button" onClick={() => setShowNotifications(false)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer' }}>✕</button>
+            </div>
+          </div>
+          {showNotifPrefs ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+              {[
+                { key: 'delaysEnabled', ar: 'تنبيهات التأخير وSLA', en: 'Delay & SLA alerts' },
+                { key: 'supportEnabled', ar: 'تذاكر الدعم الفني', en: 'Support tickets' },
+                { key: 'walletEnabled', ar: 'التسويات والمالية', en: 'Finance & payouts' },
+                { key: 'pushEnabled', ar: 'دفع الإشعارات', en: 'Push alerts' },
+                { key: 'soundEnabled', ar: 'التنبيه الصوتي', en: 'Alert sound' },
+              ].map((item) => (
+                <label key={item.key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 8, borderRadius: 6, background: theme.bg, border: `1px solid ${theme.border}`, fontSize: 11, cursor: 'pointer' }}>
+                  <span>{t(item.ar, item.en)}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(notifPrefs[item.key])}
+                    onChange={async () => {
+                      const next = !notifPrefs[item.key];
+                      setNotifPrefs((prev) => ({ ...prev, [item.key]: next }));
+                      await apiCall('/api/notifications/preferences', 'PUT', { [item.key]: next }).catch(() => {});
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+          ) : notifications.length === 0 ? (
+            <div style={{ fontSize: 12, color: theme.textMuted }}>{t('لا توجد إشعارات جديدة.', 'No notifications yet.')}</div>
+          ) : (
+            <div style={{ display: 'grid', gap: 8 }}>
+              {notifications.slice(0, 12).map((n) => (
+                <div
+                  key={n.id}
+                  onClick={async () => {
+                    if (!n.isRead) {
+                      await apiCall(`/api/notifications/${n.id}/read`, 'POST', {}).catch(() => {});
+                      await loadAdmin();
+                    }
+                    const route = String(n.targetRoute || '').toLowerCase();
+                    if (route.includes('dispatch')) setTab('dispatch');
+                    else if (route.includes('document') || route.includes('kyc')) setTab('approvals');
+                    else if (route.includes('ticket') || route.includes('support')) setTab('tickets');
+                    else if (route.includes('finance') || route.includes('settlement')) setTab('finance');
+                    else if (n.orderId) setTab('orders');
+                  }}
+                  style={{ padding: 10, borderRadius: 8, background: n.isRead ? theme.bg : theme.accentSoft, border: `1px solid ${theme.border}`, fontSize: 12, cursor: 'pointer' }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 700 }}>{isAr ? n.titleAr : n.titleEn}</span>
+                    {n.severity && n.severity !== 'INFO' && (
+                      <span style={{ padding: '1px 6px', borderRadius: 4, background: '#991B1B', color: '#fff', fontSize: 10, fontWeight: 700 }}>{n.severity}</span>
+                    )}
+                  </div>
+                  <div style={{ color: theme.textMuted, marginTop: 2 }}>{isAr ? n.bodyAr : n.bodyEn}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'dispatch' && (
         <DesktopDispatchCenter
           lang={lang}
@@ -270,11 +421,21 @@ export function AdminWorkspace({
       )}
 
         {dashboard && tab === 'overview' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14 }}>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('إجمالي الطلبات', 'Total Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.totalOrders}</div></div>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('طلبات نشطة الآن', 'Active Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.activeOrders}</div></div>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('الإيرادات المحققة', 'Delivered Revenue')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: theme.accent }}>{formatMoneyDesktop(dashboard.kpis.totalRevenue, lang, currency)}</div></div>
-            <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('المندوبون المتصلون', 'Online Drivers')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div></div>
+          <div style={{ display: 'grid', gap: 14 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14 }}>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('إجمالي الطلبات', 'Total Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.totalOrders}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('طلبات نشطة الآن', 'Active Orders')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.activeOrders}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('الإيرادات المحققة', 'Delivered Revenue')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: theme.accent }}>{formatMoneyDesktop(dashboard.kpis.totalRevenue, lang, currency)}</div></div>
+              <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('المندوبون المتصلون', 'Online Drivers')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div></div>
+            </div>
+            {notifHealth && (
+              <div style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, fontSize: 12 }}>
+                <strong>{t('صحة محرك الإشعارات والـ Outbox', 'Notification Engine & Outbox Health')}</strong>
+                <span>
+                  Sent: {notifHealth.outbox.sent} · Pending: {notifHealth.outbox.pending} · Blocked (No Key): {notifHealth.outbox.blockedNoProvider} · Failed: {notifHealth.outbox.failed} · Push Tokens: {notifHealth.activePushTokens}
+                </span>
+              </div>
+            )}
           </div>
         )}
 

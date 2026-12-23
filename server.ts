@@ -8,6 +8,11 @@ import { createCompressionMiddleware } from './src/server/compression.ts';
 import { rateLimit } from './src/server/rateLimit.ts';
 import { wsHub } from './src/server/wsHub.ts';
 import { sweepExpiredOffersAndCascade, sweepOrderDelayAlarms } from './src/server/dispatchService.ts';
+import {
+  ensureNotificationSchema,
+  processPendingNotificationOutbox,
+  sweepSmartDelayAlerts,
+} from './src/server/notificationEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +22,10 @@ async function startServer() {
   const server = http.createServer(app);
   const port = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
+
+  await ensureNotificationSchema().catch((err) => {
+    console.warn('Notification schema ensure deferred:', err?.message || err);
+  });
 
   app.set('trust proxy', 1);
   app.use((req, res, next) => {
@@ -91,6 +100,12 @@ async function startServer() {
     void sweepOrderDelayAlarms().catch(() => {});
   }, 25_000);
   dispatchSweepTimer.unref?.();
+
+  const notificationSweepTimer = setInterval(() => {
+    void sweepSmartDelayAlerts().catch(() => {});
+    void processPendingNotificationOutbox().catch(() => {});
+  }, 60_000);
+  notificationSweepTimer.unref?.();
 }
 
 startServer().catch((err) => {

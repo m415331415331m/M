@@ -9,6 +9,7 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -58,6 +59,8 @@ import type {
   DriverOrderRecord,
   DriverProfile,
   DriverSettlementItem,
+  NotificationItem,
+  NotificationPreferences,
   OrderMessage,
   SupportTicket,
   WalletRecord,
@@ -119,7 +122,20 @@ export function DriverWorkspace({
     body: string;
   } | null>(null);
   const [sendingDelayId, setSendingDelayId] = useState<number | null>(null);
-  const [notifications, setNotifications] = useState<Array<{ id: number; titleAr: string; titleEn: string; bodyAr: string; bodyEn: string; isRead: boolean; createdAt: string }>>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifCategory, setNotifCategory] = useState<'ALL' | 'ORDER' | 'DELAY' | 'OTHER'>('ALL');
+  const [showNotifPrefs, setShowNotifPrefs] = useState(false);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>({
+    ordersEnabled: true,
+    delaysEnabled: true,
+    chatEnabled: true,
+    promotionsEnabled: true,
+    walletEnabled: true,
+    supportEnabled: true,
+    systemAlertsEnabled: true,
+    soundEnabled: true,
+    pushEnabled: true,
+  });
 
   const [bgGpsActive, setBgGpsActive] = useState(false);
   const [offers, setOffers] = useState<DriverDispatchOffer[]>([]);
@@ -199,13 +215,14 @@ export function DriverWorkspace({
     // Non-blocking health & offline queue flush so offers & tasks open immediately
     syncQueuesAndHealth().catch(() => {});
     try {
-      const [prof, offRes, earnRes, walRes, tktRes, notifRes, sessRes, bio] = await Promise.all([
+      const [prof, offRes, earnRes, walRes, tktRes, notifRes, prefRes, sessRes, bio] = await Promise.all([
         apiRequest<{ driver: DriverProfile; activeOrders: DriverOrderRecord[]; historyOrders: DriverOrderRecord[] }>('/api/driver/profile'),
         apiRequest<{ offers: DriverDispatchOffer[] }>('/api/driver/offers').catch(() => ({ offers: [] })),
         apiRequest<DriverEarningsSummary>('/api/driver/earnings').catch(() => null),
         apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; settlements?: DriverSettlementItem[] }>('/api/driver/wallet').catch(() => ({ wallet: null, transactions: [], settlements: [] })),
         apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets').catch(() => ({ tickets: [] })),
-        apiRequest<{ notifications: Array<{ id: number; titleAr: string; titleEn: string; bodyAr: string; bodyEn: string; isRead: boolean; createdAt: string }> }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiRequest<{ notifications: NotificationItem[] }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiRequest<{ preferences?: NotificationPreferences }>('/api/notifications/preferences').catch(() => ({ preferences: undefined })),
         apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions').catch(() => ({ sessions: [] })),
         checkBiometricAvailability().catch(() => null),
       ]);
@@ -219,6 +236,11 @@ export function DriverWorkspace({
       setSettlements(walRes.settlements ?? []);
       setTickets(tktRes.tickets ?? []);
       setNotifications(notifRes.notifications ?? []);
+      if (prefRes?.preferences) {
+        setNotifPrefs(prefRes.preferences);
+        setSoundMuted(!prefRes.preferences.soundEnabled);
+        void setDriverSoundMuted(!prefRes.preferences.soundEnabled);
+      }
       setSessionsList((sessRes.sessions ?? []).filter((s) => !s.revokedAt).slice(0, 5));
       setBioAvail(bio);
     } catch (e) {
@@ -294,6 +316,23 @@ export function DriverWorkspace({
               (o) => (targetOfferId ? o.id !== targetOfferId : true) && (targetOrderId ? o.orderId !== targetOrderId : true),
             ),
           );
+        }
+        if (eventName === 'notification:read') {
+          const nid = Number(payload.notificationId || 0);
+          const readAll = Boolean(payload.readAll);
+          setNotifications((prev) =>
+            prev.map((n) => (readAll || (nid && n.id === nid) ? { ...n, isRead: true } : n)),
+          );
+          invalidateApiCache('/api/notifications');
+          return;
+        }
+        if (eventName === 'notification:preferences_updated') {
+          if (typeof payload.soundEnabled === 'boolean') {
+            setSoundMuted(!payload.soundEnabled);
+            void setDriverSoundMuted(!payload.soundEnabled);
+          }
+          setNotifPrefs((prev) => ({ ...prev, ...(payload as Partial<NotificationPreferences>) }));
+          return;
         }
         if (
           eventName === 'driver:offer_created' ||
@@ -1679,57 +1718,172 @@ export function DriverWorkspace({
                   {t('إشعارات المندوب والإنذارات', 'Driver Alerts')} ({notifications.filter((n) => !n.isRead).length})
                 </Text>
               </View>
-              <Pressable onPress={() => setNotifModalOpen(false)} style={{ padding: 4 }}>
-                <Ionicons name="close" size={20} color={c.goldTextOnBg} />
-              </Pressable>
+              <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', gap: 6 }}>
+                <Pressable
+                  onPress={() => setShowNotifPrefs((v) => !v)}
+                  style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: showNotifPrefs ? c.gold : c.panelAlt, borderWidth: 1, borderColor: c.border }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: showNotifPrefs ? '#101216' : c.goldTextOnBg }}>
+                    {showNotifPrefs ? t('الإشعارات', 'Inbox') : t('التفضيلات', 'Prefs')}
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => setNotifModalOpen(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={20} color={c.goldTextOnBg} />
+                </Pressable>
+              </View>
             </View>
-            {notifications.some((n) => !n.isRead) ? (
-              <Pressable
-                onPress={async () => {
-                  await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
-                  setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
-                }}
-                style={{ alignSelf: isAr ? 'flex-end' : 'flex-start' }}
-              >
-                <Text style={{ color: c.goldTextOnBg, fontSize: 12, fontWeight: '700' }}>
-                  {t('تعليم الكل كمقروء', 'Mark all read')}
+            {showNotifPrefs ? (
+              <ScrollView style={{ flex: 1, marginTop: 8 }} showsVerticalScrollIndicator={false}>
+                <Text style={[styles.subText, { color: c.muted, marginBottom: 10, textAlign: isAr ? 'right' : 'left' }]}>
+                  {t('التنبيهات الحرجة ومهام التوصيل العاجلة تبقى مفعلة تلقائياً.', 'Critical assignment and security alerts remain active at all times.')}
                 </Text>
-              </Pressable>
-            ) : null}
-            <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-              {notifications.length === 0 ? (
-                <View style={{ alignItems: 'center', paddingVertical: 36, gap: 8 }}>
-                  <Ionicons name="notifications-off-outline" size={30} color={c.muted} />
-                  <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No alerts right now.')}</Text>
-                </View>
-              ) : (
-                notifications.slice(0, 25).map((n) => (
-                  <Pressable
-                    key={n.id}
-                    onPress={async () => {
-                      if (!n.isRead) {
-                        await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
-                        setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
-                      }
+                {(
+                  [
+                    { key: 'ordersEnabled', ar: 'عروض وتحديثات المهام', en: 'Mission & Offer Updates' },
+                    { key: 'delaysEnabled', ar: 'إنذارات التأخير والمسار', en: 'Delay & Route Alerts' },
+                    { key: 'chatEnabled', ar: 'رسائل المحادثة', en: 'Order Chat' },
+                    { key: 'walletEnabled', ar: 'الأرباح والتسويات', en: 'Earnings & Payouts' },
+                    { key: 'supportEnabled', ar: 'ردود الدعم الفني', en: 'Support Replies' },
+                    { key: 'pushEnabled', ar: 'الإشعارات الفورية Push', en: 'Push Notifications' },
+                    { key: 'soundEnabled', ar: 'الصوت والاهتزاز', en: 'Alert Chime' },
+                  ] as Array<{ key: keyof NotificationPreferences; ar: string; en: string }>
+                ).map((item) => (
+                  <View
+                    key={item.key}
+                    style={{
+                      flexDirection: isAr ? 'row-reverse' : 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: 10,
+                      borderBottomWidth: 1,
+                      borderBottomColor: c.border,
                     }}
-                    style={[
-                      styles.chatBubble,
-                      {
-                        borderColor: !n.isRead ? c.gold : c.border,
-                        backgroundColor: !n.isRead ? 'rgba(212,175,55,0.12)' : c.panelAlt,
-                      },
-                    ]}
                   >
-                    <Text style={{ color: !n.isRead ? c.goldTextOnBg : c.ink, fontSize: 13, fontWeight: '700', textAlign: isAr ? 'right' : 'left' }}>
-                      {isAr ? n.titleAr : n.titleEn}
-                    </Text>
-                    <Text style={[styles.subText, { color: c.muted, marginTop: 2, textAlign: isAr ? 'right' : 'left' }]}>
-                      {isAr ? n.bodyAr : n.bodyEn}
-                    </Text>
-                  </Pressable>
-                ))
-              )}
-            </ScrollView>
+                    <Text style={{ fontSize: 13, fontWeight: '600', color: c.ink }}>{t(item.ar, item.en)}</Text>
+                    <Switch
+                      value={Boolean(notifPrefs[item.key])}
+                      trackColor={{ false: c.border, true: c.gold }}
+                      onValueChange={async (val) => {
+                        setNotifPrefs((prev) => ({ ...prev, [item.key]: val }));
+                        if (item.key === 'soundEnabled') {
+                          setSoundMuted(!val);
+                          await setDriverSoundMuted(!val);
+                        }
+                        await apiRequest('/api/notifications/preferences', {
+                          method: 'PUT',
+                          body: { [item.key]: val },
+                        }).catch(() => {});
+                      }}
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            ) : (
+              <>
+                <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginVertical: 8, flexWrap: 'wrap' }}>
+                  <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', gap: 4 }}>
+                    {(
+                      [
+                        { id: 'ALL', ar: 'الكل', en: 'All' },
+                        { id: 'ORDER', ar: 'المهام', en: 'Missions' },
+                        { id: 'DELAY', ar: 'التأخير', en: 'Delays' },
+                        { id: 'OTHER', ar: 'المالية/الدعم', en: 'Finance/KYC' },
+                      ] as const
+                    ).map((cat) => (
+                      <Pressable
+                        key={cat.id}
+                        onPress={() => setNotifCategory(cat.id)}
+                        style={{
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                          borderRadius: 8,
+                          backgroundColor: notifCategory === cat.id ? c.gold : c.panelAlt,
+                          borderWidth: 1,
+                          borderColor: c.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: notifCategory === cat.id ? '#101216' : c.muted }}>
+                          {t(cat.ar, cat.en)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  {notifications.some((n) => !n.isRead) ? (
+                    <Pressable
+                      onPress={async () => {
+                        await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
+                        setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+                      }}
+                    >
+                      <Text style={{ color: c.goldTextOnBg, fontSize: 11, fontWeight: '700' }}>
+                        {t('تعليم الكل كمقروء', 'Mark all read')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+                  {notifications.length === 0 ? (
+                    <View style={{ alignItems: 'center', paddingVertical: 36, gap: 8 }}>
+                      <Ionicons name="notifications-off-outline" size={30} color={c.muted} />
+                      <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد إشعارات جديدة حالياً.', 'No alerts right now.')}</Text>
+                    </View>
+                  ) : (
+                    notifications
+                      .filter((n) => {
+                        if (notifCategory === 'ALL') return true;
+                        const cat = String(n.category || n.type || '').toUpperCase();
+                        if (notifCategory === 'ORDER') return ['ORDER', 'DELIVERY', 'DISPATCH'].includes(cat);
+                        if (notifCategory === 'DELAY') return cat === 'DELAY' || String(n.type || '').includes('DELAY');
+                        return !['ORDER', 'DELIVERY', 'DISPATCH', 'DELAY'].includes(cat);
+                      })
+                      .slice(0, 25)
+                      .map((n) => (
+                        <Pressable
+                          key={n.id}
+                          onPress={async () => {
+                            if (!n.isRead) {
+                              await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
+                              setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
+                            }
+                            const route = String(n.targetRoute || '').toLowerCase();
+                            setNotifModalOpen(false);
+                            if (route.includes('support') || route.includes('ticket')) {
+                              setSupportModalOpen(true);
+                            } else if (route.includes('earning') || route.includes('wallet') || route.includes('settlement') || route.includes('finance')) {
+                              setTab('earnings');
+                            } else if (route.includes('kyc') || route.includes('account') || route.includes('security')) {
+                              setTab('account');
+                            } else if (route.includes('offer') || route.includes('radar')) {
+                              setTab('radar');
+                            } else if (n.orderId) {
+                              setTab('tasks');
+                            }
+                          }}
+                          style={[
+                            styles.chatBubble,
+                            {
+                              borderColor: !n.isRead ? c.gold : c.border,
+                              backgroundColor: !n.isRead ? 'rgba(212,175,55,0.12)' : c.panelAlt,
+                            },
+                          ]}
+                        >
+                          <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <Text style={{ flex: 1, color: !n.isRead ? c.goldTextOnBg : c.ink, fontSize: 13, fontWeight: '700', textAlign: isAr ? 'right' : 'left' }}>
+                              {isAr ? n.titleAr : n.titleEn}
+                            </Text>
+                            {n.severity && n.severity !== 'INFO' ? (
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: '#DC2626' }}>{n.severity}</Text>
+                            ) : null}
+                          </View>
+                          <Text style={[styles.subText, { color: c.muted, marginTop: 2, textAlign: isAr ? 'right' : 'left' }]}>
+                            {isAr ? n.bodyAr : n.bodyEn}
+                          </Text>
+                        </Pressable>
+                      ))
+                  )}
+                </ScrollView>
+              </>
+            )}
           </View>
         </View>
       </Modal>

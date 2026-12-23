@@ -35,6 +35,10 @@ import {
   verifyPassword,
 } from './authTokens.ts';
 import { dispatchSmsOtp, dispatchSmtpEmail, isSmsConfigured, isSmtpConfigured } from './externalProviders.ts';
+import {
+  dispatchDomainNotification,
+  resolveOrderPartyRecipients,
+} from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -566,6 +570,19 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
           status: 'OPEN',
         });
       }
+
+      await dispatchDomainNotification({
+        eventType: 'SECURITY_PASSWORD_RESET',
+        recipients: [{ userId: user.id }],
+        titleAr: 'طلب استعادة كلمة المرور',
+        titleEn: 'Password Reset Requested',
+        bodyAr: 'تم استلام طلب لإعادة تعيين كلمة المرور لحسابك في وِصَال. إذا لم تطلب ذلك يرجى مراجعة الأمان.',
+        bodyEn: 'A password reset request was submitted for your WESAL account.',
+        entityType: 'SECURITY',
+        targetRoute: '/profile',
+        idempotencyKey: `PW_RESET:${user.id}:${Math.floor(Date.now() / 60_000)}`,
+        actorRole: 'SYSTEM',
+      }).catch(() => {});
     }
 
     res.json({
@@ -695,9 +712,13 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
 
   // 4. Push notification token registration
   router.post('/notifications/push-token', requireAuth, async (req: AuthRequest, res) => {
-    const body = req.body as { appId?: string; token?: string; platform?: string };
+    const body = req.body as { appId?: string; token?: string; platform?: string; tokenType?: string };
     const appId = String(body.appId || 'wesal').trim().slice(0, 64);
     const token = String(body.token || '').trim();
+    const platform = String(body.platform || 'android').trim().slice(0, 24);
+    const tokenType = String(body.tokenType || (platform === 'web' ? 'webpush' : platform === 'ios' ? 'apns' : 'fcm'))
+      .trim()
+      .slice(0, 24);
     if (!token) {
       res.status(400).json({ error: 'Push token is required' });
       return;
@@ -709,12 +730,15 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         userId: req.authUser!.id,
         appId,
         token,
-        platform: String(body.platform || 'android').slice(0, 24),
+        platform,
+        tokenType,
+        isActive: true,
+        lastError: '',
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: [pushTokens.userId, pushTokens.appId],
-        set: { token, updatedAt: new Date() },
+        set: { token, platform, tokenType, isActive: true, lastError: '', updatedAt: new Date() },
       })
       .returning();
 
@@ -870,15 +894,32 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       })
       .returning();
 
-    // Target participant userIds strictly
-    const userIds: number[] = [];
-    const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
-    if (cust?.userId) userIds.push(cust.userId);
-    if (order.driverId) {
-      const [drv] = await db.select().from(drivers).where(eq(drivers.id, order.driverId)).limit(1);
-      if (drv?.userId) userIds.push(drv.userId);
+    // Target participant userIds strictly via centralized notification engine
+    const parties = await resolveOrderPartyRecipients(order);
+    const chatRecipients = [
+      ...(parties.customer && parties.customer.userId !== req.authUser!.id ? [parties.customer] : []),
+      ...(parties.driver && parties.driver.userId !== req.authUser!.id ? [parties.driver] : []),
+      ...parties.merchantStaff.filter((m) => m.userId !== req.authUser!.id),
+    ];
+
+    if (chatRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'CHAT_ORDER_MESSAGE',
+        recipients: chatRecipients,
+        titleAr: `رسالة جديدة على الطلب #${order.orderNumber}`,
+        titleEn: `New message on order #${order.orderNumber}`,
+        bodyAr: `${req.authUser!.fullName}: ${textMsg.slice(0, 140)}`,
+        bodyEn: `${req.authUser!.fullName}: ${textMsg.slice(0, 140)}`,
+        entityType: 'ORDER',
+        entityId: order.id,
+        targetRoute: `/orders/${order.id}`,
+        idempotencyKey: `CHAT_MSG:${created.id}`,
+        actorRole: req.authUser!.roleCode,
+        metadataJson: { orderId, messageId: created.id, senderRole: req.authUser!.roleCode },
+      }).catch(() => {});
     }
 
+    const userIds = chatRecipients.map((r) => r.userId);
     wsHub.broadcast(
       'order:message_created',
       { orderId, message: created, storeId: order.storeId },

@@ -361,7 +361,33 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             : `Delay Alert (${orderNo}): ${noteEn || 'Please expedite prep or notify customer'}`,
         );
       }
-      if (['order:created', 'order:status_changed', 'order:reassigned', 'catalog:updated', 'order:delay_alert', 'order:delay_alarm'].includes(eventName)) {
+      if (eventName === 'notification:read') {
+        const notificationId = Number(payload?.notificationId ?? 0);
+        const readAll = Boolean(payload?.readAll);
+        setNotifications((prev) =>
+          prev.map((n) => (readAll || (notificationId && n.id === notificationId) ? { ...n, isRead: true } : n)),
+        );
+        return;
+      }
+      if (eventName === 'notification:preferences_updated') {
+        if (typeof payload?.soundEnabled === 'boolean') {
+          setKdsSoundEnabled(payload.soundEnabled);
+        }
+        return;
+      }
+      if (
+        [
+          'order:created',
+          'order:status_changed',
+          'order:reassigned',
+          'catalog:updated',
+          'order:delay_alert',
+          'order:delay_alarm',
+          'notification:created',
+          'kyc:updated',
+          'settlement:updated',
+        ].includes(eventName)
+      ) {
         loadMerchantWorkspace();
       }
     });
@@ -846,6 +872,14 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             setTab('orders');
             const found = orders.find((o) => o.id === oid);
             if (found) void openChat(found);
+          }}
+          onNavigateNotification={(notif) => {
+            const route = String(notif.targetRoute || '').toLowerCase();
+            if (route.includes('kds')) setTab('kds');
+            else if (route.includes('document') || route.includes('kyc')) setTab('documents');
+            else if (route.includes('report') || route.includes('finance') || route.includes('settlement')) setTab('reports');
+            else if (route.includes('setting')) setTab('settings');
+            else setTab('orders');
           }}
         />
 

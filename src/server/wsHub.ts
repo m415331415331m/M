@@ -23,6 +23,8 @@ export interface WsBroadcastEvent {
     | 'dispatch:mode_changed'
     | 'dispatch:needs_attention'
     | 'notification:created'
+    | 'notification:read'
+    | 'notification:preferences_updated'
     | 'catalog:updated'
     | 'kyc:updated'
     | 'maintenance:updated'

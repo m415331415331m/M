@@ -274,12 +274,46 @@ export interface NotificationDto {
   bodyAr: string;
   bodyEn: string;
   type: string;
+  category?: string;
+  severity?: 'INFO' | 'WARNING' | 'URGENT' | 'CRITICAL' | string;
+  entityType?: string | null;
+  entityId?: number | null;
+  targetRoute?: string | null;
+  isMandatory?: boolean;
   isRead: boolean;
+  readAt?: string | null;
   createdAt: string;
   orderId?: number | null;
   orderNumber?: string | null;
   ticketId?: number | null;
   callParticipants?: CallParticipantDto[];
+}
+
+export interface NotificationPreferencesDto {
+  ordersEnabled: boolean;
+  delaysEnabled: boolean;
+  chatEnabled: boolean;
+  promotionsEnabled: boolean;
+  walletEnabled: boolean;
+  supportEnabled: boolean;
+  systemAlertsEnabled: boolean;
+  soundEnabled: boolean;
+  pushEnabled: boolean;
+}
+
+export interface NotificationsHealthDto {
+  outbox: {
+    pending: number;
+    sent: number;
+    failed: number;
+    blockedNoProvider: number;
+  };
+  providers: {
+    fcmConfigured: boolean;
+    apnsConfigured: boolean;
+    webPushConfigured: boolean;
+  };
+  activePushTokens: number;
 }
 
 export interface LivePresenceSummaryDto {

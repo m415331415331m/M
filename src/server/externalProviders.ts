@@ -1,6 +1,6 @@
 import net from 'node:net';
 import tls from 'node:tls';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { pushTokens } from '../db/schema.ts';
 
@@ -14,6 +14,21 @@ export function isSmtpConfigured(): boolean {
 
 export function isFcmConfigured(): boolean {
   return Boolean(process.env['FCM_SERVER_KEY']?.trim());
+}
+
+export function isApnsConfigured(): boolean {
+  return Boolean(
+    process.env['APNS_KEY_ID']?.trim() &&
+      process.env['APNS_TEAM_ID']?.trim() &&
+      process.env['APNS_PRIVATE_KEY']?.trim(),
+  );
+}
+
+export function isWebPushConfigured(): boolean {
+  return Boolean(
+    process.env['WEBPUSH_VAPID_PUBLIC_KEY']?.trim() &&
+      process.env['WEBPUSH_VAPID_PRIVATE_KEY']?.trim(),
+  );
 }
 
 export async function dispatchSmsOtp(params: {
@@ -208,27 +223,51 @@ export async function dispatchSmtpEmail(params: {
   }
 }
 
-export async function dispatchFcmPushToUsers(params: {
+export interface FcmPushDispatchDetail {
+  configured: boolean;
+  attemptedCount: number;
+  sentCount: number;
+  invalidTokens: string[];
+  transientFailure: boolean;
+  httpStatus?: number;
+  error?: string;
+}
+
+export async function dispatchFcmPushDetailed(params: {
   userIds: number[];
   title: string;
   body: string;
   data?: Record<string, string | number | boolean>;
-}): Promise<{ configured: boolean; sentCount: number }> {
+}): Promise<FcmPushDispatchDetail> {
   const fcmKey = process.env['FCM_SERVER_KEY']?.trim();
   const cleanIds = Array.from(new Set(params.userIds.filter((id) => Number.isInteger(id) && id > 0)));
   if (!fcmKey || cleanIds.length === 0) {
-    return { configured: Boolean(fcmKey), sentCount: 0 };
+    return {
+      configured: Boolean(fcmKey),
+      attemptedCount: 0,
+      sentCount: 0,
+      invalidTokens: [],
+      transientFailure: false,
+      error: fcmKey ? undefined : 'FCM_SERVER_KEY_NOT_CONFIGURED',
+    };
   }
 
   try {
     const tokenRows = await db
       .select({ token: pushTokens.token })
       .from(pushTokens)
-      .where(inArray(pushTokens.userId, cleanIds));
+      .where(and(inArray(pushTokens.userId, cleanIds), eq(pushTokens.isActive, true)));
 
     const registrationIds = Array.from(new Set(tokenRows.map((r) => r.token.trim()).filter(Boolean)));
     if (registrationIds.length === 0) {
-      return { configured: true, sentCount: 0 };
+      return {
+        configured: true,
+        attemptedCount: 0,
+        sentCount: 0,
+        invalidTokens: [],
+        transientFailure: false,
+        error: 'NO_ACTIVE_TOKENS',
+      };
     }
 
     const controller = new AbortController();
@@ -251,11 +290,80 @@ export async function dispatchFcmPushToUsers(params: {
         }),
         signal: controller.signal,
       });
-      return { configured: true, sentCount: res.ok ? registrationIds.length : 0 };
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        return {
+          configured: true,
+          attemptedCount: registrationIds.length,
+          sentCount: 0,
+          invalidTokens: [],
+          transientFailure: res.status >= 500 || res.status === 429,
+          httpStatus: res.status,
+          error: `FCM HTTP ${res.status}: ${text.slice(0, 160)}`,
+        };
+      }
+
+      const json = (await res.json().catch(() => ({}))) as {
+        results?: Array<{ message_id?: string; error?: string }>;
+      };
+      const results = Array.isArray(json.results) ? json.results : [];
+      const invalidTokens: string[] = [];
+      let sentCount = 0;
+
+      if (results.length > 0) {
+        results.forEach((item, idx) => {
+          const tok = registrationIds[idx];
+          if (item.message_id) {
+            sentCount += 1;
+          } else if (
+            item.error &&
+            ['NotRegistered', 'InvalidRegistration', 'MismatchSenderId'].includes(item.error) &&
+            tok
+          ) {
+            invalidTokens.push(tok);
+          }
+        });
+      } else {
+        sentCount = registrationIds.length;
+      }
+
+      if (invalidTokens.length > 0) {
+        await db
+          .update(pushTokens)
+          .set({ isActive: false, lastError: 'FCM_TOKEN_INVALID_OR_UNREGISTERED', updatedAt: new Date() })
+          .where(inArray(pushTokens.token, invalidTokens))
+          .catch(() => {});
+      }
+
+      return {
+        configured: true,
+        attemptedCount: registrationIds.length,
+        sentCount,
+        invalidTokens,
+        transientFailure: sentCount === 0 && invalidTokens.length === 0,
+      };
     } finally {
       clearTimeout(timer);
     }
-  } catch {
-    return { configured: true, sentCount: 0 };
+  } catch (err) {
+    return {
+      configured: true,
+      attemptedCount: 0,
+      sentCount: 0,
+      invalidTokens: [],
+      transientFailure: true,
+      error: (err as Error).message,
+    };
   }
+}
+
+export async function dispatchFcmPushToUsers(params: {
+  userIds: number[];
+  title: string;
+  body: string;
+  data?: Record<string, string | number | boolean>;
+}): Promise<{ configured: boolean; sentCount: number }> {
+  const detail = await dispatchFcmPushDetailed(params);
+  return { configured: detail.configured, sentCount: detail.sentCount };
 }

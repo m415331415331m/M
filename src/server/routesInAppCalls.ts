@@ -5,6 +5,7 @@ import { customers, drivers, merchants, orders, roles, stores, users } from '../
 import type { ActorRole } from '../core/orderEngine.ts';
 import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
 import { canUserAccessOrder } from './routesUploadsAndAuthExtra.ts';
+import { dispatchDomainNotification } from './notificationEngine.ts';
 import { wsHub, type WsBroadcastEvent } from './wsHub.ts';
 
 export interface ResolvedCallParticipant {
@@ -215,6 +216,26 @@ async function authorizeAndRelaySignal(
   }
 
   const delivered = wsHub.sendToUser(targetUserId, event, safePayload);
+  if (event === 'call:invite') {
+    await dispatchDomainNotification({
+      eventType: delivered ? 'CALL_INCOMING' : 'CALL_MISSED',
+      recipients: [{ userId: targetUserId }],
+      titleAr: delivered ? `مكالمة واردة للطلب #${order.orderNumber}` : `مكالمة فائتة للطلب #${order.orderNumber}`,
+      titleEn: delivered ? `Incoming Call — Order #${order.orderNumber}` : `Missed Call — Order #${order.orderNumber}`,
+      bodyAr: delivered
+        ? `يتصل بك ${senderUser.fullName} الآن (${mode === 'video' ? 'فيديو' : 'صوت'}) داخل التطبيق.`
+        : `حاول ${senderUser.fullName} الاتصال بك بخصوص الطلب #${order.orderNumber}.`,
+      bodyEn: delivered
+        ? `${senderUser.fullName} is calling (${mode}) in WESAL.`
+        : `${senderUser.fullName} tried to call you about order #${order.orderNumber}.`,
+      entityType: 'CALL',
+      entityId: order.id,
+      targetRoute: `/orders/${order.id}`,
+      idempotencyKey: `${delivered ? 'CALL_IN' : 'CALL_MISS'}:${callId}`,
+      actorRole: normalizedSenderRole,
+      skipWs: delivered,
+    }).catch(() => {});
+  }
   return { ok: true, status: 200, delivered };
 }
 

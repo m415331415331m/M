@@ -740,12 +740,24 @@ export const notifications = pgTable(
     bodyAr: text('body_ar').notNull(),
     bodyEn: text('body_en').notNull(),
     type: text('type').notNull().default('ORDER'),
+    category: text('category').notNull().default('ORDER'),
+    severity: text('severity').notNull().default('INFO'),
+    entityType: text('entity_type').default('ORDER'),
+    entityId: integer('entity_id'),
+    targetRoute: text('target_route').default(''),
+    idempotencyKey: text('idempotency_key').default(''),
+    actorRole: text('actor_role').default('SYSTEM'),
+    isMandatory: boolean('is_mandatory').notNull().default(false),
     isRead: boolean('is_read').notNull().default(false),
+    readAt: timestamp('read_at'),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().default({}),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     index('notifications_profile_idx').on(table.profileId),
     index('notifications_user_idx').on(table.userId),
+    index('notifications_unread_idx').on(table.userId, table.isRead),
+    index('notifications_idempotency_idx').on(table.userId, table.idempotencyKey),
   ],
 );
 
@@ -944,9 +956,58 @@ export const pushTokens = pgTable(
     appId: text('app_id').notNull(),
     token: text('token').notNull(),
     platform: text('platform').notNull().default('android'),
+    tokenType: text('token_type').notNull().default('fcm'),
+    isActive: boolean('is_active').notNull().default(true),
+    lastError: text('last_error').default(''),
+    lastUsedAt: timestamp('last_used_at'),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [uniqueIndex('push_tokens_user_app_idx').on(table.userId, table.appId)],
+);
+
+export const notificationPreferences = pgTable('notification_preferences', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  ordersEnabled: boolean('orders_enabled').notNull().default(true),
+  delaysEnabled: boolean('delays_enabled').notNull().default(true),
+  chatEnabled: boolean('chat_enabled').notNull().default(true),
+  promotionsEnabled: boolean('promotions_enabled').notNull().default(true),
+  walletEnabled: boolean('wallet_enabled').notNull().default(true),
+  supportEnabled: boolean('support_enabled').notNull().default(true),
+  systemAlertsEnabled: boolean('system_alerts_enabled').notNull().default(true),
+  soundEnabled: boolean('sound_enabled').notNull().default(true),
+  pushEnabled: boolean('push_enabled').notNull().default(true),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const notificationOutbox = pgTable(
+  'notification_outbox',
+  {
+    id: serial('id').primaryKey(),
+    notificationId: integer('notification_id').references(() => notifications.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    roleCode: text('role_code').notNull().default('CUSTOMER'),
+    channel: text('channel').notNull(),
+    eventType: text('event_type').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().default({}),
+    status: text('status').notNull().default('PENDING'),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at'),
+    lastError: text('last_error').default(''),
+    sentAt: timestamp('sent_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('notif_outbox_unique_idx').on(table.userId, table.channel, table.idempotencyKey),
+    index('notif_outbox_status_idx').on(table.status, table.nextRetryAt),
+  ],
 );
 
 export const uploads = pgTable(

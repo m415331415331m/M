@@ -698,13 +698,28 @@ export function CustomerWebsiteApp() {
         const extraMinutes = typeof payload?.extraMinutes === 'number' ? payload.extraMinutes : undefined;
         setDelayAlertBanner({ orderId, orderNumber, reason: msg, extraMinutes });
       }
+      if (eventName === 'notification:read') {
+        const notificationId = Number(payload?.notificationId ?? 0);
+        const readAll = Boolean(payload?.readAll);
+        setNotifications((prev) =>
+          prev.map((n) => (readAll || (notificationId && n.id === notificationId) ? { ...n, isRead: true } : n)),
+        );
+        return;
+      }
+      if (eventName === 'notification:preferences_updated') {
+        if (typeof payload?.soundEnabled === 'boolean') {
+          setSoundMuted(!payload.soundEnabled);
+        }
+        return;
+      }
       if (
         eventName === 'order:status_changed' ||
         eventName === 'driver:location_updated' ||
         eventName === 'order:reassigned' ||
         eventName === 'order:message_created' ||
         eventName === 'order:delay_alert' ||
-        eventName === 'order:delay_alarm'
+        eventName === 'order:delay_alarm' ||
+        eventName === 'notification:created'
       ) {
         if (user) {
           Promise.all([
@@ -1727,6 +1742,21 @@ export function CustomerWebsiteApp() {
           onOpenOrder={(orderId) => {
             setSelectedOrderId(orderId);
             navigate(`/orders/${orderId}`, 'order-detail');
+          }}
+          onNavigateNotification={(notif) => {
+            if (notif.orderId) {
+              setSelectedOrderId(notif.orderId);
+              navigate(`/orders/${notif.orderId}`, 'order-detail');
+              return;
+            }
+            const route = String(notif.targetRoute || '').toLowerCase();
+            if (route.includes('support') || route.includes('ticket')) {
+              navigate('/support', 'support');
+            } else if (route.includes('offer') || route.includes('promo')) {
+              navigate('/offers', 'offers');
+            } else {
+              navigate('/account', 'account');
+            }
           }}
           onStartCall={(target) => setOutgoingCall(target)}
         />
@@ -3680,10 +3710,17 @@ export function CustomerWebsiteApp() {
                 ) : (
                   <div className="space-y-2 max-h-56 overflow-y-auto">
                     {notifications.map((n) => (
-                      <div key={n.id} className="p-3 rounded-lg border border-stone-200 text-xs flex justify-between items-start gap-2">
-                        <div>
-                          <div className="font-semibold">{isAr ? n.titleAr : n.titleEn}</div>
-                          <div className="text-stone-600">{isAr ? n.bodyAr : n.bodyEn}</div>
+                      <div key={n.id} className="p-3 rounded-lg border border-stone-200 dark:border-stone-700 text-xs flex justify-between items-start gap-2">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {n.severity && n.severity !== 'INFO' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                                {n.severity}
+                              </span>
+                            )}
+                            <span className="font-semibold">{isAr ? n.titleAr : n.titleEn}</span>
+                          </div>
+                          <div className="text-stone-600 dark:text-stone-300">{isAr ? n.bodyAr : n.bodyEn}</div>
                         </div>
                         {!n.isRead && (
                           <button

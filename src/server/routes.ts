@@ -82,6 +82,19 @@ import { registerUploadsAndExtraAuthRoutes, canUserAccessOrder } from './routesU
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
 import { registerInAppCallRoutes, resolveOrderCallParticipants, type ResolvedCallParticipant } from './routesInAppCalls.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
+import {
+  dispatchDomainNotification,
+  getNotificationsHealthStats,
+  getUserNotificationPreferences,
+  markAllNotificationsReadSynced,
+  markNotificationReadSynced,
+  notifySystemErrorToAdmins,
+  resolveAdminRecipients,
+  resolveOrderPartyRecipients,
+  resolveStoreRecipients,
+  upsertUserNotificationPreferences,
+} from './notificationEngine.ts';
+import type { NotificationCategory, NotificationEventType } from '../core/notificationRules.ts';
 
 function parsePositiveId(raw: string | undefined): number | null {
   const num = Number(raw);
@@ -719,6 +732,53 @@ export function createApiRouter() {
           .insert(loginAttempts)
           .values({ email: identifierLower, ipAddress, success: false, reason: 'INVALID_PASSWORD' })
           .catch(() => {});
+
+        try {
+          const [lastSuccessForAlert] = await db
+            .select({ createdAt: loginAttempts.createdAt })
+            .from(loginAttempts)
+            .where(
+              and(
+                eq(loginAttempts.email, identifierLower),
+                eq(loginAttempts.success, true),
+                sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+              ),
+            )
+            .orderBy(desc(loginAttempts.createdAt))
+            .limit(1);
+
+          const alertConds = [
+            eq(loginAttempts.email, identifierLower),
+            eq(loginAttempts.success, false),
+            sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+          ];
+          if (lastSuccessForAlert?.createdAt) {
+            alertConds.push(gt(loginAttempts.createdAt, lastSuccessForAlert.createdAt));
+          }
+          const [failCountRow] = await db
+            .select({ cnt: sql<number>`count(*)::int` })
+            .from(loginAttempts)
+            .where(and(...alertConds));
+
+          if ((failCountRow?.cnt ?? 0) >= 5) {
+            await dispatchDomainNotification({
+              eventType: 'SECURITY_LOGIN_ALERT',
+              recipients: [{ userId: record.user.id }],
+              titleAr: 'تنبيه أمني: محاولات دخول فاشلة متكررة',
+              titleEn: 'Security Alert: Repeated Failed Sign-In Attempts',
+              bodyAr: `رصد النظام ${failCountRow?.cnt ?? 5} محاولات دخول فاشلة لحسابك خلال آخر 15 دقيقة من العنوان ${ipAddress || 'غير معروف'}.`,
+              bodyEn: `Detected ${failCountRow?.cnt ?? 5} failed sign-in attempts on your account in the last 15 minutes.`,
+              entityType: 'SECURITY',
+              entityId: record.user.id,
+              targetRoute: '/security',
+              idempotencyKey: `SEC_LOGIN_FAIL:${record.user.id}:${Math.floor(Date.now() / (15 * 60_000))}`,
+              actorRole: 'SYSTEM',
+            });
+          }
+        } catch {
+          // Do not mask 401 response if alert dispatch fails
+        }
+
         res.status(401).json({
           error: 'Invalid credentials or inactive account',
           errorAr: 'بيانات الدخول غير صحيحة أو الحساب موقوف',
@@ -1887,17 +1947,6 @@ export function createApiRouter() {
         netMerchantAmount: pricing.merchantNetAmount.toFixed(2),
       });
 
-      if (merchant.ownerUserId) {
-        await tx.insert(notifications).values({
-          userId: merchant.ownerUserId,
-          titleAr: `طلب جديد ${orderNumber}`,
-          titleEn: `New Order ${orderNumber}`,
-          bodyAr: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(0)} ${symAr} بانتظار المراجعة.`,
-          bodyEn: `New order worth ${pricing.totalAmount.toFixed(0)} ${currencyCode} awaiting acceptance.`,
-          type: 'ORDER',
-        });
-      }
-
       return insertedOrder;
     });
 
@@ -1914,12 +1963,25 @@ export function createApiRouter() {
       { storeId: store.id, userIds: [authUser.id] },
     );
 
-    if (merchant.ownerUserId) {
-      void dispatchFcmPushToUsers({
-        userIds: [merchant.ownerUserId],
-        title: `طلب جديد ${createdOrder.orderNumber}`,
-        body: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(0)} ${symAr} بانتظار المراجعة.`,
-        data: { type: 'ORDER', orderId: createdOrder.id },
+    const [storeStaffRecipients, adminRecipients] = await Promise.all([
+      resolveStoreRecipients(store.id),
+      resolveAdminRecipients(),
+    ]);
+    const orderCreatedRecipients = [...storeStaffRecipients, ...adminRecipients];
+    if (orderCreatedRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'ORDER_CREATED',
+        recipients: orderCreatedRecipients,
+        titleAr: `طلب جديد #${createdOrder.orderNumber}`,
+        titleEn: `New Order #${createdOrder.orderNumber}`,
+        bodyAr: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(0)} ${symAr} من ${store.nameAr} بانتظار المراجعة.`,
+        bodyEn: `New order worth ${pricing.totalAmount.toFixed(0)} ${currencyCode} at ${store.nameEn} awaiting acceptance.`,
+        entityType: 'ORDER',
+        entityId: createdOrder.id,
+        targetRoute: `/orders/${createdOrder.id}`,
+        idempotencyKey: `ORDER_CREATED:${createdOrder.id}`,
+        actorRole: 'CUSTOMER',
+        metadataJson: { orderId: createdOrder.id, orderNumber: createdOrder.orderNumber, storeId: store.id },
       }).catch(() => {});
     }
 
@@ -2128,6 +2190,28 @@ export function createApiRouter() {
       return resOrder;
     });
 
+    const parties = await resolveOrderPartyRecipients(order);
+    const cancelRecipients = [
+      ...parties.merchantStaff,
+      ...(parties.driver ? [parties.driver] : []),
+      ...(parties.customer ? [parties.customer] : []),
+    ];
+    if (cancelRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'ORDER_CANCELLED',
+        recipients: cancelRecipients,
+        titleAr: `تم إلغاء الطلب #${order.orderNumber}`,
+        titleEn: `Order Cancelled #${order.orderNumber}`,
+        bodyAr: `قام العميل بإلغاء الطلب #${order.orderNumber}.`,
+        bodyEn: `Order #${order.orderNumber} was cancelled by the customer.`,
+        entityType: 'ORDER',
+        entityId: order.id,
+        targetRoute: `/orders/${order.id}`,
+        idempotencyKey: `ORDER_CANCELLED:${order.id}`,
+        actorRole: 'CUSTOMER',
+      }).catch(() => {});
+    }
+
     wsHub.broadcast(
       'order:status_changed',
       {
@@ -2219,15 +2303,6 @@ export function createApiRouter() {
         note: `تعويض ضمان الموعد للطلب #${order.orderNumber} (تأخر ${guarantee.lateMinutes} دقيقة)`,
       });
 
-      await tx.insert(notifications).values({
-        userId: authUser.id,
-        titleAr: `تم إضافة تعويض ضمان الموعد — ${order.orderNumber}`,
-        titleEn: `On-Time Guarantee Credit — ${order.orderNumber}`,
-        bodyAr: `تم إيداع ${guarantee.compensationAmount} ${order.currencyCode} في محفظتك لتأخر التوصيل.`,
-        bodyEn: `${guarantee.compensationAmount} ${order.currencyCode} credited to your wallet for late delivery.`,
-        type: 'PROMO',
-      });
-
       return { alreadyClaimed: false as const, wallet: updatedW };
     });
 
@@ -2238,6 +2313,20 @@ export function createApiRouter() {
       });
       return;
     }
+
+    await dispatchDomainNotification({
+      eventType: 'WALLET_CREDITED',
+      recipients: [{ userId: authUser.id, roleCode: 'CUSTOMER' }],
+      titleAr: `تم إضافة تعويض ضمان الموعد — ${order.orderNumber}`,
+      titleEn: `On-Time Guarantee Credit — ${order.orderNumber}`,
+      bodyAr: `تم إيداع ${guarantee.compensationAmount} ${order.currencyCode} في محفظتك لتأخر التوصيل.`,
+      bodyEn: `${guarantee.compensationAmount} ${order.currencyCode} credited to your wallet for late delivery.`,
+      entityType: 'WALLET',
+      entityId: order.id,
+      targetRoute: '/wallet',
+      idempotencyKey: `GUARANTEE_CREDIT:${order.id}`,
+      actorRole: 'SYSTEM',
+    }).catch(() => {});
 
     await logAudit(
       authUser.id,
@@ -2320,17 +2409,32 @@ export function createApiRouter() {
   // 5. NOTIFICATIONS & SUPPORT (Shared Authenticated)
   // ---------------------------------------------------------------------------
   router.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
-    const list = await db
-      .select()
-      .from(notifications)
-      .where(eq(notifications.userId, req.authUser!.id))
-      .orderBy(desc(notifications.createdAt))
-      .limit(50);
+    const categoryFilter = String(req.query.category || '').trim().toUpperCase();
+    const limitParam = Math.max(10, Math.min(100, Number(req.query.limit) || 60));
 
-    // Extract real order numbers mentioned in notification text so replies & phone links connect directly
+    const whereConditions = [eq(notifications.userId, req.authUser!.id)];
+    if (categoryFilter && categoryFilter !== 'ALL') {
+      whereConditions.push(eq(notifications.category, categoryFilter as NotificationCategory));
+    }
+
+    const [list, unreadRow] = await Promise.all([
+      db
+        .select()
+        .from(notifications)
+        .where(and(...whereConditions))
+        .orderBy(desc(notifications.createdAt))
+        .limit(limitParam),
+      db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(notifications)
+        .where(and(eq(notifications.userId, req.authUser!.id), eq(notifications.isRead, false))),
+    ]);
+
     const orderNumRegex = /(?:WS|MW)-[A-Z0-9-]+/gi;
     const candidateNums = new Set<string>();
+    const directOrderIds = new Set<number>();
     for (const n of list) {
+      if (n.entityType === 'ORDER' && n.entityId) directOrderIds.add(n.entityId);
       const hay = `${n.titleEn} ${n.bodyEn} ${n.titleAr} ${n.bodyAr}`;
       const matches = hay.match(orderNumRegex);
       if (matches) {
@@ -2338,47 +2442,118 @@ export function createApiRouter() {
       }
     }
 
-    const orderMap = new Map<
-      string,
-      {
-        orderId: number;
-        orderNumber: string;
-        callParticipants: ResolvedCallParticipant[];
-      }
-    >();
+    const orderByNum = new Map<string, { orderId: number; orderNumber: string; callParticipants: ResolvedCallParticipant[] }>();
+    const orderById = new Map<number, { orderId: number; orderNumber: string; callParticipants: ResolvedCallParticipant[] }>();
 
-    if (candidateNums.size > 0) {
-      const matchedOrders = await db
-        .select()
-        .from(orders)
-        .where(inArray(orders.orderNumber, Array.from(candidateNums)));
+    if (candidateNums.size > 0 || directOrderIds.size > 0) {
+      const matchedOrders =
+        candidateNums.size > 0 && directOrderIds.size > 0
+          ? await db
+              .select()
+              .from(orders)
+              .where(sql`${inArray(orders.orderNumber, Array.from(candidateNums))} OR ${inArray(orders.id, Array.from(directOrderIds))}`)
+          : candidateNums.size > 0
+            ? await db.select().from(orders).where(inArray(orders.orderNumber, Array.from(candidateNums)))
+            : await db.select().from(orders).where(inArray(orders.id, Array.from(directOrderIds)));
 
       for (const ord of matchedOrders) {
         const allowed = await canUserAccessOrder(req.authUser!, ord);
         if (!allowed) continue;
-
         const callParticipants = await resolveOrderCallParticipants(ord, req.authUser!.id);
-        orderMap.set(ord.orderNumber.toUpperCase(), {
-          orderId: ord.id,
-          orderNumber: ord.orderNumber,
-          callParticipants,
-        });
+        const info = { orderId: ord.id, orderNumber: ord.orderNumber, callParticipants };
+        orderByNum.set(ord.orderNumber.toUpperCase(), info);
+        orderById.set(ord.id, info);
       }
     }
 
     const enriched = list.map((n) => {
       const hay = `${n.titleEn} ${n.bodyEn} ${n.titleAr} ${n.bodyAr}`;
       const match = hay.match(orderNumRegex)?.[0]?.toUpperCase();
-      const linked = match ? orderMap.get(match) : undefined;
+      const linked = (n.entityType === 'ORDER' && n.entityId ? orderById.get(n.entityId) : undefined) ?? (match ? orderByNum.get(match) : undefined);
       return {
         ...n,
-        orderId: linked?.orderId ?? null,
+        orderId: linked?.orderId ?? (n.entityType === 'ORDER' ? n.entityId : null),
         orderNumber: linked?.orderNumber ?? null,
         callParticipants: linked?.callParticipants ?? [],
       };
     });
 
-    res.json({ notifications: enriched });
+    res.json({ notifications: enriched, unreadCount: unreadRow[0]?.cnt ?? 0 });
+  });
+
+  router.get('/notifications/preferences', requireAuth, async (req: AuthRequest, res) => {
+    const preferences = await getUserNotificationPreferences(req.authUser!.id);
+    res.json({ preferences });
+  });
+
+  router.put('/notifications/preferences', requireAuth, async (req: AuthRequest, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const patch: Record<string, boolean> = {};
+    for (const k of [
+      'ordersEnabled',
+      'delaysEnabled',
+      'chatEnabled',
+      'promotionsEnabled',
+      'walletEnabled',
+      'supportEnabled',
+      'systemAlertsEnabled',
+      'soundEnabled',
+      'pushEnabled',
+    ]) {
+      if (typeof body[k] === 'boolean') patch[k] = body[k] as boolean;
+    }
+    const preferences = await upsertUserNotificationPreferences(req.authUser!.id, patch);
+    res.json({ preferences });
+  });
+
+  router.get('/admin/notifications/health', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const stats = await getNotificationsHealthStats();
+    res.json(stats);
+  });
+
+  router.post('/admin/notifications/broadcast', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = (req.body || {}) as {
+      titleAr?: string;
+      titleEn?: string;
+      bodyAr?: string;
+      bodyEn?: string;
+      eventType?: string;
+      roleFilter?: string;
+    };
+    const titleAr = String(body.titleAr || '').trim();
+    const bodyAr = String(body.bodyAr || '').trim();
+    if (!titleAr || !bodyAr) {
+      res.status(400).json({ error: 'titleAr and bodyAr are required', errorAr: 'العنوان والمحتوى مطلوبان' });
+      return;
+    }
+    const eventType: NotificationEventType =
+      body.eventType === 'PROMO_OFFER_ANNOUNCED' ? 'PROMO_OFFER_ANNOUNCED' : 'SYSTEM_BROADCAST';
+
+    const userRows = await db
+      .select({ userId: users.id, roleCode: roles.code })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(eq(users.isActive, true));
+
+    const roleFilter = String(body.roleFilter || 'ALL').trim().toUpperCase();
+    const recipients = userRows
+      .filter((u) => roleFilter === 'ALL' || u.roleCode === roleFilter)
+      .map((u) => ({ userId: u.userId, roleCode: u.roleCode }));
+
+    const result = await dispatchDomainNotification({
+      eventType,
+      recipients,
+      titleAr,
+      titleEn: String(body.titleEn || titleAr).trim(),
+      bodyAr,
+      bodyEn: String(body.bodyEn || bodyAr).trim(),
+      entityType: eventType === 'PROMO_OFFER_ANNOUNCED' ? 'PROMOTION' : 'SYSTEM',
+      targetRoute: eventType === 'PROMO_OFFER_ANNOUNCED' ? '/offers' : '/notifications',
+      idempotencyKey: `BROADCAST:${Date.now()}`,
+      actorRole: req.authUser!.roleCode,
+    });
+
+    res.status(201).json({ ok: true, result });
   });
 
   router.post('/notifications/:id/read', requireAuth, async (req: AuthRequest, res) => {
@@ -2387,10 +2562,11 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Invalid notification ID' });
       return;
     }
-    await db
-      .update(notifications)
-      .set({ isRead: true })
-      .where(and(eq(notifications.id, id), eq(notifications.userId, req.authUser!.id)));
+    const updated = await markNotificationReadSynced(req.authUser!.id, id);
+    if (!updated) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
     res.json({ ok: true });
   });
 
@@ -2411,71 +2587,61 @@ export function createApiRouter() {
       return;
     }
 
-    await db.update(notifications).set({ isRead: true }).where(eq(notifications.id, id));
+    await markNotificationReadSynced(req.authUser!.id, id);
 
     const hay = `${notif.titleEn} ${notif.bodyEn} ${notif.titleAr} ${notif.bodyAr}`;
     const orderNum = hay.match(/(?:WS|MW)-[A-Z0-9-]+/i)?.[0]?.toUpperCase();
-    if (orderNum) {
-      const [ord] = await db.select().from(orders).where(eq(orders.orderNumber, orderNum)).limit(1);
-      if (ord && (await canUserAccessOrder(req.authUser!, ord))) {
-        const [createdMsg] = await db
-          .insert(orderMessages)
-          .values({
-            orderId: ord.id,
-            senderUserId: req.authUser!.id,
-            senderName: req.authUser!.fullName,
-            senderRole: req.authUser!.roleCode,
-            message: message.slice(0, 1000),
-          })
-          .returning();
+    const orderMatch = notif.entityType === 'ORDER' && notif.entityId
+      ? (await db.select().from(orders).where(eq(orders.id, notif.entityId)).limit(1))[0]
+      : orderNum
+        ? (await db.select().from(orders).where(eq(orders.orderNumber, orderNum)).limit(1))[0]
+        : undefined;
 
-        const targetUserIds: number[] = [];
-        const [cust] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, ord.customerId)).limit(1);
-        if (cust?.userId && cust.userId !== req.authUser!.id) targetUserIds.push(cust.userId);
-        if (ord.driverId) {
-          const [drv] = await db.select({ userId: drivers.userId }).from(drivers).where(eq(drivers.id, ord.driverId)).limit(1);
-          if (drv?.userId && drv.userId !== req.authUser!.id) targetUserIds.push(drv.userId);
-        }
-        if (ord.storeId) {
-          const [st] = await db.select({ merchantId: stores.merchantId }).from(stores).where(eq(stores.id, ord.storeId)).limit(1);
-          if (st?.merchantId) {
-            const [m] = await db.select({ ownerUserId: merchants.ownerUserId }).from(merchants).where(eq(merchants.id, st.merchantId)).limit(1);
-            if (m?.ownerUserId && m.ownerUserId !== req.authUser!.id) targetUserIds.push(m.ownerUserId);
-          }
-        }
+    if (orderMatch && (await canUserAccessOrder(req.authUser!, orderMatch))) {
+      const [createdMsg] = await db
+        .insert(orderMessages)
+        .values({
+          orderId: orderMatch.id,
+          senderUserId: req.authUser!.id,
+          senderName: req.authUser!.fullName,
+          senderRole: req.authUser!.roleCode,
+          message: message.slice(0, 1000),
+        })
+        .returning();
 
-        const uniqueTargets = Array.from(new Set(targetUserIds));
-        if (uniqueTargets.length > 0) {
-          await db.insert(notifications).values(
-            uniqueTargets.map((uid) => ({
-              userId: uid,
-              titleAr: `رد جديد على الطلب ${ord.orderNumber}`,
-              titleEn: `New reply on order ${ord.orderNumber}`,
-              bodyAr: `${req.authUser!.fullName}: ${message.slice(0, 180)}`,
-              bodyEn: `${req.authUser!.fullName}: ${message.slice(0, 180)}`,
-              type: 'MESSAGE',
-            })),
-          );
-          void dispatchFcmPushToUsers({
-            userIds: uniqueTargets,
-            title: `رد على الطلب ${ord.orderNumber}`,
-            body: `${req.authUser!.fullName}: ${message.slice(0, 140)}`,
-            data: { orderId: String(ord.id), orderNumber: ord.orderNumber, type: 'MESSAGE' },
-          });
-        }
+      const parties = await resolveOrderPartyRecipients(orderMatch);
+      const chatRecipients = [
+        ...(parties.customer && parties.customer.userId !== req.authUser!.id ? [parties.customer] : []),
+        ...(parties.driver && parties.driver.userId !== req.authUser!.id ? [parties.driver] : []),
+        ...parties.merchantStaff.filter((m) => m.userId !== req.authUser!.id),
+      ];
 
-        wsHub.broadcast(
-          'order:message_created',
-          { orderId: ord.id, orderNumber: ord.orderNumber, message: createdMsg },
-          { storeId: ord.storeId, driverId: ord.driverId, userIds: uniqueTargets },
-        );
-
-        res.status(201).json({ ok: true, mode: 'order_message', orderId: ord.id, orderNumber: ord.orderNumber, message: createdMsg });
-        return;
+      if (chatRecipients.length > 0) {
+        await dispatchDomainNotification({
+          eventType: 'CHAT_ORDER_MESSAGE',
+          recipients: chatRecipients,
+          titleAr: `رد جديد على الطلب ${orderMatch.orderNumber}`,
+          titleEn: `New reply on order ${orderMatch.orderNumber}`,
+          bodyAr: `${req.authUser!.fullName}: ${message.slice(0, 180)}`,
+          bodyEn: `${req.authUser!.fullName}: ${message.slice(0, 180)}`,
+          entityType: 'ORDER',
+          entityId: orderMatch.id,
+          targetRoute: `/orders/${orderMatch.id}`,
+          idempotencyKey: `NOTIF_CHAT_REPLY:${createdMsg.id}`,
+          actorRole: req.authUser!.roleCode,
+        });
       }
+
+      wsHub.broadcast(
+        'order:message_created',
+        { orderId: orderMatch.id, orderNumber: orderMatch.orderNumber, message: createdMsg },
+        { storeId: orderMatch.storeId, driverId: orderMatch.driverId, userIds: chatRecipients.map((r) => r.userId) },
+      );
+
+      res.status(201).json({ ok: true, mode: 'order_message', orderId: orderMatch.id, orderNumber: orderMatch.orderNumber, message: createdMsg });
+      return;
     }
 
-    // Fallback: create a real tracked support ticket linked to this notification reply
     const [ticket] = await db
       .insert(supportTickets)
       .values({
@@ -2489,17 +2655,29 @@ export function createApiRouter() {
       })
       .returning();
 
-    wsHub.broadcast('notification:created', { type: 'TICKET_REPLY', ticketId: ticket.id });
+    const admins = await resolveAdminRecipients();
+    if (admins.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'SUPPORT_TICKET_CREATED',
+        recipients: admins,
+        titleAr: `رد دعم جديد #${ticket.id}`,
+        titleEn: `New Support Reply #${ticket.id}`,
+        bodyAr: `${req.authUser!.fullName}: ${message.slice(0, 140)}`,
+        bodyEn: `${req.authUser!.fullName}: ${message.slice(0, 140)}`,
+        entityType: 'SUPPORT',
+        entityId: ticket.id,
+        targetRoute: '/support',
+        idempotencyKey: `TICKET_REPLY_CREATED:${ticket.id}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+    }
+
     res.status(201).json({ ok: true, mode: 'support_ticket', ticket });
   });
 
   router.post('/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
-    const updated = await db
-      .update(notifications)
-      .set({ isRead: true })
-      .where(and(eq(notifications.userId, req.authUser!.id), eq(notifications.isRead, false)))
-      .returning({ id: notifications.id });
-    res.json({ ok: true, updatedCount: updated.length });
+    const updatedCount = await markAllNotificationsReadSynced(req.authUser!.id);
+    res.json({ ok: true, updatedCount });
   });
 
   router.get('/support/tickets', requireAuth, async (req: AuthRequest, res) => {
@@ -2585,6 +2763,24 @@ export function createApiRouter() {
         status: 'OPEN',
       })
       .returning();
+
+    const admins = await resolveAdminRecipients();
+    if (admins.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'SUPPORT_TICKET_CREATED',
+        recipients: admins,
+        titleAr: `تذكرة دعم فني جديدة #${ticket.id}`,
+        titleEn: `New Support Ticket #${ticket.id}`,
+        bodyAr: `${authUser.fullName}: ${subject}`,
+        bodyEn: `${authUser.fullName}: ${subject}`,
+        entityType: 'SUPPORT',
+        entityId: ticket.id,
+        targetRoute: '/support',
+        idempotencyKey: `SUPPORT_TICKET:${ticket.id}`,
+        actorRole: authUser.roleCode,
+      }).catch(() => {});
+    }
+
     res.status(201).json({ ticket });
   });
 
@@ -2831,6 +3027,29 @@ export function createApiRouter() {
         detailsJson: updates as Record<string, unknown>,
       });
 
+      if (typeof body.isOpen === 'boolean' || typeof body.isTemporarilyClosed === 'boolean') {
+        const [storeStaffRecipients, adminRecipients] = await Promise.all([
+          resolveStoreRecipients(updated.id),
+          resolveAdminRecipients(),
+        ]);
+        const isClosed = !updated.isOpen || updated.isTemporarilyClosed;
+        await dispatchDomainNotification({
+          eventType: 'STORE_AVAILABILITY_ALERT',
+          recipients: [...storeStaffRecipients, ...adminRecipients],
+          titleAr: isClosed ? `إغلاق مؤقت للمتجر: ${updated.nameAr}` : `عودة فتح المتجر: ${updated.nameAr}`,
+          titleEn: isClosed ? `Store Closed: ${updated.nameEn}` : `Store Opened: ${updated.nameEn}`,
+          bodyAr: isClosed
+            ? `أصبح المتجر ${updated.nameAr} غير متاح للطلبات حالياً.${updated.closureReason ? ` (${updated.closureReason})` : ''}`
+            : `أصبح المتجر ${updated.nameAr} متاحاً لاستقبال الطلبات.`,
+          bodyEn: isClosed ? `Store ${updated.nameEn} is currently closed for orders.` : `Store ${updated.nameEn} is now open for orders.`,
+          entityType: 'STORE',
+          entityId: updated.id,
+          targetRoute: '/merchant/store',
+          idempotencyKey: `STORE_AVAIL:${updated.id}:${isClosed ? 'CLOSED' : 'OPEN'}:${Math.floor(Date.now() / 60_000)}`,
+          actorRole: req.authUser!.roleCode,
+        }).catch(() => {});
+      }
+
       wsHub.broadcast('catalog:updated', { storeId: updated.id }, { publicEvent: true });
       res.json({ store: updated });
     },
@@ -3023,6 +3242,24 @@ export function createApiRouter() {
       if (typeof body.isAvailable === 'boolean') updates.isAvailable = body.isAvailable;
 
       const [updated] = await db.update(products).set(updates).where(eq(products.id, productId)).returning();
+      if (updated.stockQty <= 0 || !updated.isAvailable) {
+        const recipients = await resolveStoreRecipients(updated.storeId);
+        if (recipients.length > 0) {
+          await dispatchDomainNotification({
+            eventType: 'STORE_PRODUCT_ALERT',
+            recipients,
+            titleAr: `تنبيه مخزون المنتج: ${updated.nameAr}`,
+            titleEn: `Product Stock Alert: ${updated.nameEn}`,
+            bodyAr: updated.stockQty <= 0 ? `نفد مخزون المنتج ${updated.nameAr} بالكامل.` : `تم تعطيل توفر المنتج ${updated.nameAr}.`,
+            bodyEn: updated.stockQty <= 0 ? `${updated.nameEn} is out of stock.` : `${updated.nameEn} marked unavailable.`,
+            entityType: 'PRODUCT',
+            entityId: updated.id,
+            targetRoute: '/merchant/catalog',
+            idempotencyKey: `PROD_ALERT:${updated.id}:${updated.stockQty}:${updated.isAvailable}`,
+            actorRole: req.authUser!.roleCode,
+          }).catch(() => {});
+        }
+      }
       wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
       res.json({ product: updated });
     },
@@ -3272,17 +3509,6 @@ export function createApiRouter() {
         note: options.note,
       });
 
-      if (cust?.userId) {
-        await tx.insert(notifications).values({
-          userId: cust.userId,
-          titleAr: `تحديث الطلب ${order.orderNumber}`,
-          titleEn: `Order Update ${order.orderNumber}`,
-          bodyAr: options.note,
-          bodyEn: options.note,
-          type: 'ORDER',
-        });
-      }
-
       return updatedRows;
     });
 
@@ -3291,15 +3517,42 @@ export function createApiRouter() {
       dispatchOffer = await dispatchOrderToNextDriver(order.id);
     }
 
-    const [custUserRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, order.customerId)).limit(1);
-    if (custUserRow?.userId) {
-      void dispatchFcmPushToUsers({
-        userIds: [custUserRow.userId],
-        title: `تحديث الطلب ${updated.orderNumber}`,
-        body: options.note,
-        data: { type: 'ORDER', orderId: updated.id, status: updated.status },
+    const [parties, adminRecipients] = await Promise.all([
+      resolveOrderPartyRecipients(updated),
+      resolveAdminRecipients(),
+    ]);
+    const statusEvent: NotificationEventType =
+      targetStatus === 'ACCEPTED'
+        ? 'ORDER_ACCEPTED'
+        : targetStatus === 'PREPARING'
+          ? 'ORDER_PREPARING'
+          : targetStatus === 'READY_FOR_PICKUP'
+            ? 'ORDER_READY'
+            : targetStatus === 'REJECTED'
+              ? 'ORDER_REJECTED'
+              : 'ORDER_ACCEPTED';
+
+    const notifRecipients = [
+      ...(parties.customer ? [parties.customer] : []),
+      ...(targetStatus === 'ACCEPTED' || targetStatus === 'READY_FOR_PICKUP' || targetStatus === 'REJECTED' ? adminRecipients : []),
+    ];
+
+    if (notifRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: statusEvent,
+        recipients: notifRecipients,
+        titleAr: `تحديث الطلب #${updated.orderNumber}`,
+        titleEn: `Order Update #${updated.orderNumber}`,
+        bodyAr: options.note,
+        bodyEn: options.note,
+        entityType: 'ORDER',
+        entityId: updated.id,
+        targetRoute: `/orders/${updated.id}`,
+        idempotencyKey: `ORDER_STATUS:${updated.id}:${targetStatus}`,
+        actorRole: req.authUser!.roleCode,
       }).catch(() => {});
     }
+
     wsHub.broadcast(
       'order:status_changed',
       {
@@ -3308,7 +3561,7 @@ export function createApiRouter() {
         storeId: updated.storeId,
         status: updated.status,
       },
-      { storeId: updated.storeId, userIds: custUserRow?.userId ? [custUserRow.userId] : [] },
+      { storeId: updated.storeId, userIds: parties.customer?.userId ? [parties.customer.userId] : [] },
     );
 
     res.json({ order: updated, dispatchOffer });
@@ -3683,6 +3936,33 @@ export function createApiRouter() {
         void dispatchWaitingOrdersForZone(updated.zoneId).catch(() => {});
       }
 
+      const activeOnWay = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'ON_THE_WAY')))
+        .limit(3);
+      for (const ord of activeOnWay) {
+        const distKm = calculateDistanceKm({ lat, lng }, { lat: ord.deliveryLat, lng: ord.deliveryLng });
+        if (distKm <= 0.4) {
+          const [cust] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, ord.customerId)).limit(1);
+          if (cust?.userId) {
+            await dispatchDomainNotification({
+              eventType: 'DRIVER_NEARBY',
+              recipients: [{ userId: cust.userId, roleCode: 'CUSTOMER' }],
+              titleAr: `المندوب قريب من موقعك — #${ord.orderNumber}`,
+              titleEn: `Courier Approaching — #${ord.orderNumber}`,
+              bodyAr: `اقترب المندوب من عنوان التسليم (${Math.round(distKm * 1000)} متر تقريباً).`,
+              bodyEn: `Your courier is about ${Math.round(distKm * 1000)}m away from your dropoff location.`,
+              entityType: 'ORDER',
+              entityId: ord.id,
+              targetRoute: `/orders/${ord.id}`,
+              idempotencyKey: `DRIVER_NEARBY:${ord.id}`,
+              actorRole: 'DRIVER',
+            }).catch(() => {});
+          }
+        }
+      }
+
       res.json({ driver: updated, accuracyMeters });
     },
   );
@@ -3897,18 +4177,6 @@ export function createApiRouter() {
           note: `تم قبول مهمة التوصيل من المندوب ${req.authUser!.fullName}`,
         });
 
-        const [cust] = await tx.select().from(customers).where(eq(customers.id, updatedOrder.customerId)).limit(1);
-        if (cust?.userId) {
-          await tx.insert(notifications).values({
-            userId: cust.userId,
-            titleAr: 'تم تعيين المندوب لطلبك',
-            titleEn: 'Driver Assigned',
-            bodyAr: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${updatedOrder.orderNumber}.`,
-            bodyEn: `Driver ${req.authUser!.fullName} is heading to pick up order ${updatedOrder.orderNumber}.`,
-            type: 'DELIVERY',
-          });
-        }
-
         return { order: updatedOrder, cancelledSiblings };
       }).catch((err: Error) => {
         if (err.message === 'ORDER_ALREADY_CLAIMED') {
@@ -3925,13 +4193,24 @@ export function createApiRouter() {
         return;
       }
 
-      const [custRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, result.order.customerId)).limit(1);
-      if (custRow?.userId) {
-        void dispatchFcmPushToUsers({
-          userIds: [custRow.userId],
-          title: 'تم تعيين المندوب لطلبك',
-          body: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${result.order.orderNumber}.`,
-          data: { type: 'DELIVERY', orderId: result.order.id },
+      const parties = await resolveOrderPartyRecipients(result.order);
+      const notifyRecipients = [
+        ...(parties.customer ? [parties.customer] : []),
+        ...parties.merchantStaff,
+      ];
+      if (notifyRecipients.length > 0) {
+        await dispatchDomainNotification({
+          eventType: 'DRIVER_DIRECT_ASSIGNED',
+          recipients: notifyRecipients,
+          titleAr: `تم تعيين المندوب للطلب #${result.order.orderNumber}`,
+          titleEn: `Driver Assigned — #${result.order.orderNumber}`,
+          bodyAr: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${result.order.orderNumber}.`,
+          bodyEn: `Driver ${req.authUser!.fullName} is heading to pick up order ${result.order.orderNumber}.`,
+          entityType: 'ORDER',
+          entityId: result.order.id,
+          targetRoute: `/orders/${result.order.id}`,
+          idempotencyKey: `DRIVER_ASSIGNED:${result.order.id}:${drv.id}`,
+          actorRole: 'DRIVER',
         }).catch(() => {});
       }
       wsHub.broadcast(
@@ -3946,7 +4225,7 @@ export function createApiRouter() {
         {
           storeId: result.order.storeId,
           driverId: drv.id,
-          userIds: custRow?.userId ? [custRow.userId] : [],
+          userIds: parties.customer?.userId ? [parties.customer.userId] : [],
         },
       );
       if (Array.isArray(result.cancelledSiblings)) {
@@ -4052,23 +4331,19 @@ export function createApiRouter() {
 
       const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
       if (cust?.userId) {
-        await db.insert(notifications).values({
-          userId: cust.userId,
+        await dispatchDomainNotification({
+          eventType: milestone === 'ARRIVED_AT_CUSTOMER' ? 'DRIVER_NEARBY' : 'DRIVER_PICKED_UP',
+          recipients: [{ userId: cust.userId, roleCode: 'CUSTOMER' }],
           titleAr: milestone === 'ARRIVED_AT_CUSTOMER' ? `المندوب وصل لموقعك — ${order.orderNumber}` : `المندوب وصل للمتجر — ${order.orderNumber}`,
           titleEn: milestone === 'ARRIVED_AT_CUSTOMER' ? `Courier Arrived — ${order.orderNumber}` : `Courier at Store — ${order.orderNumber}`,
           bodyAr: noteText,
           bodyEn: milestone === 'ARRIVED_AT_CUSTOMER' ? 'Your courier has arrived at your dropoff location.' : 'Your courier arrived at the store for pickup.',
-          type: 'DELIVERY',
+          entityType: 'ORDER',
+          entityId: order.id,
+          targetRoute: `/orders/${order.id}`,
+          idempotencyKey: `MILESTONE:${order.id}:${milestone}`,
+          actorRole: 'DRIVER',
         });
-      }
-
-      if (cust?.userId) {
-        void dispatchFcmPushToUsers({
-          userIds: [cust.userId],
-          title: milestone === 'ARRIVED_AT_CUSTOMER' ? `المندوب وصل لموقعك — ${order.orderNumber}` : `المندوب وصل للمتجر — ${order.orderNumber}`,
-          body: noteText,
-          data: { type: 'DELIVERY', orderId: order.id, milestone },
-        }).catch(() => {});
       }
 
       wsHub.broadcast(
@@ -4230,18 +4505,6 @@ export function createApiRouter() {
           note: body.proofNote?.trim() || `تم تحديث حالة التوصيل إلى ${targetStatus}`,
         });
 
-        const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
-        if (cust?.userId) {
-          await tx.insert(notifications).values({
-            userId: cust.userId,
-            titleAr: `تحديث حالة التوصيل — ${order.orderNumber}`,
-            titleEn: `Delivery Update — ${order.orderNumber}`,
-            bodyAr: `أصبحت حالة طلبك الآن: ${targetStatus}`,
-            bodyEn: `Your order status is now: ${targetStatus}`,
-            type: 'DELIVERY',
-          });
-        }
-
         return { conflict: false as const, order: rows[0] };
       });
 
@@ -4254,15 +4517,50 @@ export function createApiRouter() {
       }
 
       const updated = txResult.order;
-      const [custAfter] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
-      if (custAfter?.userId) {
-        void dispatchFcmPushToUsers({
-          userIds: [custAfter.userId],
-          title: `تحديث حالة التوصيل — ${updated.orderNumber}`,
-          body: `أصبحت حالة طلبك الآن: ${updated.status}`,
-          data: { type: 'DELIVERY', orderId: updated.id, status: updated.status },
-        }).catch(() => {});
+      const [parties, adminRecipients] = await Promise.all([
+        resolveOrderPartyRecipients(updated),
+        resolveAdminRecipients(),
+      ]);
+      const statusEvent: NotificationEventType =
+        updated.status === 'PICKED_UP'
+          ? 'DRIVER_PICKED_UP'
+          : updated.status === 'ON_THE_WAY'
+            ? 'DRIVER_ON_THE_WAY'
+            : updated.status === 'DELIVERED'
+              ? 'ORDER_DELIVERED'
+              : 'ORDER_DELIVERY_FAILED';
+
+      const statusRecipients = [
+        ...(parties.customer ? [parties.customer] : []),
+        ...parties.merchantStaff,
+        ...(parties.driver ? [parties.driver] : []),
+        ...(updated.status === 'DELIVERED' || updated.status === 'FAILED' ? adminRecipients : []),
+      ];
+
+      if (statusRecipients.length > 0) {
+        await dispatchDomainNotification({
+          eventType: statusEvent,
+          recipients: statusRecipients,
+          titleAr: `تحديث حالة التوصيل — ${updated.orderNumber}`,
+          titleEn: `Delivery Update — ${updated.orderNumber}`,
+          bodyAr:
+            updated.status === 'DELIVERED'
+              ? `تم تسليم الطلب #${updated.orderNumber} بنجاح!`
+              : updated.status === 'ON_THE_WAY'
+                ? `المندوب في الطريق إليك بالطلب #${updated.orderNumber}.`
+                : `أصبحت حالة طلبك الآن: ${updated.status}`,
+          bodyEn:
+            updated.status === 'DELIVERED'
+              ? `Order #${updated.orderNumber} has been delivered!`
+              : `Your order status is now: ${updated.status}`,
+          entityType: 'ORDER',
+          entityId: updated.id,
+          targetRoute: `/orders/${updated.id}`,
+          idempotencyKey: `DRV_STATUS:${updated.id}:${updated.status}`,
+          actorRole: 'DRIVER',
+        });
       }
+
       wsHub.broadcast(
         'order:status_changed',
         {
@@ -4275,7 +4573,7 @@ export function createApiRouter() {
         {
           storeId: updated.storeId,
           driverId: drv.id,
-          userIds: custAfter?.userId ? [custAfter.userId] : [],
+          userIds: parties.customer?.userId ? [parties.customer.userId] : [],
         },
       );
 
@@ -4731,8 +5029,9 @@ export function createApiRouter() {
         .returning();
 
       if (updated?.ownerUserId) {
-        await db.insert(notifications).values({
-          userId: updated.ownerUserId,
+        await dispatchDomainNotification({
+          eventType: 'MERCHANT_VERIFICATION_STATUS',
+          recipients: [{ userId: updated.ownerUserId, roleCode: 'MERCHANT' }],
           titleAr: `تحديث اعتماد المتجر: ${status === 'APPROVED' ? 'مقبول' : 'مرفوض'}`,
           titleEn: `Merchant Verification Status: ${status}`,
           bodyAr:
@@ -4743,7 +5042,11 @@ export function createApiRouter() {
             status === 'APPROVED'
               ? 'Your store has been approved on WESAL and is now live for orders.'
               : 'Your store verification was rejected. Please review KYC documents.',
-          type: 'KYC',
+          entityType: 'KYC',
+          entityId: merchantId,
+          targetRoute: '/documents',
+          idempotencyKey: `MERCH_VERIFY:${merchantId}:${status}`,
+          actorRole: req.authUser!.roleCode,
         });
       }
 
@@ -4778,8 +5081,9 @@ export function createApiRouter() {
         .returning();
 
       if (updated?.userId) {
-        await db.insert(notifications).values({
-          userId: updated.userId,
+        await dispatchDomainNotification({
+          eventType: 'DRIVER_VERIFICATION_STATUS',
+          recipients: [{ userId: updated.userId, roleCode: 'DRIVER' }],
           titleAr: `تحديث حالة اعتماد المندوب: ${status}`,
           titleEn: `Courier Account Status: ${status}`,
           bodyAr:
@@ -4790,7 +5094,11 @@ export function createApiRouter() {
             status === 'APPROVED'
               ? 'Your courier account is approved. You can now go online and accept delivery tasks.'
               : `Your courier account status is now (${status}). Please review KYC requirements.`,
-          type: 'KYC',
+          entityType: 'KYC',
+          entityId: driverId,
+          targetRoute: '/documents',
+          idempotencyKey: `DRV_VERIFY:${driverId}:${status}`,
+          actorRole: req.authUser!.roleCode,
         });
       }
 
@@ -4824,6 +5132,29 @@ export function createApiRouter() {
         initiatedByUserId: req.authUser!.id,
         initiatedByRole: req.authUser!.roleCode,
       });
+
+      const parties = await resolveOrderPartyRecipients({ ...order, driverId: driverId ?? order.driverId });
+      const reassignRecipients = [
+        ...(parties.customer ? [parties.customer] : []),
+        ...(parties.driver ? [parties.driver] : []),
+        ...parties.merchantStaff,
+      ];
+      if (reassignRecipients.length > 0) {
+        await dispatchDomainNotification({
+          eventType: 'DRIVER_REASSIGNED',
+          recipients: reassignRecipients,
+          titleAr: `إعادة توجيه المندوب للطلب #${order.orderNumber}`,
+          titleEn: `Courier Reassigned — #${order.orderNumber}`,
+          bodyAr: `قامت الإدارة بتحديث توجيه المندوب للطلب #${order.orderNumber}.`,
+          bodyEn: `Operations updated driver dispatch for order #${order.orderNumber}.`,
+          entityType: 'ORDER',
+          entityId: orderId,
+          targetRoute: `/orders/${orderId}`,
+          idempotencyKey: `REASSIGN:${orderId}:${driverId ?? 'AUTO'}:${Date.now()}`,
+          actorRole: req.authUser!.roleCode,
+        }).catch(() => {});
+      }
+
       await logAudit(
         req.authUser!.id,
         'ORDER_DISPATCH_REASSIGNED',
@@ -5170,6 +5501,12 @@ export function createApiRouter() {
         message: String(err.message || 'Internal server error').slice(0, 500),
         userId: req.authUser?.id ?? null,
       });
+      void notifySystemErrorToAdmins({
+        route: req.originalUrl.slice(0, 250),
+        method: req.method,
+        statusCode: 500,
+        message: String(err.message || 'Internal server error').slice(0, 500),
+      }).catch(() => {});
     } catch {
       // ignore error logging failure
     }
