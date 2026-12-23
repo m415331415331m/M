@@ -292,7 +292,9 @@ jobs:
 
           if [ "$HAS_RELEASE_SECRETS" = "true" ]; then
             echo "Signing WESAL-Customer.apk & WESAL-Customer.aab with Release Keystore..."
-            echo "$KS_B64" | base64 --decode > release.keystore
+            trap 'rm -f release.keystore' EXIT
+            printf '%s' "$KS_B64" | tr -d ' \t\r\n' | base64 --decode > release.keystore
+            test -s release.keystore
             cp "$APK_PATH" raw-customer.apk
             cp "$AAB_PATH" WESAL-Customer.aab
 
@@ -716,7 +718,9 @@ jobs:
 
           if [ "$HAS_RELEASE_SECRETS" = "true" ]; then
             echo "Signing WESAL-Driver.apk & WESAL-Driver.aab with Release Keystore..."
-            echo "$KS_B64" | base64 --decode > release.keystore
+            trap 'rm -f release.keystore' EXIT
+            printf '%s' "$KS_B64" | tr -d ' \t\r\n' | base64 --decode > release.keystore
+            test -s release.keystore
             cp "$APK_PATH" raw-driver.apk
             cp "$AAB_PATH" WESAL-Driver.aab
 
