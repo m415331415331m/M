@@ -150,6 +150,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Pre-build signing secrets gate (Customer Android — fail fast before building)
+        env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
+          KS_B64: ${{ secrets.WESAL_CUSTOMER_KEYSTORE_BASE64 || secrets.WESAL_KEYSTORE_BASE64 || secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.WESAL_CUSTOMER_KEYSTORE_PASSWORD || secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.WESAL_CUSTOMER_KEY_ALIAS || secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WESAL_CUSTOMER_KEY_PASSWORD || secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${KS_B64:-}" ] && MISSING="$MISSING WESAL_KEYSTORE_BASE64"
+          [ -z "${KS_PASS:-}" ] && MISSING="$MISSING WESAL_KEYSTORE_PASSWORD"
+          [ -z "${KEY_ALIAS:-}" ] && MISSING="$MISSING WESAL_KEY_ALIAS"
+          [ -z "${KEY_PASS:-}" ] && echo "Note: WESAL_KEY_PASSWORD not separately set; keystore password will be used."
+          if [ -n "$MISSING" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
+              echo "::error::[BLOCKED_EXTERNAL] Missing Customer Android production signing secrets:$MISSING. Aborting early before Gradle build to avoid wasted CI minutes. (Use build_profile=development for DEV-DEBUG inspection builds.)"
+              exit 1
+            else
+              echo "::warning::[DEV-DEBUG MODE] Missing Customer Android release secrets:$MISSING. Proceeding strictly as DEV-DEBUG (never tagged Production)."
+            fi
+          else
+            echo "Customer Android signing secrets present (values never logged)."
+          fi
+
       - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
@@ -296,7 +321,21 @@ jobs:
               echo "ERROR: APK certificate is still Android Debug! Refusing Production tag."
               exit 1
             fi
-            jarsigner -verify -verbose -certs WESAL-Customer.aab | head -n 40
+            AAB_VERIFY_OUT=$(jarsigner -verify -verbose -certs WESAL-Customer.aab 2>&1)
+            echo "$AAB_VERIFY_OUT" | grep -E "jar verified\.|Signed by|CN=|Digest algorithm|Signature algorithm" | head -n 40 || true
+            if ! echo "$AAB_VERIFY_OUT" | grep -qi "jar verified\."; then
+              echo "ERROR: WESAL-Customer.aab failed independent jarsigner verification!"
+              exit 1
+            fi
+            if echo "$AAB_VERIFY_OUT" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: WESAL-Customer.aab is signed with Android Debug! Refusing Production release."
+              exit 1
+            fi
+            if command -v bundletool >/dev/null 2>&1; then
+              bundletool validate --bundle=WESAL-Customer.aab
+            else
+              echo "Note: bundletool not installed on runner; skipping optional bundletool validate/build-apks smoke check."
+            fi
 
             APK_SIZE=$(wc -c < WESAL-Customer.apk)
             AAB_SIZE=$(wc -c < WESAL-Customer.aab)
@@ -353,6 +392,31 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Pre-build Apple signing secrets gate (Customer iOS — fail fast before Xcode build)
+        env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
+          IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${IOS_CERT_B64:-}" ] && MISSING="$MISSING IOS_CERTIFICATE_BASE64"
+          [ -z "${IOS_CERT_PASS:-}" ] && MISSING="$MISSING IOS_CERTIFICATE_PASSWORD"
+          [ -z "${IOS_PROFILE_B64:-}" ] && MISSING="$MISSING IOS_PROVISION_PROFILE_BASE64"
+          [ -z "${IOS_TEAM_ID:-}" ] && MISSING="$MISSING IOS_TEAM_ID"
+          if [ -n "$MISSING" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
+              echo "::error::[BLOCKED_EXTERNAL] Missing Customer iOS Apple signing secrets:$MISSING. Aborting early before pod install / xcodebuild to avoid wasted macOS runner minutes. (Use build_profile=development for DEV-UNSIGNED diagnostics.)"
+              exit 1
+            else
+              echo "::warning::[DEV-UNSIGNED MODE] Missing Customer iOS Apple secrets:$MISSING. Proceeding strictly as DEV-UNSIGNED (never tagged Production or TestFlight-ready)."
+            fi
+          else
+            echo "Customer iOS Apple signing secrets present (values never logged)."
+          fi
 
       - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
@@ -510,6 +574,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Pre-build signing secrets gate (Driver Android — fail fast before building)
+        env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
+          KS_B64: ${{ secrets.WESAL_DRIVER_KEYSTORE_BASE64 || secrets.WESAL_KEYSTORE_BASE64 || secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.WESAL_DRIVER_KEYSTORE_PASSWORD || secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.WESAL_DRIVER_KEY_ALIAS || secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WESAL_DRIVER_KEY_PASSWORD || secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${KS_B64:-}" ] && MISSING="$MISSING WESAL_KEYSTORE_BASE64"
+          [ -z "${KS_PASS:-}" ] && MISSING="$MISSING WESAL_KEYSTORE_PASSWORD"
+          [ -z "${KEY_ALIAS:-}" ] && MISSING="$MISSING WESAL_KEY_ALIAS"
+          [ -z "${KEY_PASS:-}" ] && echo "Note: WESAL_KEY_PASSWORD not separately set; keystore password will be used."
+          if [ -n "$MISSING" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
+              echo "::error::[BLOCKED_EXTERNAL] Missing Driver Android production signing secrets:$MISSING. Aborting early before Gradle build to avoid wasted CI minutes. (Use build_profile=development for DEV-DEBUG inspection builds.)"
+              exit 1
+            else
+              echo "::warning::[DEV-DEBUG MODE] Missing Driver Android release secrets:$MISSING. Proceeding strictly as DEV-DEBUG (never tagged Production)."
+            fi
+          else
+            echo "Driver Android signing secrets present (values never logged)."
+          fi
+
       - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5
         with:
@@ -655,7 +744,21 @@ jobs:
               echo "ERROR: APK certificate is still Android Debug! Refusing Production tag."
               exit 1
             fi
-            jarsigner -verify -verbose -certs WESAL-Driver.aab | head -n 40
+            AAB_VERIFY_OUT=$(jarsigner -verify -verbose -certs WESAL-Driver.aab 2>&1)
+            echo "$AAB_VERIFY_OUT" | grep -E "jar verified\.|Signed by|CN=|Digest algorithm|Signature algorithm" | head -n 40 || true
+            if ! echo "$AAB_VERIFY_OUT" | grep -qi "jar verified\."; then
+              echo "ERROR: WESAL-Driver.aab failed independent jarsigner verification!"
+              exit 1
+            fi
+            if echo "$AAB_VERIFY_OUT" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: WESAL-Driver.aab is signed with Android Debug! Refusing Production release."
+              exit 1
+            fi
+            if command -v bundletool >/dev/null 2>&1; then
+              bundletool validate --bundle=WESAL-Driver.aab
+            else
+              echo "Note: bundletool not installed on runner; skipping optional bundletool validate/build-apks smoke check."
+            fi
 
             APK_SIZE=$(wc -c < WESAL-Driver.apk)
             AAB_SIZE=$(wc -c < WESAL-Driver.aab)
@@ -713,6 +816,31 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Pre-build Apple signing secrets gate (Driver iOS — fail fast before Xcode build)
+        env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
+          IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_B64: ${{ secrets.IOS_DRIVER_PROVISION_PROFILE_BASE64 || secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${IOS_CERT_B64:-}" ] && MISSING="$MISSING IOS_CERTIFICATE_BASE64"
+          [ -z "${IOS_CERT_PASS:-}" ] && MISSING="$MISSING IOS_CERTIFICATE_PASSWORD"
+          [ -z "${IOS_PROFILE_B64:-}" ] && MISSING="$MISSING IOS_DRIVER_PROVISION_PROFILE_BASE64"
+          [ -z "${IOS_TEAM_ID:-}" ] && MISSING="$MISSING IOS_TEAM_ID"
+          if [ -n "$MISSING" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
+              echo "::error::[BLOCKED_EXTERNAL] Missing Driver iOS Apple signing secrets:$MISSING. Aborting early before pod install / xcodebuild to avoid wasted macOS runner minutes. (Use build_profile=development for DEV-UNSIGNED diagnostics.)"
+              exit 1
+            else
+              echo "::warning::[DEV-UNSIGNED MODE] Missing Driver iOS Apple secrets:$MISSING. Proceeding strictly as DEV-UNSIGNED (never tagged Production or TestFlight-ready)."
+            fi
+          else
+            echo "Driver iOS Apple signing secrets present (values never logged)."
+          fi
 
       - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v5

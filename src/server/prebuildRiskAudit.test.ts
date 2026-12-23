@@ -131,8 +131,13 @@ test('Pre-Build Risk Audit: Release workflow enforces strict production vs devel
   assert.match(wf, /DEV-DEBUG/);
   assert.match(wf, /DEV-UNSIGNED/);
   assert.match(wf, /jarsigner\s+-verify/);
+  assert.match(wf, /jar verified\\\./);
+  assert.match(wf, /bundletool validate --bundle=WESAL-Customer\.aab/);
+  assert.match(wf, /bundletool validate --bundle=WESAL-Driver\.aab/);
   assert.match(wf, /apksigner["']?\s+verify/);
   assert.match(wf, /ci-verify-android-fonts\.mjs/);
+  // Fast-fail pre-build secrets gates on all 4 mobile jobs
+  assert.equal((wf.match(/Pre-build (?:Apple )?signing secrets gate/g) || []).length, 4);
   // Serialized driver iOS after customer iOS to avoid concurrent macOS runner cancellation
   assert.match(wf, /needs:\s*\[verify-core-and-web,\s*build-customer-ios\]/);
 });
