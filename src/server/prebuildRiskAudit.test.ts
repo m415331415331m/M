@@ -137,6 +137,153 @@ test('Pre-Build Risk Audit: Release workflow enforces strict production vs devel
   assert.match(wf, /needs:\s*\[verify-core-and-web,\s*build-customer-ios\]/);
 });
 
+test('Pre-Build Risk Audit: Release workflow forbids env.* in job-level if, validates needs/outputs/DAG, and restricts PR permissions', () => {
+  const wf = fs.readFileSync(path.join(repoRoot, '.github/workflows/mawasil-release.yml'), 'utf8');
+  const lines = wf.split(/\r?\n/);
+
+  // Top-level permissions must be read-only (PR least privilege)
+  assert.match(wf, /^permissions:\s*\n\s+contents:\s*read\b/m);
+  // Only publish-release may request contents: write
+  const writePermMatches = wf.match(/contents:\s*write/g) || [];
+  assert.equal(writePermMatches.length, 1, 'Only publish-release should have contents: write');
+
+  // Parse jobs block (indentation 2 = job ID, indentation 4 = job keys, indentation 6 = outputs/steps)
+  let inJobs = false;
+  let currentJob = '';
+  let inOutputs = false;
+  let inSteps = false;
+  const jobs = new Map<
+    string,
+    {
+      needs: string[];
+      ifExpr: string;
+      outputs: Map<string, string>;
+      stepIds: Set<string>;
+      stepEnvs: string[];
+      hasContentsWrite: boolean;
+    }
+  >();
+
+  for (const line of lines) {
+    if (/^jobs:\s*$/.test(line)) {
+      inJobs = true;
+      continue;
+    }
+    if (!inJobs) continue;
+    if (/^\S/.test(line)) break;
+
+    const jobMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch) {
+      currentJob = jobMatch[1];
+      assert.equal(jobs.has(currentJob), false, `Duplicate job ID: ${currentJob}`);
+      jobs.set(currentJob, {
+        needs: [],
+        ifExpr: '',
+        outputs: new Map(),
+        stepIds: new Set(),
+        stepEnvs: [],
+        hasContentsWrite: false,
+      });
+      inOutputs = false;
+      inSteps = false;
+      continue;
+    }
+    if (!currentJob) continue;
+    const job = jobs.get(currentJob)!;
+
+    if (/^    outputs:\s*$/.test(line)) {
+      inOutputs = true;
+      inSteps = false;
+      continue;
+    }
+    if (/^    steps:\s*$/.test(line)) {
+      inSteps = true;
+      inOutputs = false;
+      continue;
+    }
+    if (/^    [A-Za-z0-9_-]+:/.test(line)) {
+      inOutputs = false;
+      inSteps = false;
+    }
+
+    const needsInline = line.match(/^    needs:\s*\[([^\]]+)\]/);
+    const needsSingle = line.match(/^    needs:\s*([A-Za-z0-9_-]+)\s*$/);
+    if (needsInline) {
+      job.needs = needsInline[1].split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (needsSingle) {
+      job.needs = [needsSingle[1].trim()];
+    }
+
+    const jobIf = line.match(/^    if:\s*(.+)$/);
+    if (jobIf) {
+      job.ifExpr = jobIf[1].trim();
+      assert.doesNotMatch(job.ifExpr, /\benv\./, `Job "${currentJob}" must NOT reference env.* in job-level if:`);
+      assert.doesNotMatch(job.ifExpr, /\bsecrets\./, `Job "${currentJob}" must NOT reference secrets.* in job-level if:`);
+      assert.doesNotMatch(job.ifExpr, /\bsteps\./, `Job "${currentJob}" must NOT reference steps.* in job-level if:`);
+    }
+
+    if (/^\s{6}contents:\s*write\b/.test(line)) {
+      job.hasContentsWrite = true;
+    }
+
+    if (inOutputs) {
+      const outMatch = line.match(/^      ([A-Za-z0-9_-]+):\s*(.+)$/);
+      if (outMatch) job.outputs.set(outMatch[1], outMatch[2].trim());
+    }
+    if (inSteps) {
+      const idMatch = line.match(/^        id:\s*([A-Za-z0-9_-]+)\s*$/);
+      if (idMatch) job.stepIds.add(idMatch[1]);
+      if (line.includes('needs.')) job.stepEnvs.push(line.trim());
+    }
+  }
+
+  // Validate needs existence, outputs mapping, step ID refs, permissions & DAG cycles
+  for (const [id, job] of jobs.entries()) {
+    if (job.hasContentsWrite) {
+      assert.equal(id, 'publish-release', `Unexpected contents: write on job ${id}`);
+    }
+    for (const dep of job.needs) {
+      assert.ok(jobs.has(dep), `Job "${id}" depends on unknown job "${dep}"`);
+    }
+    for (const [outName, outExpr] of job.outputs.entries()) {
+      const stepRef = outExpr.match(/steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)/);
+      if (stepRef) {
+        assert.ok(
+          job.stepIds.has(stepRef[1]),
+          `Job "${id}" output "${outName}" references missing step id "${stepRef[1]}"`,
+        );
+      }
+    }
+    const allNeedsRefs = [job.ifExpr, ...job.stepEnvs].join('\n');
+    const outRefRx = /needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)/g;
+    let m;
+    while ((m = outRefRx.exec(allNeedsRefs)) !== null) {
+      const [, targetJob, targetOutput] = m;
+      assert.ok(job.needs.includes(targetJob), `Job "${id}" references needs.${targetJob} without declaring it in needs:`);
+      assert.ok(
+        jobs.get(targetJob)?.outputs.has(targetOutput),
+        `Job "${id}" references missing output "${targetOutput}" on job "${targetJob}"`,
+      );
+    }
+  }
+
+  // Cycle detection (DFS)
+  const state = new Map<string, number>();
+  function visit(id: string) {
+    const s = state.get(id) ?? 0;
+    if (s === 1) throw new Error(`Circular dependency detected involving job "${id}"`);
+    if (s === 2) return;
+    state.set(id, 1);
+    for (const dep of jobs.get(id)?.needs ?? []) visit(dep);
+    state.set(id, 2);
+  }
+  for (const id of jobs.keys()) visit(id);
+
+  const pubIf = jobs.get('publish-release')?.ifExpr ?? '';
+  assert.match(pubIf, /needs\.verify-core-and-web\.outputs\.build_profile == 'production'/);
+  assert.match(pubIf, /github\.event_name != 'pull_request'/);
+});
+
 function buildMinimalValidTtf(familyName: string, totalSizeBytes = 12288): Buffer {
   // Build a minimal SFNT TrueType font containing `name` and `glyf` tables
   const buf = Buffer.alloc(totalSizeBytes, 0);

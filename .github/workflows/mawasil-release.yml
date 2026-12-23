@@ -23,7 +23,7 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   NODE_OPTIONS: '--max-old-space-size=4096'
@@ -34,7 +34,34 @@ jobs:
   verify-core-and-web:
     name: Verify Code, Size Budget (<250MB), Tests & Package WESAL-Web-Production
     runs-on: ubuntu-latest
+    outputs:
+      build_profile: ${{ steps.resolve_profile.outputs.build_profile }}
     steps:
+      - name: Resolve and validate build profile
+        id: resolve_profile
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PROFILE: ${{ inputs.build_profile }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            PROFILE="development"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_PROFILE:-}" ]; then
+            PROFILE="$INPUT_PROFILE"
+          else
+            PROFILE="production"
+          fi
+          case "$PROFILE" in
+            production|development) ;;
+            *)
+              echo "::error::Invalid build_profile '$PROFILE'. Expected 'production' or 'development'."
+              exit 1
+              ;;
+          esac
+          echo "Resolved WESAL build_profile=$PROFILE (event=$EVENT_NAME)"
+          echo "build_profile=$PROFILE" >> "$GITHUB_OUTPUT"
+          echo "WESAL_BUILD_PROFILE=$PROFILE" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@v5
 
@@ -73,7 +100,7 @@ jobs:
             echo ""
             echo "- Commit: \`${{ github.sha }}\`"
             echo "- Ref: \`${{ github.ref }}\`"
-            echo "- Build Profile: \`${{ env.WESAL_BUILD_PROFILE }}\`"
+            echo "- Build Profile: \`${{ steps.resolve_profile.outputs.build_profile }}\`"
             echo "- Date (UTC): \`$(date -u '+%Y-%m-%d %H:%M:%SZ')\`"
             echo ""
             echo "## TypeScript & Production Web Build"
@@ -206,10 +233,11 @@ jobs:
       - name: Sign, Verify Resources/Fonts & Enforce <250MB + Strict Production Signing Gate (Customer)
         id: verify_cust
         env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
           KS_B64: ${{ secrets.WESAL_CUSTOMER_KEYSTORE_BASE64 || secrets.WESAL_KEYSTORE_BASE64 || secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.WESAL_CUSTOMER_KEYSTORE_PASSWORD || secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KS_PASS: ${{ secrets.WESAL_CUSTOMER_KEYSTORE_PASSWORD || secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
           KEY_ALIAS: ${{ secrets.WESAL_CUSTOMER_KEY_ALIAS || secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.WESAL_CUSTOMER_KEY_PASSWORD || secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+          KEY_PASS: ${{ secrets.WESAL_CUSTOMER_KEY_PASSWORD || secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
           set -euo pipefail
           APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
@@ -288,7 +316,7 @@ jobs:
             test "$AAB_SIZE" -lt 262144000
             echo "signing_verified=false" >> "$GITHUB_OUTPUT"
 
-            if [ "${{ env.WESAL_BUILD_PROFILE }}" = "production" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
               echo "::error::[BLOCKED — RELEASE KEYSTORE SECRETS MISSING] Production build requires WESAL_KEYSTORE_BASE64, WESAL_KEYSTORE_PASSWORD, WESAL_KEY_ALIAS, WESAL_KEY_PASSWORD. Debug-signed builds cannot ship as Production."
               exit 1
             fi
@@ -387,6 +415,7 @@ jobs:
           EXPO_NO_TELEMETRY: '1'
           EX_DEV_CLIENT_NETWORK_INSPECTOR: 'false'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -448,7 +477,7 @@ jobs:
             unzip -tq WESAL-Customer-iOS-DEV-UNSIGNED.ipa
             echo "signing_verified=false" >> "$GITHUB_OUTPUT"
 
-            if [ "${{ env.WESAL_BUILD_PROFILE }}" = "production" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
               echo "::error::[BLOCKED — APPLE SIGNING SECRETS MISSING] Cannot mark WESAL-Customer-iOS.ipa as Production without IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISION_PROFILE_BASE64, IOS_TEAM_ID."
               exit 1
             fi
@@ -564,10 +593,11 @@ jobs:
       - name: Sign, Verify Resources/Fonts & Enforce <250MB + Strict Production Signing Gate (Driver)
         id: verify_drv
         env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
           KS_B64: ${{ secrets.WESAL_DRIVER_KEYSTORE_BASE64 || secrets.WESAL_KEYSTORE_BASE64 || secrets.MAWASIL_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.WESAL_DRIVER_KEYSTORE_PASSWORD || secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
+          KS_PASS: ${{ secrets.WESAL_DRIVER_KEYSTORE_PASSWORD || secrets.WESAL_KEYSTORE_PASSWORD || secrets.MAWASIL_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASS }}
           KEY_ALIAS: ${{ secrets.WESAL_DRIVER_KEY_ALIAS || secrets.WESAL_KEY_ALIAS || secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.WESAL_DRIVER_KEY_PASSWORD || secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
+          KEY_PASS: ${{ secrets.WESAL_DRIVER_KEY_PASSWORD || secrets.WESAL_KEY_PASSWORD || secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
           set -euo pipefail
           APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
@@ -645,7 +675,7 @@ jobs:
             test "$AAB_SIZE" -lt 262144000
             echo "signing_verified=false" >> "$GITHUB_OUTPUT"
 
-            if [ "${{ env.WESAL_BUILD_PROFILE }}" = "production" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
               echo "::error::[BLOCKED — RELEASE KEYSTORE SECRETS MISSING] Production build requires WESAL_KEYSTORE_BASE64, WESAL_KEYSTORE_PASSWORD, WESAL_KEY_ALIAS, WESAL_KEY_PASSWORD. Debug-signed builds cannot ship as Production."
               exit 1
             fi
@@ -745,6 +775,7 @@ jobs:
           EXPO_NO_TELEMETRY: '1'
           EX_DEV_CLIENT_NETWORK_INSPECTOR: 'false'
           EXPO_PUBLIC_API_URL: ${{ secrets.WESAL_API_URL || secrets.MAWASIL_API_URL || env.WESAL_DEFAULT_API_URL }}
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_DRIVER_PROVISION_PROFILE_BASE64 || secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -806,7 +837,7 @@ jobs:
             unzip -tq WESAL-Driver-iOS-DEV-UNSIGNED.ipa
             echo "signing_verified=false" >> "$GITHUB_OUTPUT"
 
-            if [ "${{ env.WESAL_BUILD_PROFILE }}" = "production" ]; then
+            if [ "${BUILD_PROFILE:-production}" = "production" ]; then
               echo "::error::[BLOCKED — APPLE SIGNING SECRETS MISSING] Cannot mark WESAL-Driver-iOS.ipa as Production without IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_DRIVER_PROVISION_PROFILE_BASE64, IOS_TEAM_ID."
               exit 1
             fi
@@ -879,7 +910,9 @@ jobs:
 
   publish-release:
     name: Publish وِصَال | WESAL — Stable Release
-    if: ${{ env.WESAL_BUILD_PROFILE == 'production' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-customer-android.outputs.signing_verified == 'true' && needs.build-customer-ios.result == 'success' && needs.build-customer-ios.outputs.signing_verified == 'true' && needs.build-driver-android.result == 'success' && needs.build-driver-android.outputs.signing_verified == 'true' && needs.build-driver-ios.result == 'success' && needs.build-driver-ios.outputs.signing_verified == 'true' && needs.build-windows-desktop.result == 'success' }}
+    permissions:
+      contents: write
+    if: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-customer-android.outputs.signing_verified == 'true' && needs.build-customer-ios.result == 'success' && needs.build-customer-ios.outputs.signing_verified == 'true' && needs.build-driver-android.result == 'success' && needs.build-driver-android.outputs.signing_verified == 'true' && needs.build-driver-ios.result == 'success' && needs.build-driver-ios.outputs.signing_verified == 'true' && needs.build-windows-desktop.result == 'success' }}
     needs: [verify-core-and-web, build-customer-android, build-customer-ios, build-driver-android, build-driver-ios, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:

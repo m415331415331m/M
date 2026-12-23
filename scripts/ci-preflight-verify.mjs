@@ -317,6 +317,15 @@ if (wfText.includes('\t')) {
   fail('Workflow Formatting', '.github/workflows/mawasil-release.yml contains tab characters');
 } else if (/continue-on-error:\s*true/i.test(wfText)) {
   fail('Workflow Failure Honesty', '.github/workflows/mawasil-release.yml contains continue-on-error: true (hides build failures)');
+} else if (/^    if:.*\b(env|secrets|steps)\./m.test(wfText)) {
+  fail('Workflow Job-If Context', '.github/workflows/mawasil-release.yml uses unsupported env/secrets/steps context in a job-level if:');
+} else if (!/^permissions:\s*\n\s+contents:\s*read\b/m.test(wfText)) {
+  fail('Workflow PR Permissions', 'Top-level permissions must be contents: read (grant contents: write only on publish-release)');
+} else if (
+  !wfText.includes("needs.verify-core-and-web.outputs.build_profile == 'production'") ||
+  !wfText.includes('build_profile: ${{ steps.resolve_profile.outputs.build_profile }}')
+) {
+  fail('Workflow Build Profile Output', 'publish-release must read build_profile from verify-core-and-web outputs');
 } else if ((wfText.match(/actions\/cache@v4/g) || []).length < 2) {
   fail('Workflow Cache', 'Expected Gradle actions/cache@v4 on both Android jobs');
 } else if (!/262144000/.test(wfText)) {
@@ -335,7 +344,7 @@ if (wfText.includes('\t')) {
 ) {
   fail('Workflow Signing & Font Gates', 'Workflow missing binary font verifier, AAB/APK signing verifier, or DEV artifact isolation');
 } else {
-  pass('Workflow Integrity', 'No tabs, no continue-on-error masking, Gradle cache active, <250MB checks, signing isolation, & all 6 jobs gated');
+  pass('Workflow Integrity', 'No tabs, valid job-level contexts, read-only default perms, build_profile output wired, Gradle cache, <250MB, signing isolation & all 6 jobs gated');
 }
 
 for (const staleDir of [
