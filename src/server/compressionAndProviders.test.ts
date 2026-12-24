@@ -123,6 +123,46 @@ describe('HTTP Compression Middleware (Brotli & Gzip)', () => {
     assert.equal(headRes.headers['content-encoding'], undefined);
   });
 
+  it('streams large (>512KB) express.static JS files under Brotli and Gzip without deadlocking', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wesal-static-comp-'));
+    const bigJs = `export const payload = ${JSON.stringify('A'.repeat(520_000))};\n`;
+    const filePath = path.join(tmpDir, 'bundle.js');
+    fs.writeFileSync(filePath, bigJs, 'utf8');
+
+    const staticApp = express();
+    staticApp.use(createCompressionMiddleware(1024));
+    staticApp.use(express.static(tmpDir));
+
+    const staticServer = await new Promise<http.Server>((resolve) => {
+      const s = staticApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = staticServer.address() as net.AddressInfo;
+    const sUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const brRes = await requestHttp(sUrl, '/bundle.js', { 'Accept-Encoding': 'br' });
+      assert.equal(brRes.status, 200);
+      assert.equal(brRes.headers['content-encoding'], 'br');
+      assert.equal(zlib.brotliDecompressSync(brRes.body).toString('utf8'), bigJs);
+
+      const gzRes = await requestHttp(sUrl, '/bundle.js', { 'Accept-Encoding': 'gzip' });
+      assert.equal(gzRes.status, 200);
+      assert.equal(gzRes.headers['content-encoding'], 'gzip');
+      assert.equal(zlib.gunzipSync(gzRes.body).toString('utf8'), bigJs);
+
+      const rawRes = await requestHttp(sUrl, '/bundle.js');
+      assert.equal(rawRes.status, 200);
+      assert.equal(rawRes.headers['content-encoding'], undefined);
+      assert.equal(rawRes.body.toString('utf8'), bigJs);
+    } finally {
+      await new Promise<void>((resolve) => staticServer.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   after(async () => {
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -223,6 +223,7 @@ export function CustomerWebsiteApp() {
   }, []);
 
   const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
+  const [downloadsRefreshing, setDownloadsRefreshing] = useState<boolean>(false);
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [zones, setZones] = useState<DeliveryZoneDto[]>(() => initialCatalogCache?.zones ?? []);
   const [selectedZoneId, setSelectedZoneId] = useState<number | ''>('');
@@ -648,13 +649,34 @@ export function CustomerWebsiteApp() {
     }
   }, []);
 
+  const refreshLatestReleases = useCallback(async (showFeedback = false) => {
+    setDownloadsRefreshing(true);
+    try {
+      const fresh = await apiRequest<SiteConfigDto>('/api/public/site-config?refresh=1');
+      setSiteConfig(fresh);
+      if (showFeedback) {
+        const tag = String(fresh.appVersions?.latestTag || '').trim();
+        setBannerSuccess(
+          t(
+            tag ? `تم التحقق من أحدث إصدار رسمي (${tag})` : 'تم التحقق من أحدث الإصدارات الرسمية',
+            tag ? `Verified latest official release (${tag})` : 'Verified latest official releases',
+          ),
+        );
+      }
+    } catch {
+      if (showFeedback) {
+        setBannerError(t('تعذر تحديث بيانات الإصدارات حالياً، حاول مجدداً.', 'Could not refresh release metadata right now. Please try again.'));
+      }
+    } finally {
+      setDownloadsRefreshing(false);
+    }
+  }, [t]);
+
   useEffect(() => {
     if (view === 'downloads') {
-      apiRequest<SiteConfigDto>('/api/public/site-config?refresh=1')
-        .then((cfg) => setSiteConfig(cfg))
-        .catch(() => {});
+      void refreshLatestReleases(false);
     }
-  }, [view]);
+  }, [view, refreshLatestReleases]);
 
   const loadOrderDetail = useCallback(async (orderId: number) => {
     try {
@@ -4126,214 +4148,314 @@ export function CustomerWebsiteApp() {
           </div>
         )}
 
-        {view === 'downloads' && (
-          <div className="max-w-6xl mx-auto space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
-                <p className="text-sm text-stone-600 dark:text-stone-300 mt-1">
-                  {t(
-                    'تطبيقات منفصلة ومخصصة للعميل والمندوب على Android و Apple iOS بالإضافة لبرنامج ويندوز الإداري — تتحدث الروابط أدناه تلقائياً إلى أحدث إصدار على GitHub.',
-                    'Dedicated standalone Customer and Driver apps for Android & Apple iOS plus Windows Desktop Console — links below sync automatically to the newest GitHub release.',
+        {view === 'downloads' && (() => {
+          const rawVersions = (siteConfig?.appVersions ?? {}) as Record<string, any>;
+          const latestTag = String(rawVersions.latestTag || '').trim();
+          const publishedRaw = String(rawVersions.updatedAt || rawVersions.publishedAt || '').trim();
+          const publishedDate = publishedRaw ? new Date(publishedRaw) : null;
+          const publishedFormatted =
+            publishedDate && !Number.isNaN(publishedDate.getTime())
+              ? publishedDate.toLocaleString(isAr ? 'ar-YE' : 'en-US', {
+                  year: 'numeric',
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : '';
+          const sha256SumsUrl = typeof rawVersions.sha256SumsUrl === 'string' && rawVersions.sha256SumsUrl.startsWith('https://')
+            ? rawVersions.sha256SumsUrl
+            : '';
+          const releasesPageUrl = String(
+            rawVersions.releasesPageUrl || 'https://github.com/m415331415331m/M/releases/latest',
+          );
+          return (
+            <div className="max-w-6xl mx-auto space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{t('تطبيقات المنظومة وإصداراتها الرسمية', 'Official Ecosystem Applications & Direct Downloads')}</h1>
+                  <p className="text-sm text-stone-600 dark:text-stone-300 mt-1">
+                    {t(
+                      'تطبيقات منفصلة ومخصصة للعميل والمندوب على Android و Apple iOS بالإضافة لبرنامج ويندوز الإداري — تتحدث الروابط أدناه تلقائياً إلى أحدث إصدار ناجح على GitHub.',
+                      'Dedicated standalone Customer and Driver apps for Android & Apple iOS plus Windows Desktop Console — links below sync automatically to the newest successful GitHub release.',
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={downloadsRefreshing}
+                    onClick={() => void refreshLatestReleases(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#C59B27] ${downloadsRefreshing ? 'animate-spin' : ''}`} />
+                    <span>{downloadsRefreshing ? t('جارٍ التحديث...', 'Refreshing...') : t('تحديث الآن', 'Refresh Latest')}</span>
+                  </button>
+                  <a
+                    href={releasesPageUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:bg-stone-50 dark:hover:bg-stone-800"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>{t('صفحة الإصدارات على GitHub', 'GitHub Releases')}</span>
+                  </a>
+                </div>
+              </div>
+
+              {(latestTag || publishedFormatted || sha256SumsUrl) && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white dark:bg-[#1D202A] border border-stone-200 dark:border-stone-800 text-xs">
+                  <div className="flex flex-wrap items-center gap-4">
+                    {latestTag && (
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="text-stone-600 dark:text-stone-300">{t('أحدث إصدار منشور:', 'Latest published release:')}</span>
+                        <span dir="ltr" className="font-mono font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{latestTag}</span>
+                      </div>
+                    )}
+                    {publishedFormatted && (
+                      <div className="flex items-center gap-1.5 text-stone-600 dark:text-stone-300">
+                        <Clock className="w-3.5 h-3.5 text-[#C59B27] shrink-0" />
+                        <span>{t('وقت النشر:', 'Published:')}</span>
+                        <span className="font-semibold text-[#0D0E11] dark:text-[#FAF9F7]">{publishedFormatted}</span>
+                      </div>
+                    )}
+                  </div>
+                  {sha256SumsUrl && (
+                    <a
+                      href={sha256SumsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#8A6D1B] dark:text-[#D4AF37] hover:underline"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>{t('ملف التحقق SHA256SUMS.txt', 'Verify SHA256SUMS.txt')}</span>
+                    </a>
                   )}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const fresh = await apiRequest<SiteConfigDto>('/api/public/site-config?refresh=1');
-                      setSiteConfig(fresh);
-                      setBannerSuccess(
-                        t(
-                          `تم التحقق من أحدث إصدار (${fresh.appVersions?.latestTag || 'الأحدث'})`,
-                          `Checked latest release (${fresh.appVersions?.latestTag || 'latest'})`,
-                        ),
-                      );
-                    } catch {
-                      // silent fallback
-                    }
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
-                  <span>{t('تحديث الآن', 'Refresh Latest')}</span>
-                </button>
-                <a
-                  href={String(siteConfig?.appVersions?.releasesPageUrl || 'https://github.com/m415331415331m/M/releases/latest')}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:bg-stone-50 dark:hover:bg-stone-800"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#C59B27]" />
-                  <span>{t('صفحة الإصدارات على GitHub', 'GitHub Releases')}</span>
-                </a>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {[
-                {
-                  key: 'customerAndroid',
-                  fallbackKey: 'mobileAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Customer.apk',
-                  ctaAr: 'تنزيل تطبيق العميل للأندرويد (APK)',
-                  ctaEn: 'Download Customer Android (APK)',
-                  fileName: 'WESAL-Customer.apk',
-                  badgeAr: 'تطبيق العميل · Android',
-                  badgeEn: 'Customer App · Android',
-                  isDesktop: false,
-                  title: t('تطبيق وِصَال للعملاء (Android APK)', 'WESAL Customer App (Android APK)'),
-                  desc: t(
-                    'تطبيق مخصص للعملاء لتصفح المطاعم والسوبر ماركت والصيدليات، التتبع المباشر، المحفظة، والمفضلة مع دعم البصمة وحفظ الجلسة.',
-                    'Dedicated Customer Android app for browsing stores, live order tracking, wallet, favorites, and biometric sign-in.',
-                  ),
-                  hint: t('تثبيت مباشر بصيغة APK على هواتف أندرويد.', 'Direct APK install on Android phones.'),
-                  pkg: 'com.wesal.customer',
-                },
-                {
-                  key: 'customerIos',
-                  fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Customer-iOS.ipa',
-                  ctaAr: 'تنزيل تطبيق العميل للآيفون (iOS IPA)',
-                  ctaEn: 'Download Customer Apple iOS (IPA)',
-                  fileName: 'WESAL-Customer-iOS.ipa',
-                  badgeAr: 'تطبيق العميل · Apple iOS',
-                  badgeEn: 'Customer App · Apple iOS',
-                  isDesktop: false,
-                  title: t('تطبيق وِصَال للعملاء (Apple iPhone / iPad)', 'WESAL Customer App (Apple iOS)'),
-                  desc: t(
-                    'نسخة أبل iOS المستقلة للعملاء مع بصمة الوجه Face ID / Touch ID، حفظ تسجيل الدخول، وطلب سريع بالريال اليمني.',
-                    'Standalone Apple iOS Customer app with Face ID / Touch ID lock, persistent login, and instant shopping.',
-                  ),
-                  hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
-                  pkg: 'com.wesal.customer (iOS)',
-                },
-                {
-                  key: 'driverAndroid',
-                  fallbackKey: 'mobileAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Driver.apk',
-                  ctaAr: 'تنزيل تطبيق المندوب للأندرويد (APK)',
-                  ctaEn: 'Download Driver Android (APK)',
-                  fileName: 'WESAL-Driver.apk',
-                  badgeAr: 'تطبيق المندوب · Android',
-                  badgeEn: 'Driver App · Android',
-                  isDesktop: false,
-                  title: t('تطبيق وِصَال للمندوبين (Android APK)', 'WESAL Driver App (Android APK)'),
-                  desc: t(
-                    'تطبيق ميداني مستقل للمندوبين مع رادار الطلبات، تتبع GPS بالخلفية، رفع وثائق التوثيق، تسليم OTP وتحصيل الأرباح.',
-                    'Standalone Driver Android app with dispatch radar, background GPS tracking, KYC onboarding, OTP handover & wallet.',
-                  ),
-                  hint: t('تثبيت مباشر بصيغة APK لهواتف الكباتن ومندوبي التوصيل.', 'Direct APK install for verified fleet drivers.'),
-                  pkg: 'com.wesal.driver',
-                },
-                {
-                  key: 'driverIos',
-                  fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Driver-iOS.ipa',
-                  ctaAr: 'تنزيل تطبيق المندوب للآيفون (iOS IPA)',
-                  ctaEn: 'Download Driver Apple iOS (IPA)',
-                  fileName: 'WESAL-Driver-iOS.ipa',
-                  badgeAr: 'تطبيق المندوب · Apple iOS',
-                  badgeEn: 'Driver App · Apple iOS',
-                  isDesktop: false,
-                  title: t('تطبيق وِصَال للمندوبين (Apple iPhone / iPad)', 'WESAL Driver App (Apple iOS)'),
-                  desc: t(
-                    'نسخة أبل iOS المخصصة للمندوبين مع Face ID، إشعارات الطلبات الفورية، خريطة المسار وإدارة المحفظة.',
-                    'Dedicated Apple iOS Driver app with Face ID lock, live dispatch alerts, GPS route map & instant earnings.',
-                  ),
-                  hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM.'),
-                  pkg: 'com.wesal.driver (iOS)',
-                },
-                {
-                  key: 'desktopWindows',
-                  fallbackKey: 'windowsDesktop',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Desktop-Setup.exe',
-                  ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
-                  ctaEn: 'Download Windows Installer (EXE)',
-                  fileName: 'WESAL-Desktop-Setup.exe',
-                  badgeAr: 'ويندوز · للتجار والإدارة',
-                  badgeEn: 'Windows EXE · Ops Console',
-                  isDesktop: true,
-                  title: t('برنامج وِصَال لإدارة الشركة (ويندوز — للتجار والإدارة)', 'WESAL Desktop Console (Windows)'),
-                  desc: t(
-                    'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
-                    'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin workspaces.',
-                  ),
-                  hint: t('مثبت رسمي لويندوز 10/11 بواجهة معزولة للتجار والإدارة.', 'Official Windows 10/11 setup for Merchants & Operations.'),
-                  pkg: 'com.wesal.desktop',
-                },
-              ].map((appItem) => {
-                const rawVersions = siteConfig?.appVersions as Record<string, any> | undefined;
-                const verInfo = (rawVersions?.[appItem.key] ?? rawVersions?.[appItem.fallbackKey] ?? {}) as {
-                  version?: string;
-                  releaseTag?: string;
-                  downloadUrl?: string;
-                  apkUrl?: string;
-                  ipaUrl?: string;
-                  installerUrl?: string;
-                  fileSizeBytes?: number;
-                  releaseNotes?: string;
-                };
-                const rawUrl = (verInfo.downloadUrl || verInfo.apkUrl || verInfo.ipaUrl || verInfo.installerUrl || appItem.defaultUrl).trim();
-                const safeDownloadUrl =
-                  rawUrl.startsWith('https://') || rawUrl.startsWith('http://') || rawUrl.startsWith('/')
-                    ? rawUrl
-                    : appItem.defaultUrl;
-                const sizeMb =
-                  typeof verInfo.fileSizeBytes === 'number' && verInfo.fileSizeBytes > 0
-                    ? `${(verInfo.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB`
-                    : '';
-                return (
-                  <div key={appItem.key} className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4 flex flex-col justify-between">
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          {appItem.isDesktop ? (
-                            <Monitor className="w-6 h-6 text-[#C59B27]" />
-                          ) : (
-                            <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {[
+                  {
+                    key: 'customerAndroid',
+                    fallbackKey: 'mobileAndroid',
+                    defaultUrl: '/api/downloads/customer/android/latest',
+                    ctaAr: 'تنزيل تطبيق العميل للأندرويد (APK)',
+                    ctaEn: 'Download Customer Android (APK)',
+                    fileName: 'WESAL-Customer.apk',
+                    aabFileName: 'WESAL-Customer.aab',
+                    badgeAr: 'تطبيق العميل · Android',
+                    badgeEn: 'Customer App · Android',
+                    isDesktop: false,
+                    title: t('تطبيق وِصَال للعملاء (Android APK)', 'WESAL Customer App (Android APK)'),
+                    desc: t(
+                      'تطبيق مخصص للعملاء لتصفح المطاعم والسوبر ماركت والصيدليات، التتبع المباشر، المحفظة، والمفضلة مع دعم البصمة وحفظ الجلسة.',
+                      'Dedicated Customer Android app for browsing stores, live order tracking, wallet, favorites, and biometric sign-in.',
+                    ),
+                    hint: t('تثبيت مباشر بصيغة APK على هواتف أندرويد.', 'Direct APK install on Android phones.'),
+                    pkg: 'com.wesal.customer',
+                  },
+                  {
+                    key: 'customerIos',
+                    fallbackKey: 'mobileIos',
+                    defaultUrl: '',
+                    ctaAr: 'تنزيل تطبيق العميل للآيفون (iOS IPA)',
+                    ctaEn: 'Download Customer Apple iOS (IPA)',
+                    fileName: 'WESAL-Customer-iOS.ipa',
+                    badgeAr: 'تطبيق العميل · Apple iOS',
+                    badgeEn: 'Customer App · Apple iOS',
+                    isDesktop: false,
+                    title: t('تطبيق وِصَال للعملاء (Apple iPhone / iPad)', 'WESAL Customer App (Apple iOS)'),
+                    desc: t(
+                      'نسخة أبل iOS المستقلة للعملاء مع بصمة الوجه Face ID / Touch ID، حفظ تسجيل الدخول، وطلب سريع بالريال اليمني.',
+                      'Standalone Apple iOS Customer app with Face ID / Touch ID lock, persistent login, and instant shopping.',
+                    ),
+                    hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM عند رفع ملف IPA.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM once the IPA is attached.'),
+                    pkg: 'com.wesal.customer (iOS)',
+                  },
+                  {
+                    key: 'driverAndroid',
+                    fallbackKey: 'mobileAndroid',
+                    defaultUrl: '/api/downloads/driver/android/latest',
+                    ctaAr: 'تنزيل تطبيق المندوب للأندرويد (APK)',
+                    ctaEn: 'Download Driver Android (APK)',
+                    fileName: 'WESAL-Driver.apk',
+                    aabFileName: 'WESAL-Driver.aab',
+                    badgeAr: 'تطبيق المندوب · Android',
+                    badgeEn: 'Driver App · Android',
+                    isDesktop: false,
+                    title: t('تطبيق وِصَال للمندوبين (Android APK)', 'WESAL Driver App (Android APK)'),
+                    desc: t(
+                      'تطبيق ميداني مستقل للمندوبين مع رادار الطلبات، تتبع GPS بالخلفية، رفع وثائق التوثيق، تسليم OTP وتحصيل الأرباح.',
+                      'Standalone Driver Android app with dispatch radar, background GPS tracking, KYC onboarding, OTP handover & wallet.',
+                    ),
+                    hint: t('تثبيت مباشر بصيغة APK لهواتف الكباتن ومندوبي التوصيل.', 'Direct APK install for verified fleet drivers.'),
+                    pkg: 'com.wesal.driver',
+                  },
+                  {
+                    key: 'driverIos',
+                    fallbackKey: 'mobileIos',
+                    defaultUrl: '',
+                    ctaAr: 'تنزيل تطبيق المندوب للآيفون (iOS IPA)',
+                    ctaEn: 'Download Driver Apple iOS (IPA)',
+                    fileName: 'WESAL-Driver-iOS.ipa',
+                    badgeAr: 'تطبيق المندوب · Apple iOS',
+                    badgeEn: 'Driver App · Apple iOS',
+                    isDesktop: false,
+                    title: t('تطبيق وِصَال للمندوبين (Apple iPhone / iPad)', 'WESAL Driver App (Apple iOS)'),
+                    desc: t(
+                      'نسخة أبل iOS المخصصة للمندوبين مع Face ID، إشعارات الطلبات الفورية، خريطة المسار وإدارة المحفظة.',
+                      'Dedicated Apple iOS Driver app with Face ID lock, live dispatch alerts, GPS route map & instant earnings.',
+                    ),
+                    hint: t('يُثبّت على آيفون عبر AltStore أو Sideloadly أو ملف تعريف المؤسسة MDM عند رفع ملف IPA.', 'Install on iPhone/iPad via AltStore, Sideloadly, or Apple MDM once the IPA is attached.'),
+                    pkg: 'com.wesal.driver (iOS)',
+                  },
+                  {
+                    key: 'desktopWindows',
+                    fallbackKey: 'windowsDesktop',
+                    defaultUrl: '/api/downloads/windows/latest',
+                    ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
+                    ctaEn: 'Download Windows Installer (EXE)',
+                    fileName: 'WESAL-Desktop-Setup.exe',
+                    badgeAr: 'ويندوز · للتجار والإدارة',
+                    badgeEn: 'Windows EXE · Ops Console',
+                    isDesktop: true,
+                    title: t('برنامج وِصَال لإدارة الشركة (ويندوز — للتجار والإدارة)', 'WESAL Desktop Console (Windows)'),
+                    desc: t(
+                      'تطبيق سطح المكتب الموحد للتجار وشاشة المطبخ KDS، وإدارة العمليات والأسطول، وإدارة النظام السيادية بصلاحيات معزولة.',
+                      'Unified Windows Desktop console serving Merchant Stores/KDS, Operations Admin, and Sovereign System Admin workspaces.',
+                    ),
+                    hint: t('مثبت رسمي لويندوز 10/11 بواجهة معزولة للتجار والإدارة.', 'Official Windows 10/11 setup for Merchants & Operations.'),
+                    pkg: 'com.wesal.desktop',
+                  },
+                ].map((appItem) => {
+                  const verInfo = (rawVersions?.[appItem.key] ?? rawVersions?.[appItem.fallbackKey] ?? {}) as {
+                    version?: string;
+                    releaseTag?: string;
+                    available?: boolean;
+                    downloadUrl?: string;
+                    apkUrl?: string;
+                    ipaUrl?: string;
+                    installerUrl?: string;
+                    aabUrl?: string;
+                    aabSizeBytes?: number;
+                    fileSizeBytes?: number;
+                    releaseNotes?: string;
+                  };
+                  const rawUrl = String(verInfo.downloadUrl || verInfo.apkUrl || verInfo.ipaUrl || verInfo.installerUrl || '').trim();
+                  const isSafeUrl = rawUrl.startsWith('https://') || rawUrl.startsWith('http://') || rawUrl.startsWith('/');
+                  const isInitialChecking = downloadsRefreshing && !latestTag && !rawUrl;
+                  const isAvailable = !isInitialChecking && verInfo.available !== false && isSafeUrl;
+                  const safeDownloadUrl = isAvailable ? rawUrl : '';
+                  const sizeMb =
+                    typeof verInfo.fileSizeBytes === 'number' && verInfo.fileSizeBytes > 0
+                      ? `${(verInfo.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                      : '';
+                  const aabUrl = typeof verInfo.aabUrl === 'string' && verInfo.aabUrl.startsWith('https://') ? verInfo.aabUrl : '';
+                  const aabSizeMb =
+                    typeof verInfo.aabSizeBytes === 'number' && verInfo.aabSizeBytes > 0
+                      ? `${(verInfo.aabSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                      : '';
+                  return (
+                    <div key={appItem.key} className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4 flex flex-col justify-between">
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {appItem.isDesktop ? (
+                              <Monitor className="w-6 h-6 text-[#C59B27]" />
+                            ) : (
+                              <Smartphone className="w-6 h-6 text-[#C59B27]" />
+                            )}
+                            <span className="text-[11px] font-bold text-stone-500 dark:text-stone-400">
+                              {isAr ? appItem.badgeAr : appItem.badgeEn}
+                            </span>
+                          </div>
+                          {(verInfo.releaseTag || rawVersions?.latestTag) && (
+                            <span dir="ltr" className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-700">
+                              {String(verInfo.releaseTag || rawVersions?.latestTag)}
+                            </span>
                           )}
-                          <span className="text-[11px] font-bold text-stone-500 dark:text-stone-400">
-                            {isAr ? appItem.badgeAr : appItem.badgeEn}
+                        </div>
+                        <h2 className="font-bold text-base text-[#0D0E11] dark:text-[#FAF9F7]">{appItem.title}</h2>
+                        <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{appItem.desc}</p>
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400 leading-relaxed">{appItem.hint}</p>
+                        <div className="text-start">
+                          <span dir="ltr" className="inline-block text-xs font-mono text-stone-500 dark:text-stone-400">
+                            {appItem.pkg}
                           </span>
                         </div>
-                        {(verInfo.releaseTag || rawVersions?.latestTag) && (
-                          <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-700">
-                            {String(verInfo.releaseTag || rawVersions?.latestTag)}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-700 dark:text-stone-300">
+                          <span>
+                            {t('الإصدار:', 'Version:')} <span dir="ltr" className="font-mono font-bold">{verInfo.version || '2.4.0'}</span>
                           </span>
-                        )}
+                          {sizeMb && (
+                            <span dir="ltr" className="font-mono text-stone-500 dark:text-stone-400">· {sizeMb}</span>
+                          )}
+                          <span className={isAvailable ? 'text-emerald-700 dark:text-emerald-400 font-bold' : 'text-stone-500 dark:text-stone-400 font-semibold'}>
+                            {isInitialChecking
+                              ? t('· جارٍ التحقق...', '· Checking...')
+                              : isAvailable
+                                ? t('· متوفر للتحميل', '· Ready')
+                                : t('· غير مرفق في هذا الإصدار', '· Not in this release')}
+                          </span>
+                        </div>
                       </div>
-                      <h2 className="font-bold text-base text-[#0D0E11] dark:text-[#FAF9F7]">{appItem.title}</h2>
-                      <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{appItem.desc}</p>
-                      <p className="text-[11px] text-stone-500 dark:text-stone-400 leading-relaxed">{appItem.hint}</p>
-                      <div className="text-xs font-mono text-stone-500 dark:text-stone-400">{appItem.pkg}</div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700 dark:text-stone-300">
-                        <span>
-                          {t('الإصدار:', 'Version:')} <span className="font-mono font-bold">{verInfo.version || '2.4.0'}</span>
-                        </span>
-                        {sizeMb && (
-                          <span dir="ltr" className="font-mono text-stone-500 dark:text-stone-400">· {sizeMb}</span>
+                      <div className="space-y-2">
+                        {isAvailable ? (
+                          <a
+                            href={safeDownloadUrl}
+                            download={appItem.fileName}
+                            target="_blank"
+                            rel="noreferrer"
+                            data-testid={`download-${appItem.key}`}
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#D4AF37] dark:text-[#0D0E11] text-xs font-bold hover:bg-[#1C1E26] dark:hover:bg-[#D4AF37] transition-colors"
+                          >
+                            <Download className="w-4 h-4" />
+                            <span>{isAr ? appItem.ctaAr : appItem.ctaEn}</span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            data-testid={`download-${appItem.key}`}
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-stone-100 dark:bg-stone-800/80 text-stone-500 dark:text-stone-400 border border-stone-200 dark:border-stone-700 text-xs font-bold cursor-not-allowed"
+                          >
+                            {isInitialChecking ? (
+                              <RefreshCw className="w-4 h-4 animate-spin text-[#C59B27]" />
+                            ) : (
+                              <Clock className="w-4 h-4" />
+                            )}
+                            <span>
+                              {isInitialChecking
+                                ? t('جارٍ التحقق من الإصدار...', 'Checking latest release...')
+                                : t('غير مرفق في هذا الإصدار', 'Not attached to this release')}
+                            </span>
+                          </button>
+                        )}
+                        {aabUrl && appItem.aabFileName && (
+                          <a
+                            href={aabUrl}
+                            download={appItem.aabFileName}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-[11px] font-bold text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#C59B27]" />
+                            <span>{t('حزمة Google Play', 'Google Play Bundle')}</span>
+                            <span dir="ltr" className="font-mono text-stone-500 dark:text-stone-400">
+                              (AAB){aabSizeMb ? ` · ${aabSizeMb}` : ''}
+                            </span>
+                          </a>
                         )}
                       </div>
                     </div>
-                    <a
-                      href={safeDownloadUrl}
-                      download={appItem.fileName}
-                      target="_blank"
-                      rel="noreferrer"
-                      data-testid={`download-${appItem.key}`}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#0D0E11] dark:bg-[#C59B27] text-[#D4AF37] dark:text-[#0D0E11] text-xs font-bold hover:bg-[#1C1E26] dark:hover:bg-[#D4AF37] transition-colors"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>{isAr ? appItem.ctaAr : appItem.ctaEn}</span>
-                    </a>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </main>
 
       {/* Storefront Footer */}

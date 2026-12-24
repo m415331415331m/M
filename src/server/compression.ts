@@ -46,13 +46,37 @@ export function createCompressionMiddleware(minBytes = 1024) {
     let decided = false;
     let compressor: zlib.BrotliCompress | zlib.Gzip | null = null;
     let ended = false;
+    let downstreamPaused = false;
+    let pendingDrainEmit = false;
 
     const cleanupOnClose = () => {
-      if (compressor && !compressor.destroyed) {
+      // Only destroy on premature client disconnect (before response finishes)
+      if (!res.writableEnded && compressor && !compressor.destroyed) {
         compressor.destroy();
       }
     };
     res.on('close', cleanupOnClose);
+
+    const onDownstreamDrain = () => {
+      if (downstreamPaused && compressor && !compressor.destroyed) {
+        downstreamPaused = false;
+        compressor.resume();
+      }
+    };
+    // Attach directly to the EventEmitter prototype listener before emitting our own drain
+    const origEmit = res.emit.bind(res);
+    res.on('drain', onDownstreamDrain);
+
+    const scheduleUpstreamDrain = () => {
+      if (pendingDrainEmit || ended || res.destroyed || downstreamPaused) return;
+      pendingDrainEmit = true;
+      queueMicrotask(() => {
+        pendingDrainEmit = false;
+        if (!res.destroyed && !res.writableEnded) {
+          origEmit('drain');
+        }
+      });
+    };
 
     const initCompressorIfEligible = (firstChunkSize: number | null): void => {
       if (decided) return;
@@ -84,7 +108,7 @@ export function createCompressionMiddleware(minBytes = 1024) {
       res.setHeader('Content-Encoding', encoding);
       appendVaryAcceptEncoding(res);
 
-      compressor =
+      const stream =
         encoding === 'br'
           ? zlib.createBrotliCompress({
               params: {
@@ -93,15 +117,28 @@ export function createCompressionMiddleware(minBytes = 1024) {
             })
           : zlib.createGzip({ level: 6 });
 
-      compressor.on('data', (compressedChunk: Buffer) => {
-        origWrite(compressedChunk);
+      compressor = stream;
+
+      stream.on('data', (compressedChunk: Buffer) => {
+        if (res.destroyed || res.writableEnded) return;
+        const ok = origWrite(compressedChunk);
+        if (!ok) {
+          downstreamPaused = true;
+          stream.pause();
+        }
       });
-      compressor.on('end', () => {
-        origEnd();
+      stream.on('drain', () => {
+        scheduleUpstreamDrain();
       });
-      compressor.on('error', () => {
-        if (!ended) {
-          ended = true;
+      stream.on('end', () => {
+        res.off('drain', onDownstreamDrain);
+        if (!res.writableEnded) {
+          origEnd();
+        }
+      });
+      stream.on('error', () => {
+        res.off('drain', onDownstreamDrain);
+        if (!res.writableEnded) {
           origEnd();
         }
       });
@@ -124,7 +161,11 @@ export function createCompressionMiddleware(minBytes = 1024) {
         return origWrite(chunk as string | Uint8Array, bufEncoding as BufferEncoding, callback);
       }
       const buf = toBuffer(chunk, bufEncoding);
-      return compressor.write(buf, callback);
+      const ok = compressor.write(buf, callback);
+      if (!ok) {
+        compressor.once('drain', scheduleUpstreamDrain);
+      }
+      return ok;
     }) as typeof res.write;
 
     res.end = ((chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void) => {
@@ -143,6 +184,7 @@ export function createCompressionMiddleware(minBytes = 1024) {
       }
 
       if (!compressor) {
+        res.off('drain', onDownstreamDrain);
         if (chunk !== undefined && typeof chunk !== 'function') {
           return origEnd(chunk as string | Uint8Array, bufEncoding as BufferEncoding, callback);
         }

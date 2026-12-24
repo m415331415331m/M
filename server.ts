@@ -91,8 +91,48 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath, { maxAge: '7d' }));
+    // Hashed Vite bundles are immutable and safe to cache long-term
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+        fallthrough: true,
+      }),
+      (_req, res) => {
+        res.status(404).end();
+      },
+    );
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      }),
+    );
+    app.use((req, res, next) => {
+      if (
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/ws') ||
+        /\.(js|mjs|css|map|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|eot|json|webmanifest|txt|xml)$/i.test(
+          req.path,
+        )
+      ) {
+        res.status(404).end();
+        return;
+      }
+      next();
+    });
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

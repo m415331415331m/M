@@ -121,3 +121,61 @@ test('mergeAppVersionsWithRelease attaches live GitHub Release asset metadata an
   assert.equal(autoUpgraded.driverAndroid.version, '2.2.0');
   assert.equal(autoUpgraded.latestTag, 'v2.2.0-15');
 });
+
+test('mergeAppVersionsWithRelease never links missing iOS IPA files to dead 404 URLs and exposes AAB + SHA256SUMS', () => {
+  const merged = mergeAppVersionsWithRelease(
+    {
+      customerIos: {
+        version: '2.4.0',
+        downloadUrl: 'https://github.com/m415331415331m/M/releases/latest/download/WESAL-Customer-iOS.ipa',
+      },
+    },
+    {
+      tagName: 'v2.4.0-17',
+      releaseName: 'WESAL v2.4.0-17',
+      publishedAt: '2026-12-18T22:37:43Z',
+      releaseUrl: 'https://github.com/m415331415331m/M/releases/tag/v2.4.0-17',
+      customerApkUrl: 'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Customer.apk',
+      customerApkSizeBytes: 30198988,
+      customerApkAvailable: true,
+      customerAabUrl: 'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Customer.aab',
+      customerAabSizeBytes: 23488102,
+      customerIpaUrl: '',
+      customerIpaAvailable: false,
+      driverApkUrl: 'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Driver.apk',
+      driverApkSizeBytes: 29464985,
+      driverApkAvailable: true,
+      driverAabUrl: 'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Driver.aab',
+      driverAabSizeBytes: 22785556,
+      driverIpaUrl: '',
+      driverIpaAvailable: false,
+      exeAssetUrl: 'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Desktop-Setup.exe',
+      exeSizeBytes: 80771809,
+      exeAvailable: true,
+      sha256SumsUrl: 'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/SHA256SUMS.txt',
+    },
+  );
+
+  assert.equal(merged.latestTag, 'v2.4.0-17');
+  assert.equal(merged.publishedAt, '2026-12-18T22:37:43Z');
+  assert.equal(merged.customerAndroid.available, true);
+  assert.equal(
+    merged.customerAndroid.aabUrl,
+    'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Customer.aab',
+  );
+  assert.equal(merged.driverAndroid.available, true);
+  assert.equal(
+    merged.driverAndroid.aabUrl,
+    'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/WESAL-Driver.aab',
+  );
+  assert.equal(merged.desktopWindows.available, true);
+  assert.equal(merged.customerIos.available, false);
+  assert.equal(merged.customerIos.downloadUrl, '');
+  assert.equal(merged.driverIos.available, false);
+  assert.equal(merged.driverIos.downloadUrl, '');
+  assert.equal(
+    merged.sha256SumsUrl,
+    'https://github.com/m415331415331m/M/releases/download/v2.4.0-17/SHA256SUMS.txt',
+  );
+});
+

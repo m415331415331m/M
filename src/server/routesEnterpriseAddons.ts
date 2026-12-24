@@ -115,6 +115,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   // 1. PUBLIC SITE CONFIG, SEARCH & PRODUCT DETAILS
   router.get('/public/site-config', async (req, res) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const [rows, liveRelease] = await Promise.all([
       db
         .select()
@@ -150,6 +151,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
 
   router.get('/public/releases/latest', async (req, res) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const [rows, liveRelease] = await Promise.all([
       db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
       getLatestGithubReleaseMeta({ forceRefresh }),
@@ -159,46 +161,143 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     });
   });
 
+  const redirectOrUnavailable = (
+    res: express.Response,
+    targetUrl: unknown,
+    available: boolean,
+    labelAr: string,
+    labelEn: string,
+    releaseTag?: string,
+  ) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const safeUrl = typeof targetUrl === 'string' ? targetUrl.trim() : '';
+    if (!available || !safeUrl) {
+      res.status(404).json({
+        error: `${labelEn} is not attached to the latest release${releaseTag ? ` (${releaseTag})` : ''}.`,
+        errorAr: `${labelAr} غير مرفق حالياً في أحدث إصدار${releaseTag ? ` (${releaseTag})` : ''}.`,
+        releaseTag: releaseTag || null,
+        available: false,
+      });
+      return;
+    }
+    res.redirect(302, safeUrl);
+  };
+
   router.get('/downloads/customer/android/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.customerAndroid.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.customerAndroid.downloadUrl,
+      merged.customerAndroid.available !== false,
+      'تطبيق العميل للأندرويد (APK)',
+      'Customer Android APK',
+      merged.latestTag,
+    );
+  });
+
+  router.get('/downloads/customer/android/aab/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    redirectOrUnavailable(
+      res,
+      merged.customerAndroid.aabUrl,
+      Boolean(merged.customerAndroid.aabUrl),
+      'حزمة تطبيق العميل لمتجر Google Play (AAB)',
+      'Customer Android AAB Bundle',
+      merged.latestTag,
+    );
   });
 
   router.get('/downloads/customer/ios/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.customerIos.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.customerIos.downloadUrl,
+      merged.customerIos.available !== false,
+      'تطبيق العميل للآيفون (iOS IPA)',
+      'Customer Apple iOS IPA',
+      merged.latestTag,
+    );
   });
 
   router.get('/downloads/driver/android/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.driverAndroid.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.driverAndroid.downloadUrl,
+      merged.driverAndroid.available !== false,
+      'تطبيق المندوب للأندرويد (APK)',
+      'Driver Android APK',
+      merged.latestTag,
+    );
+  });
+
+  router.get('/downloads/driver/android/aab/latest', async (_req, res) => {
+    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
+    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+    redirectOrUnavailable(
+      res,
+      merged.driverAndroid.aabUrl,
+      Boolean(merged.driverAndroid.aabUrl),
+      'حزمة تطبيق المندوب لمتجر Google Play (AAB)',
+      'Driver Android AAB Bundle',
+      merged.latestTag,
+    );
   });
 
   router.get('/downloads/driver/ios/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.driverIos.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.driverIos.downloadUrl,
+      merged.driverIos.available !== false,
+      'تطبيق المندوب للآيفون (iOS IPA)',
+      'Driver Apple iOS IPA',
+      merged.latestTag,
+    );
   });
 
   router.get('/downloads/android/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.customerAndroid.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.customerAndroid.downloadUrl,
+      merged.customerAndroid.available !== false,
+      'تطبيق العميل للأندرويد (APK)',
+      'Customer Android APK',
+      merged.latestTag,
+    );
   });
 
   router.get('/downloads/ios/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.customerIos.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.customerIos.downloadUrl,
+      merged.customerIos.available !== false,
+      'تطبيق العميل للآيفون (iOS IPA)',
+      'Customer Apple iOS IPA',
+      merged.latestTag,
+    );
   });
 
   router.get('/downloads/windows/latest', async (_req, res) => {
     const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
     const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
-    res.redirect(302, String(merged.desktopWindows.downloadUrl));
+    redirectOrUnavailable(
+      res,
+      merged.desktopWindows.downloadUrl,
+      merged.desktopWindows.available !== false,
+      'برنامج ويندوز الإداري (EXE)',
+      'Windows Desktop Installer (EXE)',
+      merged.latestTag,
+    );
   });
 
   router.get('/public/offers', async (_req, res) => {

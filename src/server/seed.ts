@@ -1,19 +1,33 @@
 import crypto from 'node:crypto';
-import { count, eq, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
+  addresses,
+  branches,
+  carts,
   categories,
+  commissions,
   coupons,
+  customers,
   deliveryZones,
+  documents,
+  favorites,
   merchants,
+  orderItems,
+  orders,
+  payments,
   permissions,
   platformSettings,
   products,
   promotions,
+  refunds,
+  reviews,
   rolePermissions,
   roles,
   scheduledJobs,
+  settlements,
   stores,
+  supportTickets,
   users,
 } from '../db/schema.ts';
 import { hashPassword, setRuntimeSigningSecret } from './authTokens.ts';
@@ -1026,4 +1040,210 @@ async function runIdempotentSeed(): Promise<void> {
       ]);
     }
   });
+
+  if (process.env.WESAL_SEED_SHOWCASE_CATALOG !== 'true') {
+    await cleanupLegacyShowcaseCatalog();
+  }
+}
+
+const LEGACY_SHOWCASE_STORE_SLUGS = [
+  'saba-royal-palace-kitchen-601v',
+  'mocha-craft-roastery-bakery-60os',
+  'qasr-saba-royal-kitchen',
+  'mocha-craft-roastery',
+  'al-khair-central-market',
+  'al-shifa-modern-pharmacy',
+  'aden-harbor-seafood-grill',
+  'taiz-dates-spices-heritage',
+];
+
+const LEGACY_SHOWCASE_OWNER_EMAILS = [
+  'partner.saba@mawasil.ye',
+  'partner.mocha@mawasil.ye',
+  'partner.khair@mawasil.ye',
+  'partner.shifa@mawasil.ye',
+  'partner.aden@mawasil.ye',
+  'partner.taiz@mawasil.ye',
+];
+
+async function cleanupLegacyShowcaseCatalog(): Promise<void> {
+  try {
+    const result = await db.transaction(async (tx) => {
+      const legacyStoreRows = await tx
+        .select({ id: stores.id, merchantId: stores.merchantId, slug: stores.slug })
+        .from(stores)
+        .where(inArray(stores.slug, LEGACY_SHOWCASE_STORE_SLUGS));
+
+      const legacyOwnerRows = await tx
+        .select({ id: users.id, email: users.email })
+        .from(users)
+        .where(inArray(users.email, LEGACY_SHOWCASE_OWNER_EMAILS));
+
+      const legacyStoreIds = legacyStoreRows.map((s) => s.id);
+      const legacyOwnerIds = legacyOwnerRows.map((u) => u.id);
+
+      const candidateMerchantIdSet = new Set<number>();
+      for (const s of legacyStoreRows) {
+        if (typeof s.merchantId === 'number') candidateMerchantIdSet.add(s.merchantId);
+      }
+      if (legacyOwnerIds.length > 0) {
+        const ownerMerchants = await tx
+          .select({ id: merchants.id })
+          .from(merchants)
+          .where(inArray(merchants.ownerUserId, legacyOwnerIds));
+        for (const m of ownerMerchants) candidateMerchantIdSet.add(m.id);
+      }
+      const candidateMerchantIds = Array.from(candidateMerchantIdSet);
+
+      let removableMerchantIds: number[] = [];
+      let removableBranchIds: number[] = [];
+      if (candidateMerchantIds.length > 0) {
+        const remainingOtherStores = await tx
+          .select({ merchantId: stores.merchantId })
+          .from(stores)
+          .where(
+            legacyStoreIds.length > 0
+              ? and(inArray(stores.merchantId, candidateMerchantIds), notInArray(stores.id, legacyStoreIds))
+              : inArray(stores.merchantId, candidateMerchantIds),
+          );
+        const protectedMerchantIds = new Set(remainingOtherStores.map((r) => r.merchantId));
+        removableMerchantIds = candidateMerchantIds.filter((id) => !protectedMerchantIds.has(id));
+
+        if (removableMerchantIds.length > 0) {
+          const branchRows = await tx
+            .select({ id: branches.id })
+            .from(branches)
+            .where(inArray(branches.merchantId, removableMerchantIds));
+          removableBranchIds = branchRows.map((b) => b.id);
+        }
+      }
+
+      // 1. Collect and delete orders tied strictly to legacy stores / removable merchants / removable branches
+      const orderConds = [];
+      if (legacyStoreIds.length > 0) orderConds.push(inArray(orders.storeId, legacyStoreIds));
+      if (removableMerchantIds.length > 0) orderConds.push(inArray(orders.merchantId, removableMerchantIds));
+      if (removableBranchIds.length > 0) orderConds.push(inArray(orders.branchId, removableBranchIds));
+
+      if (orderConds.length > 0) {
+        const legacyOrderRows = await tx
+          .select({ id: orders.id })
+          .from(orders)
+          .where(orderConds.length === 1 ? orderConds[0] : or(...orderConds));
+        const legacyOrderIds = legacyOrderRows.map((o) => o.id);
+        if (legacyOrderIds.length > 0) {
+          await tx.update(supportTickets).set({ orderId: null }).where(inArray(supportTickets.orderId, legacyOrderIds));
+          await tx.delete(refunds).where(inArray(refunds.orderId, legacyOrderIds));
+          await tx.delete(reviews).where(inArray(reviews.orderId, legacyOrderIds));
+          await tx.delete(commissions).where(inArray(commissions.orderId, legacyOrderIds));
+          await tx.delete(payments).where(inArray(payments.orderId, legacyOrderIds));
+          await tx.delete(orderItems).where(inArray(orderItems.orderId, legacyOrderIds));
+          await tx.delete(orders).where(inArray(orders.id, legacyOrderIds));
+        }
+      }
+
+      // 2. Delete store-level non-cascading references before deleting products/stores
+      if (legacyStoreIds.length > 0) {
+        const legacyProducts = await tx
+          .select({ id: products.id })
+          .from(products)
+          .where(inArray(products.storeId, legacyStoreIds));
+        const legacyProductIds = legacyProducts.map((p) => p.id);
+        if (legacyProductIds.length > 0) {
+          await tx.delete(orderItems).where(inArray(orderItems.productId, legacyProductIds));
+        }
+        await tx.delete(reviews).where(inArray(reviews.storeId, legacyStoreIds));
+        await tx.delete(carts).where(inArray(carts.storeId, legacyStoreIds));
+        await tx.delete(favorites).where(inArray(favorites.storeId, legacyStoreIds));
+        await tx.delete(coupons).where(inArray(coupons.storeId, legacyStoreIds));
+        await tx.update(promotions).set({ storeId: null }).where(inArray(promotions.storeId, legacyStoreIds));
+        await tx.delete(products).where(inArray(products.storeId, legacyStoreIds));
+        await tx.delete(categories).where(inArray(categories.storeId, legacyStoreIds));
+        await tx.delete(stores).where(inArray(stores.id, legacyStoreIds));
+      }
+
+      // 3. Delete removable legacy merchants that own zero real stores
+      if (removableMerchantIds.length > 0) {
+        if (removableBranchIds.length > 0) {
+          await tx.delete(carts).where(inArray(carts.branchId, removableBranchIds));
+        }
+        await tx.delete(reviews).where(inArray(reviews.merchantId, removableMerchantIds));
+        await tx.delete(commissions).where(inArray(commissions.merchantId, removableMerchantIds));
+        await tx.delete(settlements).where(inArray(settlements.merchantId, removableMerchantIds));
+        await tx.update(promotions).set({ merchantId: null }).where(inArray(promotions.merchantId, removableMerchantIds));
+        await tx.delete(products).where(inArray(products.merchantId, removableMerchantIds));
+        await tx.delete(categories).where(inArray(categories.merchantId, removableMerchantIds));
+        await tx.delete(branches).where(inArray(branches.merchantId, removableMerchantIds));
+        await tx.delete(merchants).where(inArray(merchants.id, removableMerchantIds));
+      }
+
+      // 4. Delete dummy @mawasil.ye owner users ONLY if they own zero remaining merchants and have no documents/orders
+      let removedUsersCount = 0;
+      if (legacyOwnerIds.length > 0) {
+        const stillOwningMerchants = await tx
+          .select({ ownerUserId: merchants.ownerUserId })
+          .from(merchants)
+          .where(inArray(merchants.ownerUserId, legacyOwnerIds));
+        const protectedUserIds = new Set(stillOwningMerchants.map((m) => m.ownerUserId).filter((v): v is number => typeof v === 'number'));
+        const removableUserIds = legacyOwnerIds.filter((id) => !protectedUserIds.has(id));
+        if (removableUserIds.length > 0) {
+          await tx.update(documents).set({ reviewedByUserId: null }).where(inArray(documents.reviewedByUserId, removableUserIds));
+          await tx.update(refunds).set({ processedByUserId: null }).where(inArray(refunds.processedByUserId, removableUserIds));
+          await tx.update(supportTickets).set({ repliedByUserId: null }).where(inArray(supportTickets.repliedByUserId, removableUserIds));
+          await tx.update(platformSettings).set({ updatedByUserId: null }).where(inArray(platformSettings.updatedByUserId, removableUserIds));
+          await tx.update(products).set({ oneTimeDiscountApprovedBy: null }).where(inArray(products.oneTimeDiscountApprovedBy, removableUserIds));
+          await tx.delete(users).where(inArray(users.id, removableUserIds));
+          removedUsersCount = removableUserIds.length;
+        }
+      }
+
+      // 5. Remove orphaned legacy customers with user_id IS NULL and zero references
+      const orphanCandidates = await tx
+        .select({ id: customers.id })
+        .from(customers)
+        .where(isNull(customers.userId));
+      let removedOrphanCustomers = 0;
+      if (orphanCandidates.length > 0) {
+        const candidateIds = orphanCandidates.map((c) => c.id);
+        const [usedOrders, usedReviews, usedAddresses, usedFavorites, usedCarts] = await Promise.all([
+          tx.select({ customerId: orders.customerId }).from(orders).where(inArray(orders.customerId, candidateIds)),
+          tx.select({ customerId: reviews.customerId }).from(reviews).where(inArray(reviews.customerId, candidateIds)),
+          tx.select({ customerId: addresses.customerId }).from(addresses).where(inArray(addresses.customerId, candidateIds)),
+          tx.select({ customerId: favorites.customerId }).from(favorites).where(inArray(favorites.customerId, candidateIds)),
+          tx.select({ customerId: carts.customerId }).from(carts).where(inArray(carts.customerId, candidateIds)),
+        ]);
+        const protectedCustomerIds = new Set<number>([
+          ...usedOrders.map((r) => r.customerId),
+          ...usedReviews.map((r) => r.customerId),
+          ...usedAddresses.map((r) => r.customerId),
+          ...usedFavorites.map((r) => r.customerId),
+          ...usedCarts.map((r) => r.customerId),
+        ]);
+        const removableCustomerIds = candidateIds.filter((id) => !protectedCustomerIds.has(id));
+        if (removableCustomerIds.length > 0) {
+          await tx.delete(customers).where(inArray(customers.id, removableCustomerIds));
+          removedOrphanCustomers = removableCustomerIds.length;
+        }
+      }
+
+      return {
+        removedStores: legacyStoreIds.length,
+        removedMerchants: removableMerchantIds.length,
+        removedUsers: removedUsersCount,
+        removedOrphanCustomers,
+      };
+    });
+
+    if (
+      result.removedStores > 0 ||
+      result.removedMerchants > 0 ||
+      result.removedUsers > 0 ||
+      result.removedOrphanCustomers > 0
+    ) {
+      console.log(
+        `[seed] Cleaned legacy showcase data: ${result.removedStores} store(s), ${result.removedMerchants} merchant(s), ${result.removedUsers} owner user(s), ${result.removedOrphanCustomers} orphan customer(s).`,
+      );
+    }
+  } catch (err) {
+    console.warn('[seed] Legacy showcase cleanup skipped due to error:', (err as Error).message);
+  }
 }
