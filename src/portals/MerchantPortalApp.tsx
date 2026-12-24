@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -6,7 +6,9 @@ import {
   Check,
   ChefHat,
   FileCheck2,
+  LocateFixed,
   LogOut,
+  MapPin,
   Menu,
   MessageSquare,
   Moon,
@@ -108,7 +110,15 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     crNumber: '',
     city: 'صنعاء',
     addressText: '',
+    lat: 15.3694,
+    lng: 44.191,
+    locationPicked: false,
   });
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [gpsFeedback, setGpsFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const storeEditDirtyRef = useRef(false);
+  const lastLoadedStoreIdRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
@@ -250,6 +260,45 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
   const swipeHandlers = useEdgeSwipeToOpen(isAr, () => setMobileDrawerOpen(true));
 
+  const captureCurrentGps = useCallback(
+    (onCoords: (lat: number, lng: number, accuracy: number | null) => void) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        const msg = t('المتصفح لا يدعم GPS التلقائي — انقر مباشرة على الخريطة لتثبيت الموقع.', 'Browser geolocation is unavailable — tap the map directly to pin your location.');
+        setGpsFeedback({ kind: 'error', text: msg });
+        pushToast('warning', msg);
+        return;
+      }
+      setGpsBusy(true);
+      setGpsFeedback(null);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const acc = Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null;
+          setGpsAccuracyMeters(acc);
+          setGpsBusy(false);
+          onCoords(lat, lng, acc);
+          const okText = acc
+            ? t(`تم التقاط موقعك الحالي بنجاح بدقة ±${acc} متر.`, `GPS captured (±${acc}m accuracy).`)
+            : t('تم تحديد موقعك الحالي بنجاح على الخريطة.', 'Current GPS location pinned on map.');
+          setGpsFeedback({ kind: 'ok', text: okText });
+          pushToast('success', okText);
+        },
+        (geoErr) => {
+          setGpsBusy(false);
+          const msg =
+            geoErr.code === 1
+              ? t('تم رفض صلاحية الموقع — فعّل إذن الموقع أو انقر على الخريطة لتحديد المتجر.', 'Location permission denied — allow access or tap the map to pin your store.')
+              : t('تعذر التقاط إشارة GPS بسرعة — يمكنك التحرك أو النقر على الخريطة لتحديد الموقع.', 'Could not get fast GPS fix — tap the map to set the exact store pin.');
+          setGpsFeedback({ kind: 'error', text: msg });
+          pushToast('warning', msg);
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 },
+      );
+    },
+    [t, pushToast],
+  );
+
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
@@ -313,22 +362,26 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       }
 
       if (myStore.store) {
+        const storeChanged = lastLoadedStoreIdRef.current !== myStore.store.id;
         setSelectedStoreId((prev) => prev || myStore.store!.id);
-        setStoreEdit({
-          workingHours: myStore.store.workingHours,
-          deliveryFee: myStore.store.deliveryFee,
-          minOrderAmount: myStore.store.minOrderAmount,
-          deliveryRadiusKm: String(myStore.store.deliveryRadiusKm),
-          city: myStore.store.city,
-          district: myStore.store.district || '',
-          addressText: myStore.store.addressText,
-          lat: myStore.store.lat,
-          lng: myStore.store.lng,
-          isOpen: myStore.store.isOpen,
-          isTemporarilyClosed: Boolean(myStore.store.isTemporarilyClosed),
-          closureReason: myStore.store.closureReason || '',
-          imageUrl: myStore.store.imageUrl || '',
-        });
+        if (storeChanged || !storeEditDirtyRef.current) {
+          lastLoadedStoreIdRef.current = myStore.store.id;
+          setStoreEdit({
+            workingHours: myStore.store.workingHours,
+            deliveryFee: myStore.store.deliveryFee,
+            minOrderAmount: myStore.store.minOrderAmount,
+            deliveryRadiusKm: String(myStore.store.deliveryRadiusKm),
+            city: myStore.store.city,
+            district: myStore.store.district || '',
+            addressText: myStore.store.addressText,
+            lat: myStore.store.lat,
+            lng: myStore.store.lng,
+            isOpen: myStore.store.isOpen,
+            isTemporarilyClosed: Boolean(myStore.store.isTemporarilyClosed),
+            closureReason: myStore.store.closureReason || '',
+            imageUrl: myStore.store.imageUrl || '',
+          });
+        }
       }
     } catch (err) {
       if (showFeedback) {
@@ -445,6 +498,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             crNumber: authForm.crNumber,
             city: authForm.city,
             addressText: authForm.addressText,
+            lat: authForm.lat,
+            lng: authForm.lng,
           },
         });
         if (!res?.token) throw new Error(t('تعذر إنشاء الحساب حالياً، يرجى المحاولة مجدداً.', 'Unable to create account right now.'));
@@ -652,6 +707,71 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                   placeholder={t('العنوان التفصيلي للمتجر', 'Store Address')}
                   className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
                 />
+                <div className="space-y-2 p-3 rounded-xl border border-stone-200 dark:border-[#2A313C] bg-stone-50 dark:bg-[#101216]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#141519] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>{t('موقع المتجر الجغرافي (GPS أو الخريطة)', 'Store GPS / Map Location')}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={gpsBusy}
+                      onClick={() =>
+                        captureCurrentGps((lat, lng) => {
+                          setAuthForm((prev) => ({ ...prev, lat, lng, locationPicked: true }));
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <LocateFixed className="w-3.5 h-3.5" />
+                      <span>
+                        {gpsBusy
+                          ? t('جاري تحديد الموقع...', 'Locating...')
+                          : t('تحديد موقعي الحالي بالـ GPS', 'Use My Current GPS')}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-stone-600 dark:text-stone-400 flex flex-wrap items-center justify-between gap-1">
+                    <span dir="ltr" className="font-mono">
+                      {authForm.lat.toFixed(6)}, {authForm.lng.toFixed(6)}
+                    </span>
+                    <span className={authForm.locationPicked ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-600 dark:text-amber-400'}>
+                      {authForm.locationPicked
+                        ? gpsAccuracyMeters
+                          ? t(`تم تثبيت الموقع (±${gpsAccuracyMeters}م)`, `Location pinned (±${gpsAccuracyMeters}m)`)
+                          : t('تم تثبيت الموقع بدقة', 'Location pinned')
+                        : t('اضغط زر GPS أو انقر على الخريطة لتثبيت موقع متجرك', 'Tap GPS or click map to pin your store')}
+                    </span>
+                  </div>
+                  {gpsFeedback && (
+                    <div className={`text-[11px] ${gpsFeedback.kind === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                      {gpsFeedback.text}
+                    </div>
+                  )}
+                  <LiveMap
+                    center={[authForm.lat, authForm.lng]}
+                    markers={[
+                      {
+                        id: 'register-store-pin',
+                        lat: authForm.lat,
+                        lng: authForm.lng,
+                        label: authForm.storeNameAr || t('موقع المتجر', 'Store Pin'),
+                        kind: 'branch',
+                      },
+                    ]}
+                    lang={lang}
+                    heightClass="h-44"
+                    interactivePick
+                    onPickLocation={(lat, lng) => {
+                      setAuthForm((prev) => ({ ...prev, lat, lng, locationPicked: true }));
+                      setGpsAccuracyMeters(null);
+                      setGpsFeedback({
+                        kind: 'ok',
+                        text: t('تم تثبيت الدبوس على الخريطة — سيُحفظ مع طلب المتجر.', 'Pin placed on map — will be saved with registration.'),
+                      });
+                    }}
+                  />
+                </div>
               </>
             )}
 
@@ -1726,7 +1846,13 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                   imageUrl: storeEdit.imageUrl,
                 },
               });
-              setSuccessMsg(t('تم تحديث إعدادات الفرع بنجاح', 'Store settings saved'));
+              storeEditDirtyRef.current = false;
+              const okMsg = t(
+                `تم حفظ إعدادات الفرع والموقع (${storeEdit.lat.toFixed(5)}, ${storeEdit.lng.toFixed(5)}) بنجاح`,
+                `Store settings & GPS saved (${storeEdit.lat.toFixed(5)}, ${storeEdit.lng.toFixed(5)})`,
+              );
+              setSuccessMsg(okMsg);
+              pushToast('success', okMsg);
               await loadMerchantWorkspace();
             }}
             className="max-w-3xl p-6 bg-white rounded-xl border border-stone-200 space-y-4"
@@ -1796,15 +1922,68 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               </label>
             </div>
 
-            <div className="space-y-1">
-              <div className="text-xs font-semibold">{t('تحديد موقع الفرع على الخريطة (اضغط على الخريطة)', 'Click map to set branch GPS location')}</div>
+            <div className="space-y-2 p-3.5 rounded-xl border border-stone-200 dark:border-[#2A313C] bg-stone-50 dark:bg-[#101216]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-[#D4AF37]" />
+                  <span>{t('تحديد موقع الفرع (GPS سريع أو النقر على الخريطة)', 'Set branch location (Fast GPS or click map)')}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={gpsBusy}
+                  onClick={() =>
+                    captureCurrentGps((lat, lng) => {
+                      storeEditDirtyRef.current = true;
+                      setStoreEdit((prev) => ({ ...prev, lat, lng }));
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#0D0E11] text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <LocateFixed className="w-3.5 h-3.5" />
+                  <span>
+                    {gpsBusy
+                      ? t('جاري تحديد موقعك...', 'Locating...')
+                      : t('تحديد موقعي الحالي بالـ GPS', 'Detect My GPS Location')}
+                  </span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-600 dark:text-stone-400">
+                <span className="font-mono">
+                  {t('الإحداثيات:', 'Coords:')}{' '}
+                  <span dir="ltr" className="inline-block">
+                    {Number(storeEdit.lat).toFixed(6)}, {Number(storeEdit.lng).toFixed(6)}
+                  </span>
+                </span>
+                {gpsAccuracyMeters ? (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {t(`دقة GPS: ±${gpsAccuracyMeters}م`, `GPS Accuracy: ±${gpsAccuracyMeters}m`)}
+                  </span>
+                ) : Math.abs(storeEdit.lat - 15.3694) < 0.0005 && Math.abs(storeEdit.lng - 44.191) < 0.0005 ? (
+                  <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                    {t('موقع افتراضي — يرجى التقاط GPS أو النقر على الخريطة ثم حفظ الإعدادات', 'Default pin — capture GPS or click map, then Save')}
+                  </span>
+                ) : null}
+              </div>
+              {gpsFeedback && (
+                <div className={`text-[11px] ${gpsFeedback.kind === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                  {gpsFeedback.text}
+                </div>
+              )}
               <LiveMap
                 center={[storeEdit.lat, storeEdit.lng]}
                 markers={[{ id: 'store-pin', lat: storeEdit.lat, lng: storeEdit.lng, label: storeData.store.nameAr, kind: 'branch' }]}
                 lang={lang}
-                heightClass="h-56"
+                heightClass="h-60"
                 interactivePick
-                onPickLocation={(lat, lng) => setStoreEdit((prev) => ({ ...prev, lat, lng }))}
+                onPickLocation={(lat, lng) => {
+                  storeEditDirtyRef.current = true;
+                  setStoreEdit((prev) => ({ ...prev, lat, lng }));
+                  setGpsAccuracyMeters(null);
+                  setGpsFeedback({
+                    kind: 'ok',
+                    text: t(`تم تحديد الموقع (${lat.toFixed(5)}, ${lng.toFixed(5)}) — اضغط «حفظ الإعدادات» لتأكيده.`, `Pinned (${lat.toFixed(5)}, ${lng.toFixed(5)}) — press Save Changes.`),
+                  });
+                }}
               />
             </div>
 
@@ -2047,14 +2226,34 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               placeholder={t('العنوان التفصيلي للفرع', 'Branch address')}
               className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
             />
-            <LiveMap
-              center={[newBranch.lat, newBranch.lng]}
-              markers={[{ id: 'new-br', lat: newBranch.lat, lng: newBranch.lng, label: newBranch.nameAr || 'New Branch', kind: 'branch' }]}
-              lang={lang}
-              heightClass="h-44"
-              interactivePick
-              onPickLocation={(lat, lng) => setNewBranch((prev) => ({ ...prev, lat, lng }))}
-            />
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span dir="ltr" className="font-mono text-stone-600 dark:text-stone-400">
+                  {Number(newBranch.lat).toFixed(6)}, {Number(newBranch.lng).toFixed(6)}
+                </span>
+                <button
+                  type="button"
+                  disabled={gpsBusy}
+                  onClick={() =>
+                    captureCurrentGps((lat, lng) => {
+                      setNewBranch((prev) => ({ ...prev, lat, lng }));
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <LocateFixed className="w-3.5 h-3.5" />
+                  <span>{gpsBusy ? t('جاري التحديد...', 'Locating...') : t('موقعي الحالي GPS', 'My GPS')}</span>
+                </button>
+              </div>
+              <LiveMap
+                center={[newBranch.lat, newBranch.lng]}
+                markers={[{ id: 'new-br', lat: newBranch.lat, lng: newBranch.lng, label: newBranch.nameAr || 'New Branch', kind: 'branch' }]}
+                lang={lang}
+                heightClass="h-44"
+                interactivePick
+                onPickLocation={(lat, lng) => setNewBranch((prev) => ({ ...prev, lat, lng }))}
+              />
+            </div>
             <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
               {t('إنشاء الفرع', 'Create Branch')}
             </button>

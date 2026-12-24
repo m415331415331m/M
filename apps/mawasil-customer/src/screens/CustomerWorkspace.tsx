@@ -290,7 +290,7 @@ export function CustomerWorkspace({
     setPromos(oRes.promotions ?? []);
   }, [searchQ, activeType, selectedZoneId]);
 
-  const loadCustomerData = useCallback(async () => {
+  const loadCustomerData = useCallback(async (forceFresh = false) => {
     if (!user) {
       setAddresses([]);
       setFavorites([]);
@@ -301,20 +301,26 @@ export function CustomerWorkspace({
       setNotifications([]);
       return;
     }
+    if (forceFresh) {
+      invalidateApiCache('/api/customer/');
+      invalidateApiCache('/api/notifications');
+      invalidateApiCache('/api/support/');
+    }
+    const reqOpts = { swr: !forceFresh };
     const [addrRes, favRes, ordRes, walRes, tktRes, notifRes, prefRes, loyRes, sessRes, bio] = await Promise.all([
-      apiRequest<{ addresses: CustomerAddress[] }>('/api/customer/addresses').catch(() => ({ addresses: [] })),
-      apiRequest<{ favorites: StoreItem[] }>('/api/customer/favorites').catch(() => ({ favorites: [] })),
-      apiRequest<{ orders: OrderRecord[] }>('/api/customer/orders').catch(() => ({ orders: [] })),
-      apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; loyaltyPoints?: number }>('/api/customer/wallet').catch(() => ({
+      apiRequest<{ addresses: CustomerAddress[] }>('/api/customer/addresses', reqOpts).catch(() => ({ addresses: [] })),
+      apiRequest<{ favorites: StoreItem[] }>('/api/customer/favorites', reqOpts).catch(() => ({ favorites: [] })),
+      apiRequest<{ orders: OrderRecord[] }>('/api/customer/orders', reqOpts).catch(() => ({ orders: [] })),
+      apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; loyaltyPoints?: number }>('/api/customer/wallet', reqOpts).catch(() => ({
         wallet: null,
         transactions: [],
         loyaltyPoints: 0,
       })),
-      apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets').catch(() => ({ tickets: [] })),
-      apiRequest<{ notifications: NotificationItem[] }>('/api/notifications').catch(() => ({ notifications: [] })),
-      apiRequest<{ preferences?: NotificationPreferences }>('/api/notifications/preferences').catch(() => ({ preferences: undefined })),
-      apiRequest<{ loyaltyPoints: number; tier: string; nextTierAt: number | null; pointsToNextTier: number }>('/api/customer/loyalty').catch(() => null),
-      apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions').catch(() => ({ sessions: [] })),
+      apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets', reqOpts).catch(() => ({ tickets: [] })),
+      apiRequest<{ notifications: NotificationItem[] }>('/api/notifications', reqOpts).catch(() => ({ notifications: [] })),
+      apiRequest<{ preferences?: NotificationPreferences }>('/api/notifications/preferences', reqOpts).catch(() => ({ preferences: undefined })),
+      apiRequest<{ loyaltyPoints: number; tier: string; nextTierAt: number | null; pointsToNextTier: number }>('/api/customer/loyalty', reqOpts).catch(() => null),
+      apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions', reqOpts).catch(() => ({ sessions: [] })),
       checkBiometricAvailability().catch(() => null),
     ]);
     setAddresses(addrRes.addresses ?? []);
@@ -356,7 +362,7 @@ export function CustomerWorkspace({
     // Non-blocking health & offline queue flush so catalog & orders render immediately
     syncOfflineAndHealth().catch(() => {});
     try {
-      await Promise.all([loadPublicCatalog(true), loadCustomerData()]);
+      await Promise.all([loadPublicCatalog(true), loadCustomerData(true)]);
     } catch (err) {
       setBannerError((err as Error).message);
     } finally {
@@ -516,10 +522,13 @@ export function CustomerWorkspace({
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         loadPublicCatalog(true).catch(() => {});
+        if (user) {
+          loadCustomerData(true).catch(() => {});
+        }
       }
     });
     return () => sub.remove();
-  }, [loadPublicCatalog]);
+  }, [loadPublicCatalog, loadCustomerData, user]);
 
   // Automatic 12s live catalog & store detail sync for all users (guests & signed-in) while app is foregrounded
   useEffect(() => {

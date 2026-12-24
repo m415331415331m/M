@@ -552,8 +552,14 @@ export function createApiRouter() {
             country: defaults.countryNameAr,
             city: String(body.city || defaults.defaultCity).trim(),
             currencyCode: defaults.currencyCode,
-            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : defaults.defaultLat,
-            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : defaults.defaultLng,
+            lat:
+              Number.isFinite(Number(body.lat)) && Number(body.lat) >= -90 && Number(body.lat) <= 90
+                ? Number(Number(body.lat).toFixed(6))
+                : defaults.defaultLat,
+            lng:
+              Number.isFinite(Number(body.lng)) && Number(body.lng) >= -180 && Number(body.lng) <= 180
+                ? Number(Number(body.lng).toFixed(6))
+                : defaults.defaultLng,
             deliveryRadiusKm: 18,
             deliveryFee: defaults.baseDeliveryFee.toFixed(2),
             minOrderAmount: (defaults.currencyCode === 'YER' ? 1500 : 15).toFixed(2),
@@ -3101,8 +3107,14 @@ export function createApiRouter() {
             country: defaults.countryNameAr,
             city: String(body.city || defaults.defaultCity).trim(),
             currencyCode: defaults.currencyCode,
-            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : defaults.defaultLat,
-            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : defaults.defaultLng,
+            lat:
+              Number.isFinite(Number(body.lat)) && Number(body.lat) >= -90 && Number(body.lat) <= 90
+                ? Number(Number(body.lat).toFixed(6))
+                : defaults.defaultLat,
+            lng:
+              Number.isFinite(Number(body.lng)) && Number(body.lng) >= -180 && Number(body.lng) <= 180
+                ? Number(Number(body.lng).toFixed(6))
+                : defaults.defaultLng,
             workingHours: String(body.workingHours || '08:00 - 23:59').trim(),
             deliveryRadiusKm: Number(body.deliveryRadiusKm) || 18,
             deliveryFee: (Number(body.deliveryFee) || defaults.baseDeliveryFee).toFixed(2),
@@ -3199,8 +3211,12 @@ export function createApiRouter() {
       if (body.addressText?.trim()) updates.addressText = body.addressText.trim();
       if (body.city?.trim()) updates.city = body.city.trim();
       if (typeof body.district === 'string') updates.district = body.district.trim();
-      if (Number.isFinite(Number(body.lat))) updates.lat = Number(body.lat);
-      if (Number.isFinite(Number(body.lng))) updates.lng = Number(body.lng);
+      if (Number.isFinite(Number(body.lat)) && Number(body.lat) >= -90 && Number(body.lat) <= 90) {
+        updates.lat = Number(Number(body.lat).toFixed(6));
+      }
+      if (Number.isFinite(Number(body.lng)) && Number(body.lng) >= -180 && Number(body.lng) <= 180) {
+        updates.lng = Number(Number(body.lng).toFixed(6));
+      }
       if (body.workingHours?.trim()) updates.workingHours = body.workingHours.trim();
       if (Array.isArray(body.holidayDatesJson)) updates.holidayDatesJson = body.holidayDatesJson.map(String);
       if (typeof body.isTemporarilyClosed === 'boolean') updates.isTemporarilyClosed = body.isTemporarilyClosed;

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Linking,
   Modal,
   Platform,
@@ -211,19 +212,25 @@ export function DriverWorkspace({
     setQueueCounts(await getOfflineQueueCounts());
   }, [t]);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (forceFresh = true) => {
     // Non-blocking health & offline queue flush so offers & tasks open immediately
     syncQueuesAndHealth().catch(() => {});
+    if (forceFresh) {
+      invalidateApiCache('/api/driver/');
+      invalidateApiCache('/api/notifications');
+      invalidateApiCache('/api/support/');
+    }
+    const reqOpts = { swr: !forceFresh };
     try {
       const [prof, offRes, earnRes, walRes, tktRes, notifRes, prefRes, sessRes, bio] = await Promise.all([
-        apiRequest<{ driver: DriverProfile; activeOrders: DriverOrderRecord[]; historyOrders: DriverOrderRecord[] }>('/api/driver/profile'),
-        apiRequest<{ offers: DriverDispatchOffer[] }>('/api/driver/offers').catch(() => ({ offers: [] })),
-        apiRequest<DriverEarningsSummary>('/api/driver/earnings').catch(() => null),
-        apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; settlements?: DriverSettlementItem[] }>('/api/driver/wallet').catch(() => ({ wallet: null, transactions: [], settlements: [] })),
-        apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets').catch(() => ({ tickets: [] })),
-        apiRequest<{ notifications: NotificationItem[] }>('/api/notifications').catch(() => ({ notifications: [] })),
-        apiRequest<{ preferences?: NotificationPreferences }>('/api/notifications/preferences').catch(() => ({ preferences: undefined })),
-        apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions').catch(() => ({ sessions: [] })),
+        apiRequest<{ driver: DriverProfile; activeOrders: DriverOrderRecord[]; historyOrders: DriverOrderRecord[] }>('/api/driver/profile', reqOpts),
+        apiRequest<{ offers: DriverDispatchOffer[] }>('/api/driver/offers', reqOpts).catch(() => ({ offers: [] })),
+        apiRequest<DriverEarningsSummary>('/api/driver/earnings', reqOpts).catch(() => null),
+        apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; settlements?: DriverSettlementItem[] }>('/api/driver/wallet', reqOpts).catch(() => ({ wallet: null, transactions: [], settlements: [] })),
+        apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets', reqOpts).catch(() => ({ tickets: [] })),
+        apiRequest<{ notifications: NotificationItem[] }>('/api/notifications', reqOpts).catch(() => ({ notifications: [] })),
+        apiRequest<{ preferences?: NotificationPreferences }>('/api/notifications/preferences', reqOpts).catch(() => ({ preferences: undefined })),
+        apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions', reqOpts).catch(() => ({ sessions: [] })),
         checkBiometricAvailability().catch(() => null),
       ]);
       onDriverUpdated(prof.driver);
@@ -274,7 +281,16 @@ export function DriverWorkspace({
   }, []);
 
   useEffect(() => {
-    loadAll();
+    loadAll(true);
+  }, [loadAll]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        loadAll(true).catch(() => {});
+      }
+    });
+    return () => sub.remove();
   }, [loadAll]);
 
   useEffect(() => {

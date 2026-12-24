@@ -46,11 +46,24 @@ export function setOnUnauthorizedHandler(fn: (() => void) | null) {
 export function invalidateApiCache(prefix?: string): void {
   if (!prefix) {
     memoryGetCache.clear();
+    AsyncStorage.getAllKeys()
+      .then((keys) => {
+        const toRemove = keys.filter((k) => k.startsWith(GET_CACHE_PREFIX));
+        if (toRemove.length > 0) return AsyncStorage.multiRemove(toRemove);
+      })
+      .catch(() => {});
     return;
   }
   for (const key of Array.from(memoryGetCache.keys())) {
     if (key.startsWith(prefix)) memoryGetCache.delete(key);
   }
+  AsyncStorage.getAllKeys()
+    .then((keys) => {
+      const targetPrefix = `${GET_CACHE_PREFIX}${prefix}`;
+      const toRemove = keys.filter((k) => k.startsWith(targetPrefix));
+      if (toRemove.length > 0) return AsyncStorage.multiRemove(toRemove);
+    })
+    .catch(() => {});
 }
 
 export async function readCachedGet<T>(path: string): Promise<T | null> {
@@ -267,13 +280,19 @@ export async function apiRequest<T>(
   const execNetwork = async (): Promise<T> => {
     const baseUrl = getApiBaseUrl();
     const token = await getStoredToken();
-    const isFreshPublic = method === 'GET' && (options.swr === false || path.startsWith('/api/public/'));
+    const isFreshGet =
+      method === 'GET' &&
+      (options.swr === false ||
+        path.startsWith('/api/public/') ||
+        path.startsWith('/api/customer/') ||
+        path.startsWith('/api/notifications'));
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
-    if (isFreshPublic) {
+    if (isFreshGet) {
       headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
       headers['Pragma'] = 'no-cache';
+      headers['Expires'] = '0';
     }
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -293,10 +312,13 @@ export async function apiRequest<T>(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 6500);
       try {
-        const res = await fetch(`${baseUrl}${path}`, {
+        const wirePath = isFreshGet
+          ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
+          : path;
+        const res = await fetch(`${baseUrl}${wirePath}`, {
           method,
           headers,
-          cache: isFreshPublic ? 'no-store' : 'default',
+          cache: isFreshGet ? 'no-store' : 'default',
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
           signal: controller.signal,
         });
