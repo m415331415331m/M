@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { apiRequest, subscribeRealtimeEvents } from '../api/client';
+import { apiRequest, subscribeConnectionState, subscribeRealtimeEvents, type RealtimeConnectionState } from '../api/client';
 import {
   SUPPORT_ATTRIBUTION_AR,
   SUPPORT_ATTRIBUTION_EN,
@@ -43,21 +43,31 @@ export function DriverPendingScreen({
   const [uploadingType, setUploadingType] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [connState, setConnState] = useState<RealtimeConnectionState>('connecting');
 
   const loadDocs = useCallback(async () => {
     try {
-      const res = await apiRequest<{ documents: DriverDocumentItem[] }>('/api/driver/documents');
+      const res = await apiRequest<{ documents: DriverDocumentItem[] }>('/api/driver/documents', { swr: false });
       setDocs(res.documents ?? []);
-    } catch {
-      setDocs([]);
+      setErr((prev) => (prev.startsWith('تعذر تحميل الوثائق') || prev.startsWith('Could not load documents') ? '' : prev));
+    } catch (e) {
+      setErr(
+        isAr
+          ? `تعذر تحميل الوثائق بسبب مشكلة في الشبكة: ${(e as Error)?.message || ''}`
+          : `Could not load documents due to a network issue: ${(e as Error)?.message || ''}`,
+      );
     } finally {
       setLoadingDocs(false);
     }
-  }, []);
+  }, [isAr]);
 
   useEffect(() => {
     loadDocs();
   }, [loadDocs]);
+
+  useEffect(() => {
+    return subscribeConnectionState(setConnState);
+  }, []);
 
   // Real-time unlock the instant Admin approves the driver or reviews a document
   useEffect(() => {
@@ -73,6 +83,9 @@ export function DriverPendingScreen({
         void loadDocs();
         void onRefreshProfile();
       }
+    }, () => {
+      void loadDocs();
+      void onRefreshProfile();
     });
     const timer = setInterval(() => {
       if (AppState.currentState !== 'active') return;
@@ -90,7 +103,7 @@ export function DriverPendingScreen({
       clearInterval(timer);
       appSub.remove();
     };
-  }, [loadDocs, onRefreshProfile]);
+  }, [loadDocs, onRefreshProfile, user.id, onLogout]);
 
   const pickAndUpload = async (
     docType: 'NATIONAL_ID' | 'DRIVER_LICENSE' | 'VEHICLE_REG',
@@ -156,6 +169,16 @@ export function DriverPendingScreen({
           <Text style={styles.sub}>{user.fullName}</Text>
         </View>
       </View>
+
+      {connState === 'polling' || connState === 'offline' ? (
+        <View style={{ backgroundColor: c.warningBg, borderBottomWidth: 1, borderBottomColor: c.border, paddingHorizontal: 14, paddingVertical: 8 }}>
+          <Text style={{ color: c.warning, fontSize: 11, fontWeight: '700', textAlign: 'center' }}>
+            {connState === 'offline'
+              ? t('انقطاع مؤقت في الشبكة — نعيد المحاولة تلقائياً.', 'Connection lost — retrying automatically.')
+              : t('اتصال متقطع — يتم تحديث حالة الاعتماد احتياطياً كل 12 ثانية.', 'Unstable connection — checking approval status every 12s.')}
+          </Text>
+        </View>
+      ) : null}
 
       <ScrollView style={[styles.scroll, { backgroundColor: c.bg }]} contentContainerStyle={styles.scrollPad}>
         <View style={[styles.statusCard, { backgroundColor: c.panel, borderColor: c.gold }]}>

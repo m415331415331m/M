@@ -4,6 +4,8 @@ import {
   computeRetryDelayMs,
   isRetryableHttpStatus,
   readSwrCache,
+  WS_FALLBACK_AFTER_MS,
+  WS_POLLING_INTERVAL_MS,
   writeSwrCache,
   type NetworkConnectionSnapshot,
   type NetworkProfile,
@@ -157,14 +159,24 @@ export async function apiRequest<T>(
       headers['X-Idempotency-Key'] = options.idempotencyKey;
     }
 
-    const shouldBypassHttpCache = Boolean(options.bypassCache) || (method === 'GET' && path.startsWith('/api/public/'));
+    const shouldBypassHttpCache =
+      Boolean(options.bypassCache) ||
+      (method === 'GET' &&
+        (path.startsWith('/api/public/') ||
+          path.startsWith('/api/customer/') ||
+          path.startsWith('/api/driver/') ||
+          path.startsWith('/api/merchant/') ||
+          path.startsWith('/api/admin/') ||
+          path.startsWith('/api/notifications') ||
+          path.startsWith('/api/orders/')));
     if (shouldBypassHttpCache) {
       headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
       headers['Pragma'] = 'no-cache';
+      headers['Expires'] = '0';
     }
     const canRetry = canRetryRequest(method, Boolean(options.idempotencyKey));
-    const maxRetries = canRetry ? Math.min(2, options.retries ?? profile.maxGetRetries) : 0;
-    const timeoutMs = options.timeoutMs ?? profile.timeoutMs;
+    const maxRetries = canRetry ? Math.min(3, Math.max(0, options.retries ?? Math.max(2, profile.maxGetRetries))) : 0;
+    const timeoutMs = options.timeoutMs ?? Math.max(15_000, profile.timeoutMs);
 
     if (!options.bypassCache && profile.quality === 'offline' && options.swrCacheKey && method === 'GET') {
       const cached = readSwrCache<T>(options.swrCacheKey, options.swrMaxAgeMs);
@@ -268,10 +280,45 @@ let activeWs: WebSocket | null = null;
 let activeWsToken: string | null = null;
 let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let wsPingTimer: ReturnType<typeof setInterval> | null = null;
+let wsPollGraceTimer: ReturnType<typeof setTimeout> | null = null;
+let wsPollIntervalTimer: ReturnType<typeof setInterval> | null = null;
 let wsAttempt = 0;
 let wsHasConnectedOnce = false;
 const wsSeenEventIds = new Set<string>();
 const wsSeenOrder: string[] = [];
+
+function clearSharedPollingFallback(): void {
+  if (wsPollGraceTimer) {
+    clearTimeout(wsPollGraceTimer);
+    wsPollGraceTimer = null;
+  }
+  if (wsPollIntervalTimer) {
+    clearInterval(wsPollIntervalTimer);
+    wsPollIntervalTimer = null;
+  }
+}
+
+function scheduleSharedPollingFallback(): void {
+  if (wsListeners.size === 0 || wsPollGraceTimer || wsPollIntervalTimer) return;
+  wsPollGraceTimer = setTimeout(() => {
+    wsPollGraceTimer = null;
+    if (wsListeners.size === 0 || (activeWs && activeWs.readyState === WebSocket.OPEN)) return;
+    for (const listener of wsListeners) {
+      listener.onResync?.();
+    }
+    if (!wsPollIntervalTimer && wsListeners.size > 0) {
+      wsPollIntervalTimer = setInterval(() => {
+        if (wsListeners.size === 0 || (activeWs && activeWs.readyState === WebSocket.OPEN)) {
+          clearSharedPollingFallback();
+          return;
+        }
+        for (const listener of wsListeners) {
+          listener.onResync?.();
+        }
+      }, WS_POLLING_INTERVAL_MS);
+    }
+  }, WS_FALLBACK_AFTER_MS);
+}
 
 function markSharedEventSeen(id?: string): boolean {
   if (!id) return false;
@@ -286,6 +333,7 @@ function markSharedEventSeen(id?: string): boolean {
 }
 
 function closeSharedWs(): void {
+  clearSharedPollingFallback();
   if (wsRetryTimer) {
     clearTimeout(wsRetryTimer);
     wsRetryTimer = null;
@@ -298,6 +346,7 @@ function closeSharedWs(): void {
     const s = activeWs;
     activeWs = null;
     s.onclose = null;
+    s.onerror = null;
     s.close();
   }
 }
@@ -310,14 +359,16 @@ function ensureSharedWsConnected(): void {
   }
   const profile = readNetworkProfile();
   if (profile.quality === 'offline') {
+    scheduleSharedPollingFallback();
     if (!wsRetryTimer) {
       wsRetryTimer = setTimeout(() => {
         wsRetryTimer = null;
         ensureSharedWsConnected();
-      }, 800);
+      }, 1_500);
     }
     return;
   }
+  scheduleSharedPollingFallback();
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const { scope } = getBrowserStores();
   const tokenSnap = inMemoryBearerToken;
@@ -333,6 +384,7 @@ function ensureSharedWsConnected(): void {
 
     ws.onopen = () => {
       wsAttempt = 0;
+      clearSharedPollingFallback();
       if (wsPingTimer) clearInterval(wsPingTimer);
       wsPingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -370,6 +422,10 @@ function ensureSharedWsConnected(): void {
       }
     };
 
+    ws.onerror = () => {
+      scheduleSharedPollingFallback();
+    };
+
     ws.onclose = () => {
       if (activeWs === ws) activeWs = null;
       if (wsPingTimer) {
@@ -377,6 +433,7 @@ function ensureSharedWsConnected(): void {
         wsPingTimer = null;
       }
       if (wsListeners.size > 0) {
+        scheduleSharedPollingFallback();
         const base = Math.min(350, profile.wsBaseRetryMs);
         const delay = Math.min(profile.wsMaxRetryMs, computeRetryDelayMs(wsAttempt, base));
         wsAttempt += 1;
@@ -387,6 +444,7 @@ function ensureSharedWsConnected(): void {
       }
     };
   } catch {
+    scheduleSharedPollingFallback();
     wsRetryTimer = setTimeout(() => {
       wsRetryTimer = null;
       ensureSharedWsConnected();

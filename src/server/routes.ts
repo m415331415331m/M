@@ -5708,7 +5708,9 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Invalid driver ID' });
         return;
       }
-      const rawStatus = String((req.body as { status?: string })?.status || 'APPROVED').toUpperCase();
+      const body = (req.body as { status?: string; reason?: string }) || {};
+      const rawStatus = String(body.status || 'APPROVED').toUpperCase();
+      const reason = String(body.reason || '').trim().slice(0, 400);
       const allowedStatuses = ['APPROVED', 'REJECTED', 'NEEDS_MORE_INFO', 'SUSPENDED', 'PENDING'] as const;
       const status = allowedStatuses.includes(rawStatus as (typeof allowedStatuses)[number]) ? rawStatus : 'APPROVED';
 
@@ -5755,11 +5757,15 @@ export function createApiRouter() {
           bodyAr:
             status === 'APPROVED'
               ? 'تم اعتماد حسابك كمندوب بنجاح! يمكنك الآن الاتصال واستقبال طلبات التوصيل.'
-              : `تم تحديث حالة حسابك إلى (${status})، يرجى مراجعة صفحة التوثيق.`,
+              : reason
+                ? `تم تحديث حالة حسابك إلى (${status}) — السبب: ${reason}`
+                : `تم تحديث حالة حسابك إلى (${status})، يرجى مراجعة صفحة التوثيق.`,
           bodyEn:
             status === 'APPROVED'
               ? 'Your courier account is approved. You can now go online and accept delivery tasks.'
-              : `Your courier account status is now (${status}). Please review KYC requirements.`,
+              : reason
+                ? `Your courier account status is now (${status}) — Reason: ${reason}`
+                : `Your courier account status is now (${status}). Please review KYC requirements.`,
           entityType: 'KYC',
           entityId: driverId,
           targetRoute: '/documents',
@@ -5770,20 +5776,20 @@ export function createApiRouter() {
 
       wsHub.broadcast(
         'kyc:updated',
-        { entityType: 'DRIVER', entityId: driverId, status, entityUpdated: true, approvedDocsCount },
+        { entityType: 'DRIVER', entityId: driverId, status, reason, entityUpdated: true, approvedDocsCount },
         { userIds: updated.userId ? [updated.userId] : [], driverId },
       );
       if (updated.userId) {
         wsHub.broadcast(
           'user:updated',
-          { userId: updated.userId, driverId, verificationStatus: status, isOnline: updated.isOnline },
+          { userId: updated.userId, driverId, verificationStatus: status, reason, isOnline: updated.isOnline },
           { userIds: [updated.userId], driverId },
         );
       }
       wsHub.schedulePresenceBroadcast();
 
-      await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status, approvedDocsCount }, req.ip ?? '');
-      res.json({ driver: updated, approvedDocsCount });
+      await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status, reason, approvedDocsCount }, req.ip ?? '');
+      res.json({ driver: updated, approvedDocsCount, reason });
     },
   );
 

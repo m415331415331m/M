@@ -13,6 +13,15 @@ const OFFLINE_QUEUE_KEY = 'wesal_customer_offline_queue_v1';
 const SWR_FRESH_MS = 10_000;
 
 export type ApiErrorCode = 'OFFLINE' | 'TIMEOUT' | 'UNAUTHORIZED' | 'SERVER' | 'CLIENT';
+export type RealtimeConnectionState = 'connecting' | 'connected' | 'polling' | 'offline';
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const WS_FALLBACK_AFTER_MS = 5_000;
+const WS_POLLING_INTERVAL_MS = 12_000;
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+}
 
 export class ApiError extends Error {
   code: ApiErrorCode;
@@ -41,6 +50,32 @@ let cacheGeneration = 0;
 let pendingInvalidation: Promise<void> = Promise.resolve();
 let onUnauthorizedHandler: (() => void) | null = null;
 const tokenListeners = new Set<(token: string | null) => void>();
+let currentConnectionState: RealtimeConnectionState = 'connecting';
+const connectionStateListeners = new Set<(state: RealtimeConnectionState) => void>();
+
+function setConnectionState(next: RealtimeConnectionState) {
+  if (currentConnectionState === next) return;
+  currentConnectionState = next;
+  for (const cb of connectionStateListeners) {
+    try {
+      cb(next);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function getRealtimeConnectionState(): RealtimeConnectionState {
+  return currentConnectionState;
+}
+
+export function subscribeConnectionState(cb: (state: RealtimeConnectionState) => void): () => void {
+  connectionStateListeners.add(cb);
+  cb(currentConnectionState);
+  return () => {
+    connectionStateListeners.delete(cb);
+  };
+}
 
 function notifyTokenListeners(token: string | null) {
   for (const cb of tokenListeners) {
@@ -284,8 +319,8 @@ export async function flushOfflineQueue(): Promise<{ flushed: number; remaining:
 }
 
 function sleepWithJitter(attempt: number): Promise<void> {
-  const baseMs = 180 * Math.pow(2, attempt);
-  const jitter = Math.floor(Math.random() * 90);
+  const baseMs = 300 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 140);
   return new Promise((r) => setTimeout(r, baseMs + jitter));
 }
 
@@ -332,13 +367,13 @@ export async function apiRequest<T>(
       headers['X-Idempotency-Key'] = options.idempotencyKey;
     }
 
-    const canRetry = method === 'GET' || Boolean(options.idempotencyKey);
-    const maxRetries = canRetry ? Math.min(2, options.retries ?? 1) : 0;
+    const canRetry = method === 'GET' || method === 'HEAD' || Boolean(options.idempotencyKey);
+    const maxRetries = canRetry ? Math.min(3, Math.max(0, options.retries ?? 2)) : 0;
 
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
+      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
       try {
         const wirePath = isFreshGet
           ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
@@ -375,11 +410,16 @@ export async function apiRequest<T>(
               401,
             );
           }
-          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
+          if (isTransientHttpStatus(res.status) && attempt < maxRetries) {
             await sleepWithJitter(attempt);
             continue;
           }
-          const code: ApiErrorCode = res.status >= 500 ? 'SERVER' : 'CLIENT';
+          const code: ApiErrorCode =
+            res.status === 408
+              ? 'TIMEOUT'
+              : res.status >= 500 || isTransientHttpStatus(res.status)
+                ? 'SERVER'
+                : 'CLIENT';
           throw new ApiError(
             String(data.errorAr || data.error || `تعذر إتمام الطلب (${res.status})`),
             code,
@@ -407,7 +447,8 @@ export async function apiRequest<T>(
         return data as T;
       } catch (err) {
         if (err instanceof ApiError) {
-          if ((err.code === 'SERVER' || err.code === 'OFFLINE') && attempt < maxRetries) {
+          const retryableCode = err.code === 'SERVER' || err.code === 'OFFLINE' || err.code === 'TIMEOUT';
+          if (retryableCode && attempt < maxRetries) {
             lastErr = err;
             await sleepWithJitter(attempt);
             continue;
@@ -482,10 +523,43 @@ export function subscribeRealtimeEvents(
   let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let pollGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollIntervalTimer: ReturnType<typeof setInterval> | null = null;
   let attempt = 0;
   let hasConnectedOnce = false;
   const seenEventIds = new Set<string>();
   const seenOrder: string[] = [];
+
+  const clearPollingFallback = () => {
+    if (pollGraceTimer) {
+      clearTimeout(pollGraceTimer);
+      pollGraceTimer = null;
+    }
+    if (pollIntervalTimer) {
+      clearInterval(pollIntervalTimer);
+      pollIntervalTimer = null;
+    }
+  };
+
+  const schedulePollingFallback = () => {
+    if (closed || pollGraceTimer || pollIntervalTimer) return;
+    pollGraceTimer = setTimeout(() => {
+      pollGraceTimer = null;
+      if (closed || (socket && socket.readyState === WebSocket.OPEN)) return;
+      setConnectionState('polling');
+      if (onResync) onResync();
+      if (!pollIntervalTimer && !closed) {
+        pollIntervalTimer = setInterval(() => {
+          if (closed || (socket && socket.readyState === WebSocket.OPEN)) {
+            clearPollingFallback();
+            return;
+          }
+          setConnectionState('polling');
+          if (onResync) onResync();
+        }, WS_POLLING_INTERVAL_MS);
+      }
+    }, WS_FALLBACK_AFTER_MS);
+  };
 
   const markEventSeen = (id?: string): boolean => {
     if (!id) return false;
@@ -510,6 +584,7 @@ export function subscribeRealtimeEvents(
       const old = socket;
       socket = null;
       old.onclose = null;
+      old.onerror = null;
       try {
         old.close();
       } catch {
@@ -521,6 +596,11 @@ export function subscribeRealtimeEvents(
       retryTimer = null;
     }
 
+    if (!pollIntervalTimer) {
+      setConnectionState('connecting');
+    }
+    schedulePollingFallback();
+
     connectedToken = token ?? null;
     const wsBase = getApiBaseUrl().replace(/^http/i, 'ws');
     const wsUrl = token
@@ -531,6 +611,7 @@ export function subscribeRealtimeEvents(
       ws = new WebSocket(wsUrl);
       socket = ws;
     } catch {
+      schedulePollingFallback();
       const delay = Math.min(15_000, 600 * Math.pow(2, attempt));
       attempt += 1;
       retryTimer = setTimeout(() => void connect(), delay);
@@ -538,7 +619,10 @@ export function subscribeRealtimeEvents(
     }
 
     ws.onopen = () => {
+      if (socket !== ws || closed) return;
       attempt = 0;
+      clearPollingFallback();
+      setConnectionState('connected');
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -576,6 +660,11 @@ export function subscribeRealtimeEvents(
         // Ignore malformed WS frame
       }
     };
+    ws.onerror = () => {
+      if (!closed) {
+        schedulePollingFallback();
+      }
+    };
     ws.onclose = (ev) => {
       if (socket === ws) socket = null;
       if (pingTimer) {
@@ -583,12 +672,14 @@ export function subscribeRealtimeEvents(
         pingTimer = null;
       }
       if (ev?.code === 4001) {
+        clearPollingFallback();
         void setStoredToken(null);
         void setCachedUser(null);
         if (onUnauthorizedHandler) onUnauthorizedHandler();
         return;
       }
       if (!closed) {
+        schedulePollingFallback();
         const delay = Math.min(15_000, 600 * Math.pow(2, attempt));
         attempt += 1;
         retryTimer = setTimeout(() => void connect(), delay);
@@ -607,10 +698,12 @@ export function subscribeRealtimeEvents(
   return () => {
     closed = true;
     tokenListeners.delete(onTokenChanged);
+    clearPollingFallback();
     if (retryTimer) clearTimeout(retryTimer);
     if (pingTimer) clearInterval(pingTimer);
     if (socket) {
       socket.onclose = null;
+      socket.onerror = null;
       socket.close();
       socket = null;
     }

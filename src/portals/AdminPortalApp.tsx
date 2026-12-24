@@ -258,6 +258,7 @@ export function AdminPortalApp() {
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocumentItem | null>(null);
   const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
   const [merchantNoteMap, setMerchantNoteMap] = useState<Record<number, string>>({});
+  const [driverNoteMap, setDriverNoteMap] = useState<Record<number, string>>({});
   const [busyVerifyId, setBusyVerifyId] = useState<string | null>(null);
 
   const [finance, setFinance] = useState<{
@@ -1831,11 +1832,19 @@ export function AdminPortalApp() {
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <input
+                          type="text"
+                          value={driverNoteMap[d.id] ?? ''}
+                          onChange={(e) => setDriverNoteMap((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                          placeholder={t('سبب الرفض / ملاحظة للمندوب (اختياري)', 'Reason / note for driver (optional)')}
+                          className="w-full sm:w-52 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-xs"
+                        />
                         <button
                           type="button"
                           onClick={async () => {
                             try {
                               await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
+                              setDriverNoteMap((prev) => ({ ...prev, [d.id]: '' }));
                               pushToast('success', t(`تم اعتماد المندوب ${d.fullName}`, `Approved driver ${d.fullName}`));
                               await loadAdminData(false);
                             } catch (err) {
@@ -1850,7 +1859,8 @@ export function AdminPortalApp() {
                           type="button"
                           onClick={async () => {
                             try {
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO' } });
+                              const reason = (driverNoteMap[d.id] ?? '').trim();
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO', reason } });
                               pushToast('info', t(`تم طلب استكمال وثائق ${d.fullName}`, `Requested more info from ${d.fullName}`));
                               await loadAdminData(false);
                             } catch (err) {
@@ -1865,7 +1875,8 @@ export function AdminPortalApp() {
                           type="button"
                           onClick={async () => {
                             try {
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED' } });
+                              const reason = (driverNoteMap[d.id] ?? '').trim();
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED', reason } });
                               pushToast('warning', t(`تم تعليق حساب ${d.fullName}`, `Suspended ${d.fullName}`));
                               await loadAdminData(false);
                             } catch (err) {
@@ -1880,7 +1891,8 @@ export function AdminPortalApp() {
                           type="button"
                           onClick={async () => {
                             try {
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
+                              const reason = (driverNoteMap[d.id] ?? '').trim();
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED', reason } });
                               pushToast('error', t(`تم رفض حساب ${d.fullName}`, `Rejected ${d.fullName}`));
                               await loadAdminData(false);
                             } catch (err) {

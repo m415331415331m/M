@@ -45,6 +45,12 @@ async function startServer() {
     const isDocumentPreviewPath =
       req.path.startsWith('/uploads/') || /^\/documents\/\d+\/content$/.test(req.path);
     res.setHeader('X-Frame-Options', isDocumentPreviewPath ? 'SAMEORIGIN' : 'DENY');
+    if (!isDocumentPreviewPath) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.setHeader('Surrogate-Control', 'no-store');
+    }
     const origin = req.headers.origin;
     const isAllowed =
       !origin ||

@@ -7,6 +7,9 @@ import {
   computeRetryDelayMs,
   formatCacheAgeLabel,
   isRetryableHttpStatus,
+  resolveRealtimeConnectionState,
+  WS_FALLBACK_AFTER_MS,
+  WS_POLLING_INTERVAL_MS,
 } from './networkResilience';
 
 test('classifyNetworkQuality detects offline, slow, fair, and fast connections accurately', () => {
@@ -32,14 +35,26 @@ test('buildNetworkProfile scales timeout and preferCacheFirst based on connectio
 
 test('retry helpers allow only safe or idempotent requests on transient HTTP codes', () => {
   assert.equal(canRetryRequest('GET', false), true);
+  assert.equal(canRetryRequest('HEAD', false), true);
   assert.equal(canRetryRequest('POST', false), false);
   assert.equal(canRetryRequest('POST', true), true);
-  assert.equal(isRetryableHttpStatus(429), true);
-  assert.equal(isRetryableHttpStatus(503), true);
+  for (const status of [408, 429, 502, 503, 504]) {
+    assert.equal(isRetryableHttpStatus(status), true);
+  }
   assert.equal(isRetryableHttpStatus(400), false);
   assert.equal(isRetryableHttpStatus(401), false);
+  assert.equal(isRetryableHttpStatus(404), false);
   assert.equal(computeRetryDelayMs(0, 300, 0.25, 0), 300);
   assert.equal(computeRetryDelayMs(2, 300, 0.25, 1), 1500);
+});
+
+test('resolveRealtimeConnectionState switches to polling after 5s WS disconnect and returns to connected on open', () => {
+  assert.equal(WS_FALLBACK_AFTER_MS, 5_000);
+  assert.ok(WS_POLLING_INTERVAL_MS >= 10_000 && WS_POLLING_INTERVAL_MS <= 15_000);
+  assert.equal(resolveRealtimeConnectionState({ online: true, wsOpen: true, disconnectedMs: 10_000 }), 'connected');
+  assert.equal(resolveRealtimeConnectionState({ online: false, wsOpen: false, disconnectedMs: 2_000 }), 'offline');
+  assert.equal(resolveRealtimeConnectionState({ online: true, wsOpen: false, disconnectedMs: 3_000 }), 'connecting');
+  assert.equal(resolveRealtimeConnectionState({ online: true, wsOpen: false, disconnectedMs: 5_000 }), 'polling');
 });
 
 test('formatCacheAgeLabel produces clear Arabic and English timestamps', () => {

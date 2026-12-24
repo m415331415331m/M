@@ -30,7 +30,9 @@ import {
   pingServerHealth,
   queueGpsPoint,
   readCachedGet,
+  subscribeConnectionState,
   subscribeRealtimeEvents,
+  type RealtimeConnectionState,
 } from '../api/client';
 import {
   startDriverBackgroundLocation,
@@ -110,6 +112,9 @@ export function DriverWorkspace({
   const [errBanner, setErrBanner] = useState('');
   const [okBanner, setOkBanner] = useState('');
   const [serverOnline, setServerOnline] = useState(true);
+  const [connState, setConnState] = useState<RealtimeConnectionState>('connecting');
+  const [dataNetworkError, setDataNetworkError] = useState('');
+  const [offersNetworkError, setOffersNetworkError] = useState('');
   const [queueCounts, setQueueCounts] = useState<{ gps: number; actions: number }>({ gps: 0, actions: 0 });
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -229,10 +234,14 @@ export function DriverWorkspace({
       invalidateApiCache('/api/support/');
     }
     const reqOpts = { swr: !forceFresh };
+    let offersFailedMsg = '';
     try {
       const [prof, offRes, earnRes, walRes, tktRes, notifRes, prefRes, sessRes, bio] = await Promise.all([
         apiRequest<{ driver: DriverProfile; activeOrders: DriverOrderRecord[]; historyOrders: DriverOrderRecord[] }>('/api/driver/profile', reqOpts),
-        apiRequest<{ offers: DriverDispatchOffer[] }>('/api/driver/offers', reqOpts).catch(() => ({ offers: [] })),
+        apiRequest<{ offers: DriverDispatchOffer[] }>('/api/driver/offers', reqOpts).catch((err) => {
+          offersFailedMsg = (err as Error)?.message || 'تعذر تحميل العروض بسبب مشكلة في الشبكة.';
+          return null;
+        }),
         apiRequest<DriverEarningsSummary>('/api/driver/earnings', reqOpts).catch(() => null),
         apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; settlements?: DriverSettlementItem[] }>('/api/driver/wallet', reqOpts).catch(() => ({ wallet: null, transactions: [], settlements: [] })),
         apiRequest<{ tickets: SupportTicket[] }>('/api/support/tickets', reqOpts).catch(() => ({ tickets: [] })),
@@ -241,10 +250,16 @@ export function DriverWorkspace({
         apiRequest<{ sessions: Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }> }>('/api/auth/sessions', reqOpts).catch(() => ({ sessions: [] })),
         checkBiometricAvailability().catch(() => null),
       ]);
+      setDataNetworkError('');
       onDriverUpdated(prof.driver);
       setActiveOrders(prof.activeOrders ?? []);
       setHistoryOrders(prof.historyOrders ?? []);
-      setOffers(offRes.offers ?? []);
+      if (offRes) {
+        setOffersNetworkError('');
+        setOffers(offRes.offers ?? []);
+      } else {
+        setOffersNetworkError(offersFailedMsg);
+      }
       setEarnings(earnRes);
       setWallet(walRes.wallet);
       setWalletTxs(walRes.transactions ?? []);
@@ -259,7 +274,9 @@ export function DriverWorkspace({
       setSessionsList((sessRes.sessions ?? []).filter((s) => !s.revokedAt).slice(0, 5));
       setBioAvail(bio);
     } catch (e) {
-      setErrBanner((e as Error).message);
+      const msg = (e as Error)?.message || 'تعذر الاتصال بالخادم، تحقق من الشبكة وحاول مجدداً.';
+      setDataNetworkError(msg);
+      setErrBanner(msg);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -310,6 +327,10 @@ export function DriverWorkspace({
 
   useEffect(() => {
     void isDriverSoundMuted().then(setSoundMuted);
+  }, []);
+
+  useEffect(() => {
+    return subscribeConnectionState(setConnState);
   }, []);
 
   useEffect(() => {
@@ -1031,12 +1052,14 @@ export function DriverWorkspace({
         </ScrollView>
       </View>
 
-      {!serverOnline || queueCounts.gps > 0 || queueCounts.actions > 0 ? (
+      {!serverOnline || queueCounts.gps > 0 || queueCounts.actions > 0 || connState === 'polling' || connState === 'offline' ? (
         <View style={[styles.offlineBar, { backgroundColor: c.warningBg, borderBottomColor: c.border }]}>
           <Text style={{ color: c.warning, fontSize: 11, fontWeight: '700', flex: 1 }}>
-            {!serverOnline
-              ? t('انقطاع مؤقت في الشبكة — تم حفظ المواقع والإجراءات محلياً.', 'Offline — GPS & actions cached locally.')
-              : t(`بانتظار المزامنة: ${queueCounts.gps} موقع · ${queueCounts.actions} إجراء`, `Queued: ${queueCounts.gps} GPS · ${queueCounts.actions} action(s)`)}
+            {!serverOnline || connState === 'offline'
+              ? t('انقطاع مؤقت في الشبكة — نعيد المحاولة تلقائياً.', 'Offline — retrying automatically.')
+              : connState === 'polling'
+                ? t('اتصال متقطع — تم تفعيل المزامنة الاحتياطية كل 12 ثانية.', 'Unstable connection — backup sync active every 12s.')
+                : t(`بانتظار المزامنة: ${queueCounts.gps} موقع · ${queueCounts.actions} إجراء`, `Queued: ${queueCounts.gps} GPS · ${queueCounts.actions} action(s)`)}
           </Text>
           <Pressable onPress={() => loadAll()} style={[styles.miniSyncBtn, { backgroundColor: c.obsidian }]}>
             <Text style={{ color: c.goldBright, fontSize: 11, fontWeight: '700' }}>{t('مزامنة', 'Sync')}</Text>
@@ -1143,14 +1166,29 @@ export function DriverWorkspace({
             </Text>
 
             {offers.length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.panel, borderColor: c.border, alignItems: 'center', gap: 8 }]}>
-                <Ionicons name={driver.isOnline ? 'navigate-circle-outline' : 'power-outline'} size={32} color={driver.isOnline ? c.goldTextOnBg : c.muted} />
-                <Text style={[styles.subText, { color: c.muted, textAlign: 'center' }]}>
-                  {driver.isOnline
-                    ? t('لا توجد طلبات جديدة حالياً — الرادار يراقب الطلبات الجاهزة من المطاعم تلقائياً.', 'No new delivery offers right now — radar is listening for ready orders.')
-                    : t('لا توجد طلبات جديدة حالياً — فعّل حالة "متصل الآن" بالأعلى لاستقبال العروض.', 'No new delivery offers right now — switch ONLINE above to receive offers.')}
-                </Text>
-              </View>
+              dataNetworkError || offersNetworkError ? (
+                <View style={[styles.emptyCard, { backgroundColor: c.panel, borderColor: c.danger, alignItems: 'center', gap: 8 }]}>
+                  <Ionicons name="cloud-offline-outline" size={30} color={c.danger} />
+                  <Text style={[styles.subText, { color: c.danger, fontWeight: '700', textAlign: 'center' }]}>
+                    {t('تعذر جلب العروض بسبب مشكلة في الشبكة.', 'Could not load offers due to a network issue.')}
+                  </Text>
+                  <Text style={[styles.subText, { color: c.muted, fontSize: 11, textAlign: 'center' }]}>
+                    {offersNetworkError || dataNetworkError}
+                  </Text>
+                  <Pressable onPress={() => { setRefreshing(true); loadAll(true); }} style={[styles.miniSyncBtn, { backgroundColor: c.gold, paddingHorizontal: 14, paddingVertical: 8 }]}>
+                    <Text style={{ color: c.obsidian, fontSize: 12, fontWeight: '800' }}>{t('إعادة المحاولة', 'Retry')}</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={[styles.emptyCard, { backgroundColor: c.panel, borderColor: c.border, alignItems: 'center', gap: 8 }]}>
+                  <Ionicons name={driver.isOnline ? 'navigate-circle-outline' : 'power-outline'} size={32} color={driver.isOnline ? c.goldTextOnBg : c.muted} />
+                  <Text style={[styles.subText, { color: c.muted, textAlign: 'center' }]}>
+                    {driver.isOnline
+                      ? t('لا توجد طلبات جديدة حالياً — الرادار يراقب الطلبات الجاهزة من المطاعم تلقائياً.', 'No new delivery offers right now — radar is listening for ready orders.')
+                      : t('لا توجد طلبات جديدة حالياً — فعّل حالة "متصل الآن" بالأعلى لاستقبال العروض.', 'No new delivery offers right now — switch ONLINE above to receive offers.')}
+                  </Text>
+                </View>
+              )
             ) : (
               offers.map((of) => {
                 const secsLeft = of.expiresAt
@@ -1266,10 +1304,25 @@ export function DriverWorkspace({
             </Text>
 
             {activeOrders.length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.panel, borderColor: c.border, alignItems: 'center', gap: 8 }]}>
-                <Ionicons name="briefcase-outline" size={30} color={c.muted} />
-                <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد مهام توصيل جارية حالياً.', 'No active deliveries assigned right now.')}</Text>
-              </View>
+              dataNetworkError ? (
+                <View style={[styles.emptyCard, { backgroundColor: c.panel, borderColor: c.danger, alignItems: 'center', gap: 8 }]}>
+                  <Ionicons name="cloud-offline-outline" size={30} color={c.danger} />
+                  <Text style={[styles.subText, { color: c.danger, fontWeight: '700', textAlign: 'center' }]}>
+                    {t('تعذر جلب المهام بسبب مشكلة في الشبكة.', 'Could not load active tasks due to a network issue.')}
+                  </Text>
+                  <Text style={[styles.subText, { color: c.muted, fontSize: 11, textAlign: 'center' }]}>
+                    {dataNetworkError}
+                  </Text>
+                  <Pressable onPress={() => { setRefreshing(true); loadAll(true); }} style={[styles.miniSyncBtn, { backgroundColor: c.gold, paddingHorizontal: 14, paddingVertical: 8 }]}>
+                    <Text style={{ color: c.obsidian, fontSize: 12, fontWeight: '800' }}>{t('إعادة المحاولة', 'Retry')}</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={[styles.emptyCard, { backgroundColor: c.panel, borderColor: c.border, alignItems: 'center', gap: 8 }]}>
+                  <Ionicons name="briefcase-outline" size={30} color={c.muted} />
+                  <Text style={[styles.subText, { color: c.muted }]}>{t('لا توجد مهام توصيل جارية حالياً.', 'No active deliveries assigned right now.')}</Text>
+                </View>
+              )
             ) : (
               activeOrders.map((ord) => {
                 const steps = [

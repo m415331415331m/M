@@ -104,6 +104,23 @@ export function computeRetryDelayMs(attempt: number, baseMs = 350, jitterRatio =
   return Math.round(exp + jitter);
 }
 
+export type RealtimeConnectionState = 'connecting' | 'connected' | 'polling' | 'offline';
+
+export const WS_FALLBACK_AFTER_MS = 5_000;
+export const WS_POLLING_INTERVAL_MS = 12_000;
+
+export function resolveRealtimeConnectionState(input: {
+  online: boolean;
+  wsOpen: boolean;
+  disconnectedMs: number;
+  fallbackAfterMs?: number;
+}): RealtimeConnectionState {
+  if (input.wsOpen) return 'connected';
+  if (!input.online) return 'offline';
+  const threshold = input.fallbackAfterMs ?? WS_FALLBACK_AFTER_MS;
+  return input.disconnectedMs >= threshold ? 'polling' : 'connecting';
+}
+
 export interface CacheEnvelope<T> {
   savedAt: number;
   data: T;

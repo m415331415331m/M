@@ -28,7 +28,9 @@ import {
   invalidateApiCache,
   pingServerHealth,
   readCachedGet,
+  subscribeConnectionState,
   subscribeRealtimeEvents,
+  type RealtimeConnectionState,
 } from '../api/client';
 import {
   authenticateWithDeviceBiometrics,
@@ -130,6 +132,9 @@ export function CustomerWorkspace({
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
   const [serverOnline, setServerOnline] = useState(true);
+  const [connState, setConnState] = useState<RealtimeConnectionState>('connecting');
+  const [catalogNetworkError, setCatalogNetworkError] = useState('');
+  const [ordersNetworkError, setOrdersNetworkError] = useState('');
   const [queuedCount, setQueuedCount] = useState(0);
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
 
@@ -163,6 +168,7 @@ export function CustomerWorkspace({
   const [activeStoreCatId, setActiveStoreCatId] = useState<number | 'all'>('all');
   const [menuSearch, setMenuSearch] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
+  const [catalogUpdateNotice, setCatalogUpdateNotice] = useState<string>('');
   const [optionProduct, setOptionProduct] = useState<ProductItem | null>(null);
   const [optionSelections, setOptionSelections] = useState<string[]>([]);
   const [optionQty, setOptionQty] = useState(1);
@@ -280,16 +286,23 @@ export function CustomerWorkspace({
     if (selectedZoneId) params.set('zoneId', String(selectedZoneId));
 
     const reqOpts = { swr: !forceFresh };
-    const [zRes, sRes, oRes] = await Promise.all([
-      apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones', reqOpts),
-      apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`, reqOpts),
-      apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers', reqOpts),
-    ]);
-    catalogLoadedFreshRef.current = true;
-    setZones(zRes.zones ?? []);
-    setStores(sRes.stores ?? []);
-    setCoupons(oRes.coupons ?? []);
-    setPromos(oRes.promotions ?? []);
+    try {
+      const [zRes, sRes, oRes] = await Promise.all([
+        apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones', reqOpts),
+        apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`, reqOpts),
+        apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers', reqOpts),
+      ]);
+      catalogLoadedFreshRef.current = true;
+      setCatalogNetworkError('');
+      setZones(zRes.zones ?? []);
+      setStores(sRes.stores ?? []);
+      setCoupons(oRes.coupons ?? []);
+      setPromos(oRes.promotions ?? []);
+    } catch (err) {
+      const msg = (err as Error)?.message || 'تعذر تحميل بيانات المتاجر، تحقق من الاتصال وحاول مجدداً.';
+      setCatalogNetworkError(msg);
+      throw err;
+    }
   }, [searchQ, activeType, selectedZoneId]);
 
   const loadCustomerData = useCallback(async (forceFresh = false) => {
@@ -297,6 +310,7 @@ export function CustomerWorkspace({
       setAddresses([]);
       setFavorites([]);
       setOrders([]);
+      setOrdersNetworkError('');
       setWallet(null);
       setWalletTxs([]);
       setTickets([]);
@@ -309,10 +323,14 @@ export function CustomerWorkspace({
       invalidateApiCache('/api/support/');
     }
     const reqOpts = { swr: !forceFresh };
+    let ordersFailedMsg = '';
     const [addrRes, favRes, ordRes, walRes, tktRes, notifRes, prefRes, loyRes, sessRes, bio] = await Promise.all([
       apiRequest<{ addresses: CustomerAddress[] }>('/api/customer/addresses', reqOpts).catch(() => ({ addresses: [] })),
       apiRequest<{ favorites: StoreItem[] }>('/api/customer/favorites', reqOpts).catch(() => ({ favorites: [] })),
-      apiRequest<{ orders: OrderRecord[] }>('/api/customer/orders', reqOpts).catch(() => ({ orders: [] })),
+      apiRequest<{ orders: OrderRecord[] }>('/api/customer/orders', reqOpts).catch((err) => {
+        ordersFailedMsg = (err as Error)?.message || 'تعذر تحميل الطلبات، تحقق من الاتصال وحاول مجدداً.';
+        return null;
+      }),
       apiRequest<{ wallet: WalletRecord; transactions: WalletTransaction[]; loyaltyPoints?: number }>('/api/customer/wallet', reqOpts).catch(() => ({
         wallet: null,
         transactions: [],
@@ -331,7 +349,12 @@ export function CustomerWorkspace({
       setSelectedAddressId(def.id);
     }
     setFavorites(favRes.favorites ?? []);
-    setOrders(ordRes.orders ?? []);
+    if (ordRes) {
+      setOrdersNetworkError('');
+      setOrders(ordRes.orders ?? []);
+    } else {
+      setOrdersNetworkError(ordersFailedMsg);
+    }
     setWallet(walRes.wallet);
     setWalletTxs(walRes.transactions ?? []);
     setTickets(tktRes.tickets ?? []);
@@ -416,6 +439,10 @@ export function CustomerWorkspace({
   }, [refreshAll]);
 
   useEffect(() => {
+    return subscribeConnectionState(setConnState);
+  }, []);
+
+  useEffect(() => {
     return subscribeRealtimeEvents(
       (eventName, payload) => {
         if (eventName === 'catalog:updated') {
@@ -435,6 +462,9 @@ export function CustomerWorkspace({
                 ? `تم اعتماد وتفعيل «${String(payload.storeNameAr || payload.storeNameEn)}» وأصبح متاحاً للطلب الآن`
                 : `«${String(payload.storeNameEn || payload.storeNameAr)}» is now live for ordering`,
             );
+          } else {
+            setCatalogUpdateNotice(isAr ? 'يوجد تحديث جديد — تم تحديث البيانات تلقائياً' : 'Live update applied automatically');
+            setTimeout(() => setCatalogUpdateNotice(''), 5500);
           }
           return;
         }
@@ -1250,13 +1280,15 @@ export function CustomerWorkspace({
         </ScrollView>
       </View>
 
-      {/* Connectivity / Queued Actions Banner */}
-      {!serverOnline || queuedCount > 0 ? (
+      {/* Connectivity / Fallback / Queued Actions Banner (shown only when actually degraded or offline) */}
+      {!serverOnline || queuedCount > 0 || connState === 'polling' || connState === 'offline' ? (
         <View style={[styles.offlineBar, { backgroundColor: c.warningBg, borderBottomColor: c.border }]}>
           <Text style={[styles.offlineBarText, { color: c.warning }]}>
-            {!serverOnline
-              ? t('أنت في وضع عدم الاتصال — تُعرض البيانات المحفوظة مؤقتاً.', 'Offline mode — showing cached storefront.')
-              : t(`يوجد ${queuedCount} إجراء بانتظار المزامنة`, `${queuedCount} action(s) queued`)}
+            {!serverOnline || connState === 'offline'
+              ? t('انقطاع مؤقت في الاتصال — نعيد المحاولة تلقائياً.', 'Connection lost — retrying automatically.')
+              : connState === 'polling'
+                ? t('اتصال متقطع — تم تفعيل المزامنة الاحتياطية تلقائياً كل 12 ثانية.', 'Unstable connection — backup sync active every 12s.')
+                : t(`يوجد ${queuedCount} إجراء بانتظار المزامنة`, `${queuedCount} action(s) queued`)}
           </Text>
           <Pressable onPress={() => refreshAll()} style={[styles.miniSyncBtn, { backgroundColor: c.obsidian }]}>
             <Text style={{ color: c.goldBright, fontSize: 11, fontWeight: '700' }}>{t('مزامنة', 'Sync')}</Text>
@@ -1606,14 +1638,39 @@ export function CustomerWorkspace({
               </ScrollView>
             ) : null}
 
-            <Text style={[styles.sectionHeading, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
-              {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
-            </Text>
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <Text style={[styles.sectionHeading, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+                {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
+              </Text>
+              {catalogUpdateNotice ? (
+                <Pressable
+                  onPress={() => setCatalogUpdateNotice('')}
+                  style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#86EFAC' }}
+                >
+                  <Text style={{ color: '#166534', fontSize: 11, fontWeight: '700' }}>{catalogUpdateNotice}</Text>
+                </Pressable>
+              ) : null}
+            </View>
 
             {displayedStores.length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
-                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد متاجر مطابقة للبحث الحالي.', 'No stores match the current filter.')}</Text>
-              </View>
+              catalogNetworkError ? (
+                <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.danger, gap: 10 }]}>
+                  <Ionicons name="cloud-offline-outline" size={28} color={c.danger} />
+                  <Text style={[styles.mutedText, { color: c.danger, fontWeight: '700', textAlign: 'center' }]}>
+                    {t('تعذر تحميل المتاجر حالياً بسبب ضعف أو انقطاع الاتصال بالشبكة.', 'Could not load stores due to a network issue.')}
+                  </Text>
+                  <Text style={[styles.mutedText, { color: c.muted, fontSize: 11, textAlign: 'center' }]}>
+                    {catalogNetworkError}
+                  </Text>
+                  <Pressable onPress={() => { setRefreshing(true); refreshAll(); }} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                    <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إعادة المحاولة', 'Retry')}</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد متاجر مطابقة للبحث الحالي.', 'No stores match the current filter.')}</Text>
+                </View>
+              )
             ) : (
               <View style={styles.listGap}>
                 {displayedStores.map((store) => {
@@ -1997,9 +2054,24 @@ export function CustomerWorkspace({
                 </Pressable>
               </View>
             ) : orders.length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
-                <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد طلبات حتى الآن.', 'No orders placed yet.')}</Text>
-              </View>
+              ordersNetworkError ? (
+                <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.danger, gap: 10 }]}>
+                  <Ionicons name="cloud-offline-outline" size={28} color={c.danger} />
+                  <Text style={[styles.mutedText, { color: c.danger, fontWeight: '700', textAlign: 'center' }]}>
+                    {t('تعذر جلب طلباتك بسبب مشكلة في الشبكة.', 'Could not load your orders due to a network issue.')}
+                  </Text>
+                  <Text style={[styles.mutedText, { color: c.muted, fontSize: 11, textAlign: 'center' }]}>
+                    {ordersNetworkError}
+                  </Text>
+                  <Pressable onPress={() => { setRefreshing(true); refreshAll(); }} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>
+                    <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إعادة المحاولة', 'Retry')}</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                  <Text style={[styles.mutedText, { color: c.muted }]}>{t('لا توجد طلبات حتى الآن.', 'No orders placed yet.')}</Text>
+                </View>
+              )
             ) : (
               <View style={styles.listGap}>
                 {orders.map((ord) => {

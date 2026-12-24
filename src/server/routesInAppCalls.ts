@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { Router } from 'express';
 import { db } from '../db/index.ts';
-import { customers, drivers, merchants, orders, roles, stores, users } from '../db/schema.ts';
+import { auditLogs, customers, drivers, merchants, orders, roles, stores, users } from '../db/schema.ts';
 import type { ActorRole } from '../core/orderEngine.ts';
 import { requireAuth, type AuthRequest, type AuthenticatedUser } from '../middleware/auth.ts';
 import { canUserAccessOrder } from './routesUploadsAndAuthExtra.ts';
@@ -28,6 +28,16 @@ const ALLOWED_CALL_EVENTS = new Set<WsBroadcastEvent['event']>([
   'call:busy',
   'call:toggle_media',
 ]);
+
+interface ActiveCallSession {
+  orderId: number;
+  mode: 'audio' | 'video';
+  startedAtMs: number;
+  acceptedAtMs?: number;
+  callerUserId: number;
+  calleeUserId: number;
+}
+const activeCallSessions = new Map<string, ActiveCallSession>();
 
 export async function resolveOrderCallParticipants(
   order: typeof orders.$inferSelect,
@@ -110,7 +120,7 @@ async function authorizeAndRelaySignal(
     mode?: unknown;
     data?: unknown;
   },
-): Promise<{ ok: boolean; status: number; delivered?: boolean; error?: string; errorAr?: string }> {
+): Promise<{ ok: boolean; status: number; delivered?: boolean; durationSec?: number; error?: string; errorAr?: string }> {
   const event = String(input.event || '') as WsBroadcastEvent['event'];
   if (!ALLOWED_CALL_EVENTS.has(event)) {
     return { ok: false, status: 400, error: 'Unsupported call signal event', errorAr: 'نوع إشارة الاتصال غير مدعوم' };
@@ -217,6 +227,13 @@ async function authorizeAndRelaySignal(
 
   const delivered = wsHub.sendToUser(targetUserId, event, safePayload);
   if (event === 'call:invite') {
+    activeCallSessions.set(callId, {
+      orderId: order.id,
+      mode,
+      startedAtMs: Date.now(),
+      callerUserId: senderUser.id,
+      calleeUserId: targetUserId,
+    });
     await dispatchDomainNotification({
       eventType: delivered ? 'CALL_INCOMING' : 'CALL_MISSED',
       recipients: [{ userId: targetUserId }],
@@ -235,6 +252,47 @@ async function authorizeAndRelaySignal(
       actorRole: normalizedSenderRole,
       skipWs: delivered,
     }).catch(() => {});
+  } else if (event === 'call:accept') {
+    const existing = activeCallSessions.get(callId);
+    if (existing) {
+      existing.acceptedAtMs = Date.now();
+    } else {
+      activeCallSessions.set(callId, {
+        orderId: order.id,
+        mode,
+        startedAtMs: Date.now(),
+        acceptedAtMs: Date.now(),
+        callerUserId: targetUserId,
+        calleeUserId: senderUser.id,
+      });
+    }
+  } else if (event === 'call:end' || event === 'call:reject') {
+    const existing = activeCallSessions.get(callId);
+    activeCallSessions.delete(callId);
+    const nowMs = Date.now();
+    const durationSec = existing?.acceptedAtMs ? Math.max(0, Math.round((nowMs - existing.acceptedAtMs) / 1000)) : 0;
+    const outcome = event === 'call:reject' ? 'REJECTED' : existing?.acceptedAtMs ? 'COMPLETED' : 'CANCELLED_OR_MISSED';
+    await db
+      .insert(auditLogs)
+      .values({
+        actorUserId: senderUser.id,
+        action: event === 'call:reject' ? 'IN_APP_CALL_REJECTED' : 'IN_APP_CALL_ENDED',
+        entityType: 'CALL',
+        entityId: String(order.id),
+        metadataJson: {
+          callId,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          mode,
+          outcome,
+          durationSec,
+          callerUserId: existing?.callerUserId ?? senderUser.id,
+          calleeUserId: existing?.calleeUserId ?? targetUserId,
+        },
+        ipAddress: '',
+      })
+      .catch(() => {});
+    return { ok: true, status: 200, delivered, durationSec };
   }
   return { ok: true, status: 200, delivered };
 }
@@ -312,7 +370,7 @@ export function registerInAppCallRoutes(router: Router): void {
       res.status(result.status).json({ error: result.error, errorAr: result.errorAr });
       return;
     }
-    res.json({ ok: true, delivered: Boolean(result.delivered) });
+    res.json({ ok: true, delivered: Boolean(result.delivered), ...(result.durationSec !== undefined ? { durationSec: result.durationSec } : {}) });
   });
 
   // Real ICE configuration endpoint: uses Google STUN servers plus optional TURN relay from server env vars (no hardcoded secrets)
