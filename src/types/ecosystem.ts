@@ -110,7 +110,7 @@ export interface StoreDto {
   deliveryFee: string;
   prepTimeMins: number;
   activeOrdersCount?: number;
-  busynessStatus?: 'NORMAL' | 'BUSY' | 'VERY_BUSY';
+  busynessStatus?: 'NORMAL' | 'BUSY' | 'PEAK' | 'VERY_BUSY';
   estimatedTotalMins?: number;
   isOpen: boolean;
   ratingAvg: string;

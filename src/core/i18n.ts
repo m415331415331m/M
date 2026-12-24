@@ -195,3 +195,31 @@ export const translations = {
 export function t(entry: BilingualText, lang: AppLang): string {
   return lang === 'ar' ? entry.ar : entry.en;
 }
+
+const CITY_EN_MAP: Record<string, string> = {
+  'صنعاء': "Sana'a",
+  'عدن': 'Aden',
+  'تعز': 'Taiz',
+  'إب': 'Ibb',
+  'اب': 'Ibb',
+  'الحديدة': 'Al Hudaydah',
+  'المكلا': 'Al Mukalla',
+  'حضرموت': 'Hadhramaut',
+  'ذمار': 'Dhamar',
+  'مأرب': 'Marib',
+  'مارب': 'Marib',
+  'سيئون': 'Seiyun',
+  'صعدة': 'Saada',
+  'عمران': 'Amran',
+  'لحج': 'Lahj',
+  'البيضاء': 'Al Bayda',
+  'الرياض': 'Riyadh',
+  'جدة': 'Jeddah',
+};
+
+export function localizeCityName(city: string | null | undefined, lang: AppLang): string {
+  const clean = String(city ?? '').trim();
+  if (!clean) return lang === 'ar' ? 'صنعاء' : "Sana'a";
+  if (lang === 'ar') return clean;
+  return CITY_EN_MAP[clean] ?? clean;
+}

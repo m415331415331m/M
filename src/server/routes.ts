@@ -272,6 +272,27 @@ async function logAudit(
 export function createApiRouter() {
   const router = express.Router();
 
+  // Express 4 does not catch rejected promises in async route handlers; wrap once to forward cleanly to global error handler.
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    const orig = (router[method] as any).bind(router);
+    (router as any)[method] = (routePath: unknown, ...handlers: unknown[]) => {
+      const wrapped = handlers.map((h) => {
+        if (typeof h !== 'function' || h.length === 4) return h;
+        return function wrappedHandler(req: express.Request, res: express.Response, next: express.NextFunction) {
+          try {
+            const ret = (h as (...args: unknown[]) => unknown)(req, res, next);
+            if (ret && typeof (ret as Promise<unknown>).catch === 'function') {
+              (ret as Promise<unknown>).catch(next);
+            }
+          } catch (err) {
+            next(err);
+          }
+        };
+      });
+      return orig(routePath, ...wrapped);
+    };
+  }
+
   router.use(async (_req, _res, next) => {
     try {
       await ensureSeeded();
@@ -1522,10 +1543,15 @@ export function createApiRouter() {
       return;
     }
     const customer = await ensureCustomerRow(req.authUser!);
-    await db
+    const [deleted] = await db
       .delete(addresses)
-      .where(and(eq(addresses.id, addrId), eq(addresses.customerId, customer.id)));
-    res.json({ ok: true });
+      .where(and(eq(addresses.id, addrId), eq(addresses.customerId, customer.id)))
+      .returning({ id: addresses.id });
+    if (!deleted) {
+      res.status(404).json({ error: 'Address not found', errorAr: 'العنوان غير موجود' });
+      return;
+    }
+    res.json({ ok: true, id: deleted.id });
   });
 
   router.get('/customer/favorites', requireAuth, async (req: AuthRequest, res) => {
@@ -2645,8 +2671,20 @@ export function createApiRouter() {
     }
 
     const body = req.body as { merchantRating?: number; courierRating?: number; comment?: string };
-    const mRating = Math.min(5, Math.max(1, Math.round(Number(body.merchantRating) || 5)));
-    const dRating = Math.min(5, Math.max(1, Math.round(Number(body.courierRating) || 5)));
+    const rawM = Number(body.merchantRating ?? 5);
+    const rawD = Number(body.courierRating ?? 5);
+    if (
+      !Number.isFinite(rawM) || rawM < 1 || rawM > 5 ||
+      !Number.isFinite(rawD) || rawD < 1 || rawD > 5
+    ) {
+      res.status(400).json({
+        error: 'Ratings must be numbers between 1 and 5',
+        errorAr: 'يجب أن تكون التقييمات أرقاماً بين 1 و 5',
+      });
+      return;
+    }
+    const mRating = Math.round(rawM);
+    const dRating = Math.round(rawD);
 
     const [existing] = await db.select().from(reviews).where(eq(reviews.orderId, order.id)).limit(1);
     if (existing) {
@@ -3719,7 +3757,19 @@ export function createApiRouter() {
         return;
       }
 
-      await db.delete(products).where(eq(products.id, productId));
+      try {
+        await db.delete(products).where(eq(products.id, productId));
+      } catch (err: any) {
+        if (err?.code === '23503' || err?.cause?.code === '23503') {
+          res.status(409).json({
+            error: 'Cannot delete a product that is linked to existing orders; mark it unavailable instead.',
+            errorCode: 'PRODUCT_HAS_ORDERS',
+            errorAr: 'لا يمكن حذف منتج مرتبط بطلبات سابقة؛ يمكنك إيقاف توفره بدلاً من الحذف للحفاظ على سجل الطلبات.',
+          });
+          return;
+        }
+        throw err;
+      }
       wsHub.broadcast('catalog:updated', { storeId: existing.storeId }, { publicEvent: true });
       res.json({ ok: true });
     },
@@ -4013,29 +4063,47 @@ export function createApiRouter() {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
-      if (!scope.store || !body.code?.trim() || !(Number(body.discountValue) > 0)) {
-        res.status(400).json({ error: 'Valid code and discount value required' });
+      const discountType = body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT';
+      const discountValue = Number(body.discountValue);
+      if (!scope.store || !body.code?.trim() || !Number.isFinite(discountValue) || discountValue <= 0) {
+        res.status(400).json({ error: 'Valid code and discount value required', errorAr: 'يرجى إدخال كود خصم وقيمة صحيحة' });
+        return;
+      }
+      if (discountType === 'PERCENT' && discountValue > 100) {
+        res.status(400).json({ error: 'Percentage discount cannot exceed 100%', errorAr: 'نسبة الخصم لا يمكن أن تتجاوز 100%' });
         return;
       }
 
       const defaults = await getPlatformDeliveryDefaults();
       const defaultMaxDiscount = defaults.currencyCode === 'YER' ? 5000 : 50;
 
-      const [created] = await db
-        .insert(coupons)
-        .values({
-          storeId: scope.store.id,
-          code: body.code.trim().toUpperCase(),
-          discountType: body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
-          discountValue: Number(body.discountValue).toFixed(2),
-          minOrderAmount: (Number(body.minOrderAmount) || 0).toFixed(2),
-          maxDiscount: (Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
-          usageLimit: Math.max(1, Number(body.usageLimit) || 100),
-          expiresAt: body.expiresAt ? new Date(body.expiresAt) : new Date(Date.now() + 90 * 86400000),
-          isActive: true,
-        })
-        .returning();
-      res.status(201).json({ coupon: created });
+      try {
+        const [created] = await db
+          .insert(coupons)
+          .values({
+            storeId: scope.store.id,
+            code: body.code.trim().toUpperCase(),
+            discountType,
+            discountValue: discountValue.toFixed(2),
+            minOrderAmount: Math.max(0, Number(body.minOrderAmount) || 0).toFixed(2),
+            maxDiscount: Math.max(0, Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
+            usageLimit: Math.max(1, Number(body.usageLimit) || 100),
+            expiresAt: body.expiresAt ? new Date(body.expiresAt) : new Date(Date.now() + 90 * 86400000),
+            isActive: true,
+          })
+          .returning();
+        res.status(201).json({ coupon: created });
+      } catch (err: any) {
+        if (err?.code === '23505' || err?.cause?.code === '23505') {
+          res.status(409).json({
+            error: 'Coupon code already exists',
+            errorCode: 'COUPON_CODE_EXISTS',
+            errorAr: 'كود الخصم مستخدم مسبقاً، يرجى اختيار كود آخر.',
+          });
+          return;
+        }
+        throw err;
+      }
     },
   );
 
@@ -6047,27 +6115,45 @@ export function createApiRouter() {
       maxDiscount?: number;
       usageLimit?: number;
     };
-    if (!body.code?.trim() || !(Number(body.discountValue) > 0)) {
-      res.status(400).json({ error: 'Valid code and discount value required' });
+    const discountType = body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT';
+    const discountValue = Number(body.discountValue);
+    if (!body.code?.trim() || !Number.isFinite(discountValue) || discountValue <= 0) {
+      res.status(400).json({ error: 'Valid code and discount value required', errorAr: 'يرجى إدخال كود خصم وقيمة صحيحة' });
+      return;
+    }
+    if (discountType === 'PERCENT' && discountValue > 100) {
+      res.status(400).json({ error: 'Percentage discount cannot exceed 100%', errorAr: 'نسبة الخصم لا يمكن أن تتجاوز 100%' });
       return;
     }
     const defaults = await getPlatformDeliveryDefaults();
     const defaultMaxDiscount = defaults.currencyCode === 'YER' ? 5000 : 50;
-    const [created] = await db
-      .insert(coupons)
-      .values({
-        code: body.code.trim().toUpperCase(),
-        discountType: body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
-        discountValue: Number(body.discountValue).toFixed(2),
-        minOrderAmount: (Number(body.minOrderAmount) || 0).toFixed(2),
-        maxDiscount: (Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
-        usageLimit: Math.max(1, Number(body.usageLimit) || 500),
-        expiresAt: new Date(Date.now() + 365 * 86400000),
-        isActive: true,
-      })
-      .returning();
-    await logAudit(req.authUser!.id, 'COUPON_CREATED', 'COUPON', created.id, { code: created.code }, req.ip ?? '');
-    res.status(201).json({ coupon: created });
+    try {
+      const [created] = await db
+        .insert(coupons)
+        .values({
+          code: body.code.trim().toUpperCase(),
+          discountType,
+          discountValue: discountValue.toFixed(2),
+          minOrderAmount: Math.max(0, Number(body.minOrderAmount) || 0).toFixed(2),
+          maxDiscount: Math.max(0, Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
+          usageLimit: Math.max(1, Number(body.usageLimit) || 500),
+          expiresAt: new Date(Date.now() + 365 * 86400000),
+          isActive: true,
+        })
+        .returning();
+      await logAudit(req.authUser!.id, 'COUPON_CREATED', 'COUPON', created.id, { code: created.code }, req.ip ?? '');
+      res.status(201).json({ coupon: created });
+    } catch (err: any) {
+      if (err?.code === '23505' || err?.cause?.code === '23505') {
+        res.status(409).json({
+          error: 'Coupon code already exists',
+          errorCode: 'COUPON_CODE_EXISTS',
+          errorAr: 'كود الخصم مستخدم مسبقاً، يرجى اختيار كود آخر.',
+        });
+        return;
+      }
+      throw err;
+    }
   });
 
   router.get('/admin/tickets', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {

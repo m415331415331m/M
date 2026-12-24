@@ -2662,7 +2662,11 @@ export function AdminPortalApp() {
                 const match = !rawPhoto
                   ? String(tk.message || '').match(/\[صورة مرفقة\]:\s*(\/api\/uploads\/[^\s]+|https?:\/\/[^\s]+)/)
                   : null;
-                const photoUrl = rawPhoto || (match?.[1] && !match[1].includes('..') ? match[1] : null);
+                const candidatePhoto = rawPhoto || (match?.[1] && !match[1].includes('..') ? match[1] : null);
+                const photoUrl =
+                  candidatePhoto && (/^\/api\/uploads\/[^/\s]+$/.test(candidatePhoto) || /^https?:\/\//i.test(candidatePhoto))
+                    ? candidatePhoto
+                    : null;
                 const cleanMessage = String(tk.message || '').replace(/\n?\[صورة مرفقة\]:\s*(\/api\/uploads\/[^\s]+|https?:\/\/[^\s]+)/g, '').trim();
                 return (
                 <div key={tk.id} className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 text-xs">

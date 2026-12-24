@@ -401,7 +401,12 @@ export function registerSysAdminRoutes(router: express.Router) {
     }
     const serialized = JSON.stringify(body.snapshot);
     const computedChecksum = crypto.createHash('sha256').update(serialized).digest('hex');
-    const matches = body.expectedChecksum ? computedChecksum === body.expectedChecksum : true;
+    let matches = true;
+    if (typeof body.expectedChecksum === 'string' && body.expectedChecksum.trim()) {
+      const a = Buffer.from(computedChecksum, 'utf8');
+      const b = Buffer.from(body.expectedChecksum.trim().toLowerCase(), 'utf8');
+      matches = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
     res.json({
       valid: matches,
       computedChecksum,
@@ -410,7 +415,12 @@ export function registerSysAdminRoutes(router: express.Router) {
   });
 
   const saveAppVersions = async (req: AuthRequest, res: express.Response) => {
-    const body = req.body as Record<string, unknown>;
+    const rawBody = req.body;
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      res.status(400).json({ error: 'App versions payload must be a JSON object', errorAr: 'بيانات الإصدارات غير صالحة' });
+      return;
+    }
+    const body = rawBody as Record<string, unknown>;
     const [saved] = await db
       .insert(platformSettings)
       .values({

@@ -41,6 +41,7 @@ import {
   resolveOrderPartyRecipients,
 } from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
+import { isSafeRedirectUrl } from '../core/securityValidators.ts';
 
 function csvEscape(val: unknown): string {
   let str = String(val ?? '').replace(/\r?\n/g, ' ');
@@ -171,7 +172,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   ) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const safeUrl = typeof targetUrl === 'string' ? targetUrl.trim() : '';
-    if (!available || !safeUrl) {
+    if (!available || !safeUrl || !isSafeRedirectUrl(safeUrl)) {
       res.status(404).json({
         error: `${labelEn} is not attached to the latest release${releaseTag ? ` (${releaseTag})` : ''}.`,
         errorAr: `${labelAr} غير مرفق حالياً في أحدث إصدار${releaseTag ? ` (${releaseTag})` : ''}.`,
@@ -1733,7 +1734,14 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       res.status(400).json({ error: 'Invalid zone ID' });
       return;
     }
-    await db.delete(deliveryZones).where(eq(deliveryZones.id, id));
+    const [deleted] = await db
+      .delete(deliveryZones)
+      .where(eq(deliveryZones.id, id))
+      .returning({ id: deliveryZones.id });
+    if (!deleted) {
+      res.status(404).json({ error: 'Zone not found', errorAr: 'المنطقة غير موجودة' });
+      return;
+    }
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: 'DELIVERY_ZONE_DELETED',
@@ -1742,7 +1750,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       metadataJson: {},
       ipAddress: req.ip ?? '',
     });
-    res.json({ ok: true });
+    res.json({ ok: true, id: deleted.id });
   });
 
   router.get('/admin/reports/export', ...adminGuard, async (_req, res) => {

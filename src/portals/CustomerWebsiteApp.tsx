@@ -52,6 +52,7 @@ import { auth as firebaseAuth } from '../lib/firebase';
 import { apiRequest, readNetworkProfile, setInMemoryToken, subscribeNetworkStatus, subscribeRealtimeEvents } from '../lib/apiClient';
 import { isSoundMuted, playNotificationChime, setSoundMuted } from '../lib/soundAlert';
 import { isWebSystemPortalsEnabled } from '../core/webPortalMode';
+import { localizeCityName } from '../core/i18n';
 import type { NetworkProfile } from '../core/networkResilience';
 import type {
   AddressDto,
@@ -1227,7 +1228,7 @@ export function CustomerWebsiteApp() {
   const defaultCountry = isAr
     ? siteConfig?.deliveryDefaults?.countryNameAr || 'اليمن'
     : siteConfig?.deliveryDefaults?.countryNameEn || 'Yemen';
-  const defaultCity = siteConfig?.deliveryDefaults?.defaultCity || 'صنعاء';
+  const defaultCity = localizeCityName(siteConfig?.deliveryDefaults?.defaultCity || 'صنعاء', isAr ? 'ar' : 'en');
   const maintenance = siteConfig?.maintenanceMode;
 
   const StoreCard = ({ store }: { store: StoreDto }) => {
@@ -1264,26 +1265,26 @@ export function CustomerWebsiteApp() {
           {!closed && busyStatus && (
             <span
               className={`absolute top-3 start-3 px-2.5 py-1 rounded-md text-[11px] font-bold shadow-sm ${
-                busyStatus === 'VERY_BUSY'
-                  ? 'bg-red-600 text-white'
-                  : busyStatus === 'BUSY'
-                    ? 'bg-amber-500 text-[#0D0E11]'
-                    : 'bg-emerald-600 text-white'
-              }`}
-            >
-              {busyStatus === 'VERY_BUSY'
-                ? t('ذروة الطلبات', 'Very Busy')
+              busyStatus === 'PEAK' || busyStatus === 'VERY_BUSY'
+                ? 'bg-red-600 text-white'
                 : busyStatus === 'BUSY'
-                  ? t('مزدحم نسبياً', 'Busy')
-                  : t('تجهيز سريع', 'Fast Prep')}
-            </span>
-          )}
-        </div>
+                  ? 'bg-amber-500 text-[#0D0E11]'
+                  : 'bg-emerald-600 text-white'
+            }`}
+          >
+            {busyStatus === 'PEAK' || busyStatus === 'VERY_BUSY'
+              ? t('ذروة الطلبات', 'Peak Load')
+              : busyStatus === 'BUSY'
+                ? t('مزدحم نسبياً', 'Busy')
+                : t('تجهيز سريع', 'Fast Prep')}
+          </span>
+        )}
+      </div>
 
-        <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-              <span>{store.city}</span>
+      <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
+            <span>{localizeCityName(store.city, isAr ? 'ar' : 'en')}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{store.ratingAvg} ★</span>
               <span aria-hidden="true">·</span>
@@ -2307,7 +2308,11 @@ export function CustomerWebsiteApp() {
             <section className="space-y-4">
               <h2 className="text-lg font-bold">{t('نتائج المنتجات', 'Matching Products')} ({searchResults.products.length})</h2>
               {searchResults.products.length === 0 ? (
-                <p className="text-sm text-stone-500">{t('اكتب كلمة بحث لعرض المنتجات المطابقة.', 'Enter a keyword to search products.')}</p>
+                <p className="text-sm text-stone-500">
+                  {searchQuery.trim()
+                    ? t('لا توجد منتجات مطابقة لكلمة البحث.', 'No products match your search.')
+                    : t('اكتب كلمة بحث لعرض المنتجات المطابقة.', 'Enter a keyword to search products.')}
+                </p>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                   {searchResults.products.map((p) => (
@@ -2415,7 +2420,7 @@ export function CustomerWebsiteApp() {
               </div>
               <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-                  <span>{storeDetail.store.city}</span>
+                  <span>{localizeCityName(storeDetail.store.city, isAr ? 'ar' : 'en')}</span>
                   <span aria-hidden="true">·</span>
                   <span>{storeDetail.store.workingHours}</span>
                   <span aria-hidden="true">·</span>
@@ -2432,8 +2437,8 @@ export function CustomerWebsiteApp() {
                   <span>{t('التوصيل المتوقع', 'Est. Total')}: {storeDetail.store.estimatedTotalMins ?? storeDetail.store.prepTimeMins + 15} {t('دقيقة', 'mins')}</span>
                   {storeDetail.store.busynessStatus && (
                     <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-xs font-sans font-bold">
-                      {storeDetail.store.busynessStatus === 'VERY_BUSY'
-                        ? t('حالة المتجر: ذروة', 'Load: Very Busy')
+                      {storeDetail.store.busynessStatus === 'PEAK' || storeDetail.store.busynessStatus === 'VERY_BUSY'
+                        ? t('حالة المتجر: ذروة', 'Load: Peak')
                         : storeDetail.store.busynessStatus === 'BUSY'
                           ? t('حالة المتجر: مزدحم', 'Load: Busy')
                           : t('حالة المتجر: سريع', 'Load: Fast')}

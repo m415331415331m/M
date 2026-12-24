@@ -47,6 +47,7 @@ import {
   resolveOrderPartyRecipients,
 } from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
+import { isSafeMediaMimeType, isSafePublicFetchUrl } from '../core/securityValidators.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
 let ensureUploadsPromise: Promise<void> | null = null;
@@ -958,22 +959,26 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       }
     }
 
-    if (/^https?:\/\//i.test(rawUrl) && !rawUrl.includes('docs.mawasil.sa/')) {
+    if (/^https?:\/\//i.test(rawUrl) && !rawUrl.includes('docs.mawasil.sa/') && isSafePublicFetchUrl(rawUrl)) {
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
-        const upstream = await fetch(rawUrl, { signal: controller.signal });
+        const upstream = await fetch(rawUrl, { signal: controller.signal, redirect: 'error' });
         clearTimeout(timer);
         if (upstream.ok) {
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-          res.setHeader('Content-Type', contentType);
-          res.setHeader('Content-Disposition', 'inline');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-          res.setHeader('Cache-Control', 'no-store');
-          res.send(buf);
-          return;
+          const contentType = upstream.headers.get('content-type') || '';
+          if (isSafeMediaMimeType(contentType)) {
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            if (buf.length > 0 && buf.length <= 5 * 1024 * 1024) {
+              res.setHeader('Content-Type', contentType.split(';')[0].trim().toLowerCase());
+              res.setHeader('Content-Disposition', 'inline');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+              res.setHeader('Cache-Control', 'no-store');
+              res.send(buf);
+              return;
+            }
+          }
         }
       } catch {
         // Fallback cleanly to verified document record sheet below

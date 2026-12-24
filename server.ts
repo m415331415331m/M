@@ -84,7 +84,42 @@ async function startServer() {
   app.use('/api/auth/biometric/login', loginLimiter);
   app.use('/api/auth/register', authWriteLimiter);
   app.use('/api/auth/forgot-password', authWriteLimiter);
+  app.use('/api/auth/biometric/reset-password', authWriteLimiter);
   app.use('/api', rateLimit(300, 60_000, 'api'), createApiRouter());
+
+  // Global Express JSON error handler (prevents HTML stack traces or hung responses on malformed JSON / unexpected errors)
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (err?.type === 'entity.parse.failed') {
+      res.status(400).json({
+        error: 'Invalid JSON request body',
+        errorAr: 'تنسيق البيانات المرسلة (JSON) غير صالح.',
+      });
+      return;
+    }
+    if (err?.code === '23505' || err?.cause?.code === '23505') {
+      res.status(409).json({
+        error: 'Record already exists',
+        errorAr: 'هذا السجل موجود مسبقاً.',
+      });
+      return;
+    }
+    if (err?.code === '23503' || err?.cause?.code === '23503') {
+      res.status(409).json({
+        error: 'Record is referenced by existing data and cannot be deleted',
+        errorAr: 'هذا السجل مرتبط ببيانات أخرى ولا يمكن حذفه حالياً.',
+      });
+      return;
+    }
+    console.error('[WESAL API Error]', err?.message || err);
+    res.status(500).json({
+      error: 'Internal server error',
+      errorAr: 'حدث خطأ داخلي في الخادم، يرجى المحاولة لاحقاً.',
+    });
+  });
 
   wsHub.attach(server);
 
@@ -159,6 +194,10 @@ async function startServer() {
   }, 60_000);
   notificationSweepTimer.unref?.();
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[WESAL Unhandled Rejection]', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start WESAL server:', err);
