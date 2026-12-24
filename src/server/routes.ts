@@ -648,6 +648,45 @@ export function createApiRouter() {
         },
         {},
       );
+    } else if (requestedRole === 'DRIVER' && createdResult.driver) {
+      const adminRecipients = await resolveAdminRecipients().catch(() => []);
+      if (adminRecipients.length > 0) {
+        await dispatchDomainNotification({
+          eventType: 'DRIVER_VERIFICATION_STATUS',
+          recipients: adminRecipients,
+          titleAr: `طلب اعتماد مندوب جديد: ${fullName}`,
+          titleEn: `New Driver Application: ${fullName}`,
+          bodyAr: `سجّل المندوب "${fullName}" (${createdResult.driver.vehicleType} - ${createdResult.driver.plateNumber || 'بدون لوحة'}) بانتظار المراجعة والتوثيق.`,
+          bodyEn: `Driver "${fullName}" registered and is awaiting KYC verification.`,
+          entityType: 'KYC',
+          entityId: createdResult.driver.id,
+          targetRoute: '/drivers',
+          idempotencyKey: `DRV_REG:${createdResult.driver.id}:${Date.now()}`,
+          actorRole: 'DRIVER',
+        }).catch(() => {});
+      }
+      wsHub.broadcast(
+        'kyc:updated',
+        {
+          entityType: 'DRIVER',
+          entityId: createdResult.driver.id,
+          status: 'PENDING',
+          action: 'CREATED',
+          nameAr: fullName,
+        },
+        {},
+      );
+    } else if (requestedRole === 'CUSTOMER') {
+      wsHub.broadcast(
+        'user:registered',
+        {
+          role: 'CUSTOMER',
+          userId: createdResult.newUser.id,
+          fullName,
+          email,
+        },
+        {},
+      );
     }
 
     res.status(201).json({
@@ -2885,20 +2924,30 @@ export function createApiRouter() {
       orderId?: unknown;
       priority?: unknown;
       category?: unknown;
+      photoUrl?: unknown;
     };
     const subject = String(body.subject ?? '').trim();
-    const message = String(body.message ?? '').trim();
-    if (!subject || !message) {
+    const rawMessage = String(body.message ?? '').trim();
+    if (!subject || !rawMessage) {
       res.status(400).json({ error: 'Subject and message are required', errorAr: 'عنوان التذكرة وتفاصيل المشكلة مطلوبان' });
       return;
     }
-    if (subject.length > 160 || message.length > 3000) {
+    if (subject.length > 160 || rawMessage.length > 3000) {
       res.status(400).json({
         error: 'Subject (max 160 chars) or message (max 3000 chars) is too long',
         errorAr: 'عنوان التذكرة (حد أقصى 160 حرفاً) أو الوصف (حد أقصى 3000 حرف) أطول من المسموح',
       });
       return;
     }
+
+    const rawPhotoUrl = typeof body.photoUrl === 'string' ? body.photoUrl.trim() : '';
+    const safePhotoUrl =
+      rawPhotoUrl &&
+      !rawPhotoUrl.includes('..') &&
+      (rawPhotoUrl.startsWith('/api/uploads/') || /^https?:\/\/.+/.test(rawPhotoUrl))
+        ? rawPhotoUrl.slice(0, 600)
+        : '';
+    const message = safePhotoUrl ? `${rawMessage}\n[صورة مرفقة]: ${safePhotoUrl}` : rawMessage;
 
     let linkedOrderId: number | null = null;
     if (body.orderId !== undefined && body.orderId !== null && body.orderId !== '') {
@@ -2957,8 +3006,12 @@ export function createApiRouter() {
         actorRole: authUser.roleCode,
       }).catch(() => {});
     }
-
-    res.status(201).json({ ticket });
+    wsHub.broadcast(
+      'ticket:created',
+      { ticketId: ticket.id, orderId: linkedOrderId, category, subject, photoUrl: safePhotoUrl || null },
+      {},
+    );
+    res.status(201).json({ ticket: { ...ticket, photoUrl: safePhotoUrl || null } });
   });
 
   // ---------------------------------------------------------------------------
@@ -3971,16 +4024,48 @@ export function createApiRouter() {
   // 7. DRIVER APP ROUTES (WESAL DRIVER)
   // ---------------------------------------------------------------------------
   async function getOrRequireDriver(req: AuthRequest, res: express.Response) {
-    const [drv] = await db
+    const [existing] = await db
       .select()
       .from(drivers)
       .where(eq(drivers.userId, req.authUser!.id))
       .limit(1);
-    if (!drv) {
-      res.status(404).json({ error: 'Driver profile not found', errorAr: 'ملف المندوب غير موجود' });
-      return null;
+    if (existing) return existing;
+
+    // Auto-provision PENDING driver profile if a user has DRIVER/COURIER role without a row yet
+    const authRoleCode = String(req.authUser!.roleCode || '').toUpperCase();
+    if (authRoleCode === 'DRIVER' || authRoleCode === 'COURIER') {
+      const [defaultZone] = await db.select().from(deliveryZones).limit(1);
+      const defaults = await getPlatformDeliveryDefaults();
+      const [created] = await db
+        .insert(drivers)
+        .values({
+          userId: req.authUser!.id,
+          zoneId: defaultZone?.id ?? null,
+          vehicleType: 'MOTORCYCLE',
+          plateNumber: '',
+          nationalId: '',
+          verificationStatus: 'PENDING',
+          isOnline: false,
+        })
+        .returning();
+      const [existingWallet] = await db.select().from(wallets).where(eq(wallets.userId, req.authUser!.id)).limit(1);
+      if (!existingWallet) {
+        await db.insert(wallets).values({
+          userId: req.authUser!.id,
+          currencyCode: defaults.currencyCode,
+          balance: '0.00',
+        }).catch(() => {});
+      }
+      wsHub.broadcast(
+        'kyc:updated',
+        { entityType: 'DRIVER', entityId: created.id, status: 'PENDING', action: 'CREATED', nameAr: req.authUser!.fullName },
+        {},
+      );
+      return created;
     }
-    return drv;
+
+    res.status(404).json({ error: 'Driver profile not found', errorAr: 'ملف المندوب غير موجود' });
+    return null;
   }
 
   router.get(
@@ -4854,16 +4939,27 @@ export function createApiRouter() {
       }
 
       const body = req.body as {
-        kind?: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION' | 'WEATHER_DELAY';
+        kind?: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION' | 'WEATHER_DELAY' | 'STORE_CLOSED' | 'ORDER_ISSUE';
         extraMinutes?: number;
         note?: string;
+        photoUrl?: string;
       };
       const kind =
-        body.kind === 'KITCHEN_CONGESTION' || body.kind === 'WEATHER_DELAY'
+        body.kind === 'KITCHEN_CONGESTION' ||
+        body.kind === 'WEATHER_DELAY' ||
+        body.kind === 'STORE_CLOSED' ||
+        body.kind === 'ORDER_ISSUE'
           ? body.kind
           : 'TRAFFIC_CONGESTION';
       const extraMinutes = Math.max(5, Math.min(60, Math.round(Number(body.extraMinutes) || 10)));
-      const note = String(body.note || '').trim().slice(0, 240);
+      const note = String(body.note || '').trim().slice(0, 300);
+      const rawPhotoUrl = typeof body.photoUrl === 'string' ? body.photoUrl.trim() : '';
+      const safePhotoUrl =
+        rawPhotoUrl &&
+        !rawPhotoUrl.includes('..') &&
+        (rawPhotoUrl.startsWith('/api/uploads/') || /^https?:\/\/.+/.test(rawPhotoUrl))
+          ? rawPhotoUrl.slice(0, 600)
+          : '';
 
       const [store] = order.storeId
         ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
@@ -4883,15 +4979,26 @@ export function createApiRouter() {
           ? 'ضغط في تحضير المطعم/المتجر'
           : kind === 'WEATHER_DELAY'
             ? 'ظروف طقس غير مستقرة'
-            : 'ازدحام مروري في الطريق';
+            : kind === 'STORE_CLOSED'
+              ? 'المتجر مغلق أو لا يستجيب'
+              : kind === 'ORDER_ISSUE'
+                ? 'مشكلة ميدانية في الطلب'
+                : 'ازدحام مروري في الطريق';
       const kindEn =
         kind === 'KITCHEN_CONGESTION'
           ? 'Kitchen prep rush'
           : kind === 'WEATHER_DELAY'
             ? 'Weather delay'
-            : 'Traffic congestion on route';
+            : kind === 'STORE_CLOSED'
+              ? 'Store closed or unresponsive'
+              : kind === 'ORDER_ISSUE'
+                ? 'Field order issue'
+                : 'Traffic congestion on route';
 
-      const reasonSummary = note ? `${kindAr} (+${extraMinutes}د): ${note}` : `${kindAr} (+${extraMinutes}د)`;
+      const reasonParts = [note ? `${kindAr} (+${extraMinutes}د): ${note}` : `${kindAr} (+${extraMinutes}د)`];
+      if (safePhotoUrl) reasonParts.push(`[صورة مرفقة]: ${safePhotoUrl}`);
+      const reasonSummary = reasonParts.join('\n');
+
       await db.insert(statusHistory).values({
         orderId: order.id,
         fromStatus: order.status,
@@ -4901,6 +5008,24 @@ export function createApiRouter() {
         note: reasonSummary,
       });
 
+      // Also persist photo-backed or field-issue delay alerts into Admin Support Tickets queue
+      if (safePhotoUrl || kind === 'STORE_CLOSED' || kind === 'ORDER_ISSUE') {
+        await db
+          .insert(supportTickets)
+          .values({
+            userId: req.authUser!.id,
+            contactName: req.authUser!.fullName,
+            contactEmail: req.authUser!.email,
+            orderId: order.id,
+            category: 'ORDER_ISSUE',
+            subject: `${kindAr} — #${order.orderNumber}`,
+            message: reasonSummary,
+            priority: 'HIGH',
+            status: 'OPEN',
+          })
+          .catch(() => {});
+      }
+
       const userIds: number[] = [];
       const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
       if (cust?.userId) userIds.push(cust.userId);
@@ -4908,11 +5033,13 @@ export function createApiRouter() {
         const [drv] = await db.select().from(drivers).where(eq(drivers.id, order.driverId)).limit(1);
         if (drv?.userId) userIds.push(drv.userId);
       }
+      const adminRecipients = await resolveAdminRecipients().catch(() => []);
+      for (const a of adminRecipients) userIds.push(a.userId);
 
       const titleAr = `تنبيه تأخير مباشر — #${order.orderNumber}`;
       const titleEn = `Live Delay Alert — #${order.orderNumber}`;
-      const bodyAr = `تم رصد ${kindAr}؛ الوقت الإضافي المتوقع ~${extraMinutes} دقيقة.${note ? ` (${note})` : ''}`;
-      const bodyEn = `${kindEn} reported; estimated +${extraMinutes} mins.${note ? ` (${note})` : ''}`;
+      const bodyAr = `تم رصد ${kindAr}؛ الوقت الإضافي المتوقع ~${extraMinutes} دقيقة.${note ? ` (${note})` : ''}${safePhotoUrl ? ' · مع صورة مرفقة' : ''}`;
+      const bodyEn = `${kindEn} reported; estimated +${extraMinutes} mins.${note ? ` (${note})` : ''}${safePhotoUrl ? ' · photo attached' : ''}`;
 
       if (userIds.length > 0) {
         const uniq = [...new Set(userIds)];
@@ -4930,7 +5057,12 @@ export function createApiRouter() {
           userIds: uniq,
           title: titleAr,
           body: bodyAr,
-          data: { type: 'DELAY_ALERT', orderId: order.id, kind },
+          data: {
+            type: 'DELAY_ALERT',
+            orderId: order.id,
+            kind,
+            ...(safePhotoUrl ? { photoUrl: safePhotoUrl } : {}),
+          },
         }).catch(() => {});
       }
 
@@ -4942,6 +5074,7 @@ export function createApiRouter() {
           kind,
           extraMinutes,
           note,
+          photoUrl: safePhotoUrl || null,
           titleAr,
           titleEn,
           bodyAr,
@@ -4958,11 +5091,11 @@ export function createApiRouter() {
         'ORDER_DELAY_ALERT',
         'ORDER',
         order.id,
-        { kind, extraMinutes, note },
+        { kind, extraMinutes, note, photoUrl: safePhotoUrl || null },
         req.ip ?? '',
       );
 
-      res.json({ ok: true, order: updatedOrder, kind, extraMinutes });
+      res.json({ ok: true, order: updatedOrder, kind, extraMinutes, photoUrl: safePhotoUrl || null });
     },
   );
 
@@ -5061,6 +5194,32 @@ export function createApiRouter() {
     requireAuth,
     requireRole('ADMIN', 'SUPER_ADMIN'),
     async (_req, res) => {
+      // Backfill missing driver profile rows for any real user whose role is DRIVER/COURIER
+      const driverRoleUsers = await db
+        .select({ userId: users.id, roleCode: roles.code })
+        .from(users)
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(inArray(roles.code, ['DRIVER', 'COURIER']));
+      if (driverRoleUsers.length > 0) {
+        const existingDrvUserRows = await db.select({ userId: drivers.userId }).from(drivers);
+        const existingDrvUserIds = new Set(existingDrvUserRows.map((d) => d.userId));
+        const missing = driverRoleUsers.filter((u) => !existingDrvUserIds.has(u.userId));
+        if (missing.length > 0) {
+          const [defaultZone] = await db.select().from(deliveryZones).limit(1);
+          for (const u of missing) {
+            await db.insert(drivers).values({
+              userId: u.userId,
+              zoneId: defaultZone?.id ?? null,
+              vehicleType: 'MOTORCYCLE',
+              plateNumber: '',
+              nationalId: '',
+              verificationStatus: 'PENDING',
+              isOnline: false,
+            }).catch(() => {});
+          }
+        }
+      }
+
       const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs, recentDocs, productAgg] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(stores),
@@ -5073,7 +5232,8 @@ export function createApiRouter() {
             phone: users.phone,
           })
           .from(drivers)
-          .innerJoin(users, eq(drivers.userId, users.id)),
+          .innerJoin(users, eq(drivers.userId, users.id))
+          .orderBy(desc(drivers.id)),
         db.select().from(deliveryZones).orderBy(deliveryZones.id),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(25),
         db.select().from(documents).orderBy(desc(documents.createdAt)).limit(150),
@@ -5161,6 +5321,9 @@ export function createApiRouter() {
           email: d.email,
           phone: d.phone,
           wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
+          documents: recentDocs.filter(
+            (doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.driver.id,
+          ),
         })),
         zones: allZones,
         documents: recentDocs,
@@ -5255,6 +5418,40 @@ export function createApiRouter() {
       await db.update(sessions).set({ revokedAt: new Date() }).where(and(eq(sessions.userId, targetId), isNull(sessions.revokedAt)));
     }
 
+    if (body.roleCode) {
+      const normalizedRole = body.roleCode.trim().toUpperCase();
+      const defaults = await getPlatformDeliveryDefaults();
+      if (normalizedRole === 'DRIVER' || normalizedRole === 'COURIER') {
+        const [existingDrv] = await db.select().from(drivers).where(eq(drivers.userId, targetId)).limit(1);
+        if (!existingDrv) {
+          const [defaultZone] = await db.select().from(deliveryZones).limit(1);
+          await db.insert(drivers).values({
+            userId: targetId,
+            zoneId: defaultZone?.id ?? null,
+            vehicleType: 'MOTORCYCLE',
+            plateNumber: '',
+            nationalId: '',
+            verificationStatus: 'PENDING',
+            isOnline: false,
+          }).catch(() => {});
+        }
+        const [existingWal] = await db.select().from(wallets).where(eq(wallets.userId, targetId)).limit(1);
+        if (!existingWal) {
+          await db.insert(wallets).values({ userId: targetId, currencyCode: defaults.currencyCode, balance: '0.00' }).catch(() => {});
+        }
+      } else if (normalizedRole === 'CUSTOMER') {
+        const [existingCust] = await db.select().from(customers).where(eq(customers.userId, targetId)).limit(1);
+        if (!existingCust) {
+          await db.insert(customers).values({ userId: targetId, loyaltyPoints: 0 }).catch(() => {});
+        }
+        const [existingWal] = await db.select().from(wallets).where(eq(wallets.userId, targetId)).limit(1);
+        if (!existingWal) {
+          await db.insert(wallets).values({ userId: targetId, currencyCode: defaults.currencyCode, balance: '0.00' }).catch(() => {});
+        }
+      }
+    }
+
+    wsHub.broadcast('user:updated', { userId: targetId, isActive: updated?.isActive, roleCode: body.roleCode?.toUpperCase() }, {});
     await logAudit(req.authUser!.id, 'USER_UPDATED_BY_ADMIN', 'USER', targetId, updates, req.ip ?? '');
     res.json({ user: updated });
   });
@@ -5440,11 +5637,36 @@ export function createApiRouter() {
         .where(eq(drivers.id, driverId))
         .returning();
 
-      if (updated?.userId) {
+      if (!updated) {
+        res.status(404).json({ error: 'Driver not found', errorAr: 'المندوب غير موجود' });
+        return;
+      }
+
+      let approvedDocsCount = 0;
+      if (status === 'APPROVED') {
+        const approvedDocs = await db
+          .update(documents)
+          .set({
+            status: 'APPROVED',
+            reviewedAt: new Date(),
+            reviewedByUserId: req.authUser!.id,
+          })
+          .where(
+            and(
+              eq(documents.entityType, 'DRIVER'),
+              eq(documents.entityId, driverId),
+              eq(documents.status, 'PENDING'),
+            ),
+          )
+          .returning();
+        approvedDocsCount = approvedDocs.length;
+      }
+
+      if (updated.userId) {
         await dispatchDomainNotification({
           eventType: 'DRIVER_VERIFICATION_STATUS',
           recipients: [{ userId: updated.userId, roleCode: 'DRIVER' }],
-          titleAr: `تحديث حالة اعتماد المندوب: ${status}`,
+          titleAr: `تحديث حالة اعتماد المندوب: ${status === 'APPROVED' ? 'مقبول' : status}`,
           titleEn: `Courier Account Status: ${status}`,
           bodyAr:
             status === 'APPROVED'
@@ -5457,13 +5679,19 @@ export function createApiRouter() {
           entityType: 'KYC',
           entityId: driverId,
           targetRoute: '/documents',
-          idempotencyKey: `DRV_VERIFY:${driverId}:${status}`,
+          idempotencyKey: `DRV_VERIFY:${driverId}:${status}:${Date.now()}`,
           actorRole: req.authUser!.roleCode,
         });
       }
 
-      await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status }, req.ip ?? '');
-      res.json({ driver: updated });
+      wsHub.broadcast(
+        'kyc:updated',
+        { entityType: 'DRIVER', entityId: driverId, status, entityUpdated: true, approvedDocsCount },
+        { userIds: updated.userId ? [updated.userId] : [], driverId },
+      );
+
+      await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status, approvedDocsCount }, req.ip ?? '');
+      res.json({ driver: updated, approvedDocsCount });
     },
   );
 
@@ -5750,7 +5978,13 @@ export function createApiRouter() {
       .from(supportTickets)
       .where(sql`${supportTickets.category} <> 'COMPENSATION_CLAIM'`)
       .orderBy(desc(supportTickets.createdAt));
-    res.json({ tickets: list });
+    res.json({
+      tickets: list.map((tk) => {
+        const match = String(tk.message || '').match(/\[صورة مرفقة\]:\s*(\/api\/uploads\/[^\s]+|https?:\/\/[^\s]+)/);
+        const photoUrl = match?.[1] && !match[1].includes('..') ? match[1] : null;
+        return { ...tk, photoUrl };
+      }),
+    });
   });
 
   router.patch('/admin/tickets/:id', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {

@@ -175,13 +175,21 @@ export function DriverWorkspace({
   const [profileVerifyOpen, setProfileVerifyOpen] = useState(false);
   const [profileVerifyPass, setProfileVerifyPass] = useState('');
 
-  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; category: string; orderId?: number | null }>({
+  const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; category: string; orderId?: number | null; photoUrl?: string }>({
     subject: '',
     message: '',
     category: 'FLEET',
     orderId: null,
+    photoUrl: '',
   });
+  const [uploadingTicketPhoto, setUploadingTicketPhoto] = useState(false);
   const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [issueModalOrder, setIssueModalOrder] = useState<DriverOrderRecord | null>(null);
+  const [issueKind, setIssueKind] = useState<'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION' | 'STORE_CLOSED' | 'ORDER_ISSUE'>('KITCHEN_CONGESTION');
+  const [issueExtraMins, setIssueExtraMins] = useState<number>(10);
+  const [issueNote, setIssueNote] = useState('');
+  const [issuePhotoUrl, setIssuePhotoUrl] = useState('');
+  const [uploadingIssuePhoto, setUploadingIssuePhoto] = useState(false);
   const [sessionsList, setSessionsList] = useState<Array<{ id: number; userAgent?: string | null; ipAddress?: string | null; createdAt: string; revokedAt?: string | null }>>([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -777,12 +785,13 @@ export function DriverWorkspace({
           subject,
           message,
           priority: 'HIGH',
+          photoUrl: ticketForm.photoUrl || undefined,
         },
       });
       if (res?.ticket) {
         setTickets((prev) => [res.ticket, ...prev.filter((item) => item.id !== res.ticket.id)]);
       }
-      setTicketForm({ subject: '', message: '', category: 'FLEET', orderId: null });
+      setTicketForm({ subject: '', message: '', category: 'FLEET', orderId: null, photoUrl: '' });
       setOkBanner(t('تم إرسال التذكرة لإدارة الأسطول بنجاح.', 'Fleet support ticket submitted successfully.'));
       await loadAll();
       return true;
@@ -794,22 +803,57 @@ export function DriverWorkspace({
     }
   };
 
+  const openIssueModal = (
+    order: DriverOrderRecord,
+    kind: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION' | 'STORE_CLOSED' | 'ORDER_ISSUE',
+  ) => {
+    setIssueModalOrder(order);
+    setIssueKind(kind);
+    setIssueExtraMins(kind === 'STORE_CLOSED' || kind === 'ORDER_ISSUE' ? 20 : 10);
+    setIssueNote('');
+    setIssuePhotoUrl('');
+  };
+
   const reportOrderDelay = async (
     orderId: number,
-    kind: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION',
+    kind: 'TRAFFIC_CONGESTION' | 'KITCHEN_CONGESTION' | 'STORE_CLOSED' | 'ORDER_ISSUE',
     extraMinutes = 10,
+    opts?: { note?: string; photoUrl?: string },
   ) => {
     setSendingDelayId(orderId);
+    setErrBanner('');
     try {
       await apiRequest(`/api/orders/${orderId}/delay-alert`, {
         method: 'POST',
-        body: { kind, extraMinutes },
+        body: {
+          kind,
+          extraMinutes,
+          note: opts?.note?.trim() || undefined,
+          photoUrl: opts?.photoUrl || undefined,
+        },
       });
-      setOkBanner(
-        kind === 'KITCHEN_CONGESTION'
-          ? t(`تم إرسال تنبيه تأخير تحضير المتجر (+${extraMinutes}د) للعميل.`, `Kitchen rush alert (+${extraMinutes}m) sent to customer.`)
-          : t(`تم إرسال تنبيه الازدحام المروري (+${extraMinutes}د) للعميل.`, `Traffic delay alert (+${extraMinutes}m) sent to customer.`),
-      );
+      const labelMap: Record<typeof kind, { ar: string; en: string }> = {
+        TRAFFIC_CONGESTION: {
+          ar: `تم إرسال بلاغ الازدحام المروري (+${extraMinutes}د)${opts?.photoUrl ? ' مع الصورة للإدارة' : ''}.`,
+          en: `Traffic delay alert (+${extraMinutes}m) sent${opts?.photoUrl ? ' with photo to Admin' : ''}.`,
+        },
+        KITCHEN_CONGESTION: {
+          ar: `تم إرسال بلاغ ازدحام/تأخير المطعم (+${extraMinutes}د)${opts?.photoUrl ? ' مع الصورة للإدارة' : ''}.`,
+          en: `Kitchen delay alert (+${extraMinutes}m) sent${opts?.photoUrl ? ' with photo to Admin' : ''}.`,
+        },
+        STORE_CLOSED: {
+          ar: 'تم إرسال بلاغ إغلاق المتجر للإدارة والعميل فوراً.',
+          en: 'Store closed report sent to Admin & customer.',
+        },
+        ORDER_ISSUE: {
+          ar: 'تم إرسال بلاغ مشكلة الطلب للإدارة والعميل فوراً.',
+          en: 'Order issue report sent to Admin & customer.',
+        },
+      };
+      setOkBanner(isAr ? labelMap[kind].ar : labelMap[kind].en);
+      setIssueModalOrder(null);
+      setIssueNote('');
+      setIssuePhotoUrl('');
       await loadAll();
     } catch (e) {
       setErrBanner((e as Error).message);
@@ -1351,8 +1395,9 @@ export function DriverWorkspace({
                           category: 'ORDER_ISSUE',
                           subject: t(`مساعدة ميدانية في الطلب #${ord.orderNumber}`, `Courier Help #${ord.orderNumber}`),
                           message: '',
+                          photoUrl: '',
                         });
-                        setTab('account');
+                        setSupportModalOpen(true);
                       }}
                       style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}
                     >
@@ -1374,17 +1419,24 @@ export function DriverWorkspace({
                     </Pressable>
                     <Pressable
                       disabled={sendingDelayId === ord.id}
-                      onPress={() => void reportOrderDelay(ord.id, 'TRAFFIC_CONGESTION', 10)}
+                      onPress={() => openIssueModal(ord, 'TRAFFIC_CONGESTION')}
                       style={[styles.secondaryBtn, { backgroundColor: 'rgba(180,83,9,0.18)', borderColor: c.warning }]}
                     >
-                      <Text style={[styles.secondaryBtnText, { color: c.warning }]}>🚦 {t('ازدحام مروري +10د', 'Traffic +10m')}</Text>
+                      <Text style={[styles.secondaryBtnText, { color: c.warning }]}>🚦 {t('ازدحام مروري', 'Traffic Delay')}</Text>
                     </Pressable>
                     <Pressable
                       disabled={sendingDelayId === ord.id}
-                      onPress={() => void reportOrderDelay(ord.id, 'KITCHEN_CONGESTION', 10)}
+                      onPress={() => openIssueModal(ord, 'KITCHEN_CONGESTION')}
                       style={[styles.secondaryBtn, { backgroundColor: 'rgba(180,83,9,0.18)', borderColor: c.gold }]}
                     >
-                      <Text style={[styles.secondaryBtnText, { color: c.goldTextOnBg }]}>🍳 {t('تأخير بالمطعم +10د', 'Kitchen Delay +10m')}</Text>
+                      <Text style={[styles.secondaryBtnText, { color: c.goldTextOnBg }]}>🍳 {t('تأخير/زحمة بالمطعم', 'Kitchen Delay')}</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={sendingDelayId === ord.id}
+                      onPress={() => openIssueModal(ord, 'ORDER_ISSUE')}
+                      style={[styles.secondaryBtn, { backgroundColor: c.dangerBg, borderColor: c.danger }]}
+                    >
+                      <Text style={[styles.secondaryBtnText, { color: c.danger }]}>📷 {t('بلاغ مشكلة بصورة', 'Issue + Photo')}</Text>
                     </Pressable>
                   </View>
 
@@ -1660,12 +1712,56 @@ export function DriverWorkspace({
                 multiline
                 style={[styles.input, { minHeight: 68, backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
               />
+              <View style={styles.rowGap}>
+                <Pressable
+                  disabled={uploadingTicketPhoto}
+                  onPress={() =>
+                    void uploadPhotoHelper(
+                      'TICKET',
+                      (url) => setTicketForm((f) => ({ ...f, photoUrl: url })),
+                      setUploadingTicketPhoto,
+                      'camera',
+                    )
+                  }
+                  style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian, borderColor: c.gold, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                >
+                  <Ionicons name="camera-outline" size={16} color={c.goldBright} />
+                  <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
+                    {uploadingTicketPhoto ? t('جاري الرفع...', 'Uploading...') : t('تصوير إثبات', 'Camera')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={uploadingTicketPhoto}
+                  onPress={() =>
+                    void uploadPhotoHelper(
+                      'TICKET',
+                      (url) => setTicketForm((f) => ({ ...f, photoUrl: url })),
+                      setUploadingTicketPhoto,
+                      'gallery',
+                    )
+                  }
+                  style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian, borderColor: c.borderStrong, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                >
+                  <Ionicons name="image-outline" size={16} color="#FFFFFF" />
+                  <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('من المعرض', 'Gallery')}</Text>
+                </Pressable>
+              </View>
+              {ticketForm.photoUrl ? (
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: c.success, fontSize: 12, fontWeight: '700' }}>
+                    {t('✓ تم إرفاق الصورة بالبلاغ', '✓ Photo attached')}
+                  </Text>
+                  <Pressable onPress={() => setTicketForm((f) => ({ ...f, photoUrl: '' }))}>
+                    <Text style={{ color: c.danger, fontSize: 11, fontWeight: '700' }}>{t('إزالة', 'Remove')}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               <Pressable
-                disabled={submittingTicket}
+                disabled={submittingTicket || uploadingTicketPhoto}
                 onPress={() => {
                   void submitTicket();
                 }}
-                style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong, opacity: submittingTicket ? 0.65 : 1 }]}
+                style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong, opacity: submittingTicket || uploadingTicketPhoto ? 0.65 : 1 }]}
               >
                 <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
                   {submittingTicket ? t('جاري الإرسال...', 'Submitting...') : t('إرسال لإدارة الأسطول', 'Submit Ticket')}
@@ -1982,21 +2078,211 @@ export function DriverWorkspace({
                 placeholderTextColor="#8E94A0"
                 style={[styles.input, { minHeight: 84, textAlignVertical: 'top', backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
               />
+              <View style={styles.rowGap}>
+                <Pressable
+                  disabled={uploadingTicketPhoto}
+                  onPress={() =>
+                    void uploadPhotoHelper(
+                      'TICKET',
+                      (url) => setTicketForm((f) => ({ ...f, photoUrl: url })),
+                      setUploadingTicketPhoto,
+                      'camera',
+                    )
+                  }
+                  style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian, borderColor: c.gold, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                >
+                  <Ionicons name="camera-outline" size={16} color={c.goldBright} />
+                  <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
+                    {uploadingTicketPhoto ? t('جاري الرفع...', 'Uploading...') : t('تصوير إثبات', 'Camera')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={uploadingTicketPhoto}
+                  onPress={() =>
+                    void uploadPhotoHelper(
+                      'TICKET',
+                      (url) => setTicketForm((f) => ({ ...f, photoUrl: url })),
+                      setUploadingTicketPhoto,
+                      'gallery',
+                    )
+                  }
+                  style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian, borderColor: c.borderStrong, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                >
+                  <Ionicons name="image-outline" size={16} color="#FFFFFF" />
+                  <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('من المعرض', 'Gallery')}</Text>
+                </Pressable>
+              </View>
+              {ticketForm.photoUrl ? (
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: c.success, fontSize: 12, fontWeight: '700' }}>
+                    {t('✓ تم إرفاق الصورة وتأكيدها من الخادم', '✓ Photo attached & verified')}
+                  </Text>
+                  <Pressable onPress={() => setTicketForm((f) => ({ ...f, photoUrl: '' }))}>
+                    <Text style={{ color: c.danger, fontSize: 11, fontWeight: '700' }}>{t('إزالة', 'Remove')}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               <Pressable
-                disabled={submittingTicket}
+                disabled={submittingTicket || uploadingTicketPhoto}
                 onPress={async () => {
                   const ok = await submitTicket();
                   if (ok) {
                     setSupportModalOpen(false);
                   }
                 }}
-                style={[styles.goldBtn, { backgroundColor: c.gold, opacity: submittingTicket ? 0.65 : 1 }]}
+                style={[styles.goldBtn, { backgroundColor: c.gold, opacity: submittingTicket || uploadingTicketPhoto ? 0.65 : 1 }]}
               >
                 <Text style={[styles.goldBtnText, { color: c.obsidian }]}>
                   {submittingTicket ? t('جاري الإرسال...', 'Submitting...') : t('إرسال بلاغ الدعم الآن', 'Send Support Report')}
                 </Text>
               </Pressable>
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Delay / Field Issue Report Modal (with real Camera / Gallery Photo Upload) */}
+      <Modal
+        visible={Boolean(issueModalOrder)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIssueModalOrder(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setIssueModalOrder(null)} />
+          <View style={[styles.modalSheet, { backgroundColor: c.panel, borderColor: c.gold }]}>
+            <Text style={[styles.cardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+              {t('إرسال بلاغ تأخير أو مشكلة للإدارة والعميل', 'Report Delay / Issue to Admin & Customer')} #{issueModalOrder?.orderNumber}
+            </Text>
+            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', flexWrap: 'wrap', gap: 6 }}>
+              {(
+                [
+                  { id: 'KITCHEN_CONGESTION', ar: '🍳 زحمة بالمطعم', en: 'Kitchen Rush' },
+                  { id: 'TRAFFIC_CONGESTION', ar: '🚦 ازدحام مروري', en: 'Traffic' },
+                  { id: 'STORE_CLOSED', ar: '🔒 المتجر مغلق', en: 'Store Closed' },
+                  { id: 'ORDER_ISSUE', ar: '⚠️ مشكلة بالطلب', en: 'Order Issue' },
+                ] as const
+              ).map((opt) => {
+                const active = issueKind === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => setIssueKind(opt.id)}
+                    style={[
+                      styles.secondaryBtn,
+                      {
+                        backgroundColor: active ? c.obsidian : c.panelAlt,
+                        borderColor: active ? c.gold : c.border,
+                        paddingVertical: 7,
+                        paddingHorizontal: 10,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: active ? c.goldBright : c.ink, fontSize: 11, fontWeight: '800' }}>
+                      {isAr ? opt.ar : opt.en}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {issueKind === 'TRAFFIC_CONGESTION' || issueKind === 'KITCHEN_CONGESTION' ? (
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.subText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]}>
+                  {t('الوقت الإضافي المتوقع:', 'Estimated extra delay:')}
+                </Text>
+                <View style={styles.rowGap}>
+                  {[10, 20, 30].map((mins) => {
+                    const active = issueExtraMins === mins;
+                    return (
+                      <Pressable
+                        key={mins}
+                        onPress={() => setIssueExtraMins(mins)}
+                        style={[
+                          styles.secondaryBtn,
+                          {
+                            flex: 1,
+                            backgroundColor: active ? c.gold : c.panelAlt,
+                            borderColor: active ? c.gold : c.border,
+                            paddingVertical: 7,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: active ? c.obsidian : c.ink, fontSize: 12, fontWeight: '800' }}>
+                          +{mins}{t('د', 'm')}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+            <TextInput
+              value={issueNote}
+              onChangeText={setIssueNote}
+              multiline
+              placeholder={t('اكتب توضيحاً مختصراً للإدارة والعميل (اختياري)...', 'Short note for Admin & customer (optional)...')}
+              placeholderTextColor="#8E94A0"
+              style={[styles.input, { minHeight: 68, textAlignVertical: 'top', backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
+            />
+            <View style={styles.rowGap}>
+              <Pressable
+                disabled={uploadingIssuePhoto}
+                onPress={() => void uploadPhotoHelper('ORDER_ISSUE', setIssuePhotoUrl, setUploadingIssuePhoto, 'camera')}
+                style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian, borderColor: c.gold, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+              >
+                <Ionicons name="camera-outline" size={16} color={c.goldBright} />
+                <Text style={[styles.secondaryBtnText, { color: c.goldBright }]}>
+                  {uploadingIssuePhoto ? t('جاري الرفع...', 'Uploading...') : t('تصوير الحالة', 'Take Photo')}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={uploadingIssuePhoto}
+                onPress={() => void uploadPhotoHelper('ORDER_ISSUE', setIssuePhotoUrl, setUploadingIssuePhoto, 'gallery')}
+                style={[styles.secondaryBtn, { flex: 1, backgroundColor: c.obsidian, borderColor: c.borderStrong, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+              >
+                <Ionicons name="image-outline" size={16} color="#FFFFFF" />
+                <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('من المعرض', 'Gallery')}</Text>
+              </Pressable>
+            </View>
+            {issuePhotoUrl ? (
+              <View style={styles.rowBetween}>
+                <Text style={{ color: c.success, fontSize: 12, fontWeight: '700' }}>
+                  {t('✓ تم إرفاق الصورة وتُرسل مباشرة للإدارة', '✓ Photo attached & sent to Admin')}
+                </Text>
+                <Pressable onPress={() => setIssuePhotoUrl('')}>
+                  <Text style={{ color: c.danger, fontSize: 11, fontWeight: '700' }}>{t('إزالة', 'Remove')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+            <View style={styles.rowGap}>
+              <Pressable onPress={() => setIssueModalOrder(null)} style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}>
+                <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable
+                disabled={Boolean(issueModalOrder && sendingDelayId === issueModalOrder.id) || uploadingIssuePhoto}
+                onPress={() =>
+                  issueModalOrder &&
+                  void reportOrderDelay(issueModalOrder.id, issueKind, issueExtraMins, {
+                    note: issueNote,
+                    photoUrl: issuePhotoUrl,
+                  })
+                }
+                style={[
+                  styles.goldBtn,
+                  {
+                    flex: 1,
+                    backgroundColor: c.gold,
+                    opacity: (issueModalOrder && sendingDelayId === issueModalOrder.id) || uploadingIssuePhoto ? 0.65 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.goldBtnText, { color: c.obsidian }]}>
+                  {issueModalOrder && sendingDelayId === issueModalOrder.id
+                    ? t('جاري الإرسال...', 'Sending...')
+                    : t('إرسال البلاغ الآن', 'Send Report Now')}
+                </Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>

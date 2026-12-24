@@ -186,6 +186,7 @@ export function AdminPortalApp() {
       currentLng: number | null;
       lastLocationAt: string | null;
       totalDeliveries: number;
+      documents?: PreviewableDocumentItem[];
     }>;
     zones: DeliveryZoneDto[];
     auditLogs: Array<{ id: number; action: string; entityType: string; entityId: string; createdAt: string; ipAddress: string }>;
@@ -343,12 +344,12 @@ export function AdminPortalApp() {
       const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, compRes, settRes, notifRes, notifHealthRes] = await Promise.all([
         apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard', { bypassCache: true }),
         apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops', { bypassCache: true }),
-        apiRequest<{ customers: typeof customersList }>('/api/admin/customers'),
+        apiRequest<{ customers: typeof customersList }>('/api/admin/customers', { bypassCache: true }),
         apiRequest<{ documents: typeof kycDocs }>('/api/admin/documents', { bypassCache: true }),
         apiRequest<NonNullable<typeof finance>>('/api/admin/finance'),
-        apiRequest<{ users: typeof adminUsers }>('/api/admin/users'),
+        apiRequest<{ users: typeof adminUsers }>('/api/admin/users', { bypassCache: true }),
         apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons'),
-        apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets'),
+        apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets', { bypassCache: true }),
         apiRequest<{ claims: typeof compensationClaims }>('/api/admin/compensation-claims', { bypassCache: true }).catch(() => ({ claims: [] })),
         apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings'),
         apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
@@ -438,11 +439,33 @@ export function AdminPortalApp() {
       } else if (eventName === 'kyc:updated' && payload?.action === 'CREATED') {
         playNotificationChime('order');
         const nameAr = typeof payload?.nameAr === 'string' && payload.nameAr ? payload.nameAr : '';
+        const isDriverEvt = payload?.entityType === 'DRIVER';
         pushToast(
           'info',
           isAr
-            ? `طلب اعتماد أو مستند جديد وصل للمراجعة${nameAr ? `: ${nameAr}` : ''}`
-            : `New merchant verification or KYC document arrived${nameAr ? `: ${nameAr}` : ''}`,
+            ? isDriverEvt
+              ? `طلب اعتماد أو مستند مندوب جديد وصل للمراجعة${nameAr ? `: ${nameAr}` : ''}`
+              : `طلب اعتماد أو مستند جديد وصل للمراجعة${nameAr ? `: ${nameAr}` : ''}`
+            : `New ${isDriverEvt ? 'driver' : 'merchant'} verification or KYC document arrived${nameAr ? `: ${nameAr}` : ''}`,
+        );
+      } else if (eventName === 'user:registered') {
+        playNotificationChime('order');
+        const name = typeof payload?.fullName === 'string' ? payload.fullName : '';
+        pushToast(
+          'info',
+          isAr
+            ? `تسجيل عميل جديد${name ? `: ${name}` : ''}`
+            : `New customer registered${name ? `: ${name}` : ''}`,
+        );
+      } else if (eventName === 'ticket:created') {
+        playNotificationChime('alert');
+        const subj = typeof payload?.subject === 'string' ? payload.subject : '';
+        const hasPhoto = Boolean(payload?.photoUrl);
+        pushToast(
+          'warning',
+          isAr
+            ? `بلاغ دعم جديد${subj ? `: ${subj}` : ''}${hasPhoto ? ' (مرفق بصورة)' : ''}`
+            : `New support ticket${subj ? `: ${subj}` : ''}${hasPhoto ? ' (photo attached)' : ''}`,
         );
       } else if (eventName === 'settlement:requested') {
         playNotificationChime('order');
@@ -461,8 +484,8 @@ export function AdminPortalApp() {
             ? `طلب تعويض تأخر جديد للطلب ${String(payload?.orderNumber || '')} بانتظار اعتمادك`
             : `New compensation claim submitted (${String(payload?.orderNumber || '')})`,
         );
-      } else if (eventName === 'wallet:updated' || eventName === 'settlement:updated' || eventName === 'compensation:updated') {
-        // Silent instant reload below syncs wallets, settlements & compensations
+      } else if (eventName === 'wallet:updated' || eventName === 'settlement:updated' || eventName === 'compensation:updated' || eventName === 'user:updated') {
+        // Silent instant reload below syncs wallets, settlements, compensations & accounts
       }
       void loadAdminData(false);
     });
@@ -775,15 +798,40 @@ export function AdminPortalApp() {
     );
   }
 
+  const pendingMerchantsCount = dashboard?.kpis?.pendingMerchants ?? 0;
+  const pendingDriversCount = dashboard?.kpis?.pendingDrivers ?? 0;
+  const pendingDocsCount = kycDocs.filter((d) => String(d.status || 'PENDING').toUpperCase() === 'PENDING').length;
+  const openTicketsCount = tickets.filter((tk) => String(tk.status || 'OPEN').toUpperCase() === 'OPEN').length;
+
   const navItems: Array<{ id: AdminTab; ar: string; en: string; icon: React.ReactNode }> = [
     { id: 'overview', ar: 'نظرة عامة', en: 'Overview', icon: <Activity className="w-4 h-4" /> },
     { id: 'dispatch', ar: 'مركز التوجيه الذكي', en: 'Dispatch Control', icon: <Navigation className="w-4 h-4" /> },
     { id: 'live_ops', ar: 'غرفة العمليات المباشرة', en: 'Live Ops Map', icon: <Radar className="w-4 h-4" /> },
     { id: 'orders', ar: 'الطلبات والتوجيه', en: 'Orders & Dispatch', icon: <ShoppingBag className="w-4 h-4" /> },
-    { id: 'merchants', ar: 'التجار والمتاجر', en: 'Merchants & Stores', icon: <Store className="w-4 h-4" /> },
-    { id: 'drivers', ar: 'المندوبون والأسطول', en: 'Drivers Fleet', icon: <Truck className="w-4 h-4" /> },
-    { id: 'customers', ar: 'العملاء والمحافظ', en: 'Customers & Wallets', icon: <UserCheck className="w-4 h-4" /> },
-    { id: 'documents', ar: 'توثيق الوثائق KYC', en: 'KYC Documents', icon: <FileCheck2 className="w-4 h-4" /> },
+    {
+      id: 'merchants',
+      ar: `التجار والمتاجر${pendingMerchantsCount > 0 ? ` (${pendingMerchantsCount})` : ''}`,
+      en: `Merchants & Stores${pendingMerchantsCount > 0 ? ` (${pendingMerchantsCount})` : ''}`,
+      icon: <Store className="w-4 h-4" />,
+    },
+    {
+      id: 'drivers',
+      ar: `المندوبون والأسطول${pendingDriversCount > 0 ? ` (${pendingDriversCount})` : ''}`,
+      en: `Drivers Fleet${pendingDriversCount > 0 ? ` (${pendingDriversCount})` : ''}`,
+      icon: <Truck className="w-4 h-4" />,
+    },
+    {
+      id: 'customers',
+      ar: `العملاء والمحافظ${customersList.length > 0 ? ` (${customersList.length})` : ''}`,
+      en: `Customers & Wallets${customersList.length > 0 ? ` (${customersList.length})` : ''}`,
+      icon: <UserCheck className="w-4 h-4" />,
+    },
+    {
+      id: 'documents',
+      ar: `توثيق الوثائق KYC${pendingDocsCount > 0 ? ` (${pendingDocsCount})` : ''}`,
+      en: `KYC Documents${pendingDocsCount > 0 ? ` (${pendingDocsCount})` : ''}`,
+      icon: <FileCheck2 className="w-4 h-4" />,
+    },
     { id: 'zones', ar: 'المدن والمناطق', en: 'Cities & Zones', icon: <MapPin className="w-4 h-4" /> },
     { id: 'finance', ar: 'المالية والتسويات', en: 'Finance & CSV', icon: <DollarSign className="w-4 h-4" /> },
     {
@@ -793,7 +841,12 @@ export function AdminPortalApp() {
       icon: <Shield className="w-4 h-4" />,
     },
     { id: 'coupons', ar: 'كوبونات المنصة', en: 'Coupons', icon: <Tag className="w-4 h-4" /> },
-    { id: 'tickets', ar: 'تذاكر الدعم الفني', en: 'Support Tickets', icon: <Headphones className="w-4 h-4" /> },
+    {
+      id: 'tickets',
+      ar: `تذاكر الدعم الفني${openTicketsCount > 0 ? ` (${openTicketsCount})` : ''}`,
+      en: `Support Tickets${openTicketsCount > 0 ? ` (${openTicketsCount})` : ''}`,
+      icon: <Headphones className="w-4 h-4" />,
+    },
     { id: 'users', ar: 'الحسابات والتدقيق', en: 'Users & Audit', icon: <Users className="w-4 h-4" /> },
     { id: 'settings', ar: 'إعدادات المنصة والشركة', en: 'Settings & Profile', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -1382,103 +1435,144 @@ export function AdminPortalApp() {
           <div className="space-y-4">
             <h1 className="text-xl font-bold">{t('اعتماد المندوبين وحالة GPS الفعلية', 'Drivers Fleet & Real GPS Status')}</h1>
             {dashboard.drivers.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-600 space-y-1">
-                <div className="font-bold text-sm text-[#141519]">{t('لا يوجد مندوبون حقيقيون مسجلون حالياً', 'No real drivers registered yet')}</div>
+              <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-600 dark:text-stone-300 space-y-1">
+                <div className="font-bold text-sm text-[#141519] dark:text-[#F8FAFC]">{t('لا يوجد مندوبون حقيقيون مسجلون حالياً', 'No real drivers registered yet')}</div>
                 <div>{t('عند تسجيل أي مندوب جديد من تطبيق المندوبين سيظهر هنا باسمه الكامل وبياناته ووثائقه للمراجعة والاعتماد الفوري.', 'When a real driver registers from the driver app, they will appear here with full details and documents for approval.')}</div>
               </div>
             ) : (
-              dashboard.drivers.map((d) => (
-                <div key={d.id} className="p-4 bg-white rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold">{d.fullName}</span>
-                      {d.wsConnected ? (
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-                          {t('متصل لحظياً WS', 'Live WS')}
-                        </span>
-                      ) : d.isOnline ? (
-                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold">
-                          {t('نشط (بدون اتصال WS)', 'Online (No WS)')}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-600 text-[11px] font-semibold">
-                          {t('غير متصل', 'Offline')}
-                        </span>
-                      )}
+              dashboard.drivers.map((d) => {
+                const drvDocs = d.documents ?? kycDocs.filter((doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.id);
+                const statusBadgeCls =
+                  d.verificationStatus === 'APPROVED'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    : d.verificationStatus === 'REJECTED' || d.verificationStatus === 'SUSPENDED'
+                      ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300';
+                const statusLabel =
+                  d.verificationStatus === 'APPROVED'
+                    ? t('معتمد', 'Approved')
+                    : d.verificationStatus === 'REJECTED'
+                      ? t('مرفوض', 'Rejected')
+                      : d.verificationStatus === 'SUSPENDED'
+                        ? t('معلّق', 'Suspended')
+                        : d.verificationStatus === 'NEEDS_MORE_INFO'
+                          ? t('مطلوب استكمال', 'Needs Info')
+                          : t('بانتظار الاعتماد', 'Pending');
+                return (
+                  <div key={d.id} data-testid={`driver-card-${d.id}`} className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 text-sm">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold">{d.fullName}</span>
+                          <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${statusBadgeCls}`}>{statusLabel}</span>
+                          {d.wsConnected ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                              {t('متصل لحظياً WS', 'Live WS')}
+                            </span>
+                          ) : d.isOnline ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold">
+                              {t('نشط (بدون اتصال WS)', 'Online (No WS)')}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-[11px] font-semibold">
+                              {t('غير متصل', 'Offline')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                          {d.email} {d.phone ? `· ${d.phone}` : ''} · {d.vehicleType} {d.plateNumber ? `(${d.plateNumber})` : ''}
+                        </div>
+                        <div className="text-xs font-mono text-stone-500 mt-1">
+                          {d.currentLat !== null && d.currentLng !== null
+                            ? `GPS: ${d.currentLat.toFixed(5)}, ${d.currentLng.toFixed(5)}`
+                            : t('لا توجد إحداثيات GPS فعلية مرسلة بعد', 'No real GPS ping recorded yet')}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
+                              pushToast('success', t(`تم اعتماد المندوب ${d.fullName}`, `Approved driver ${d.fullName}`));
+                              await loadAdminData(false);
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
+                        >
+                          {t('اعتماد المندوب', 'Approve')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO' } });
+                              pushToast('info', t(`تم طلب استكمال وثائق ${d.fullName}`, `Requested more info from ${d.fullName}`));
+                              await loadAdminData(false);
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
+                        >
+                          {t('استكمال وثائق', 'Request Info')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED' } });
+                              pushToast('warning', t(`تم تعليق حساب ${d.fullName}`, `Suspended ${d.fullName}`));
+                              await loadAdminData(false);
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
+                        >
+                          {t('تعليق', 'Suspend')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
+                              pushToast('error', t(`تم رفض حساب ${d.fullName}`, `Rejected ${d.fullName}`));
+                              await loadAdminData(false);
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 dark:text-red-400 font-semibold cursor-pointer active:scale-95 transition-transform"
+                        >
+                          {t('رفض', 'Reject')}
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-xs text-stone-500">
-                      {d.email} · {d.vehicleType} ({d.plateNumber}) · {d.verificationStatus}
-                    </div>
-                    <div className="text-xs font-mono text-stone-500 mt-1">
-                      {d.currentLat !== null && d.currentLng !== null
-                        ? `GPS: ${d.currentLat.toFixed(5)}, ${d.currentLng.toFixed(5)}`
-                        : t('لا توجد إحداثيات GPS فعلية مرسلة بعد', 'No real GPS ping recorded yet')}
-                    </div>
+                    {drvDocs.length > 0 && (
+                      <div className="pt-2 border-t border-stone-100 dark:border-[#2A313C] flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-stone-500 font-semibold">{t('وثائق المندوب المرفوعة:', 'Uploaded KYC docs:')}</span>
+                        {drvDocs.map((doc) => (
+                          <button
+                            key={doc.id}
+                            type="button"
+                            onClick={() => setPreviewDoc(doc)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-stone-200 dark:border-[#2A313C] bg-stone-50 dark:bg-[#101216] hover:border-[#D4AF37] cursor-pointer"
+                          >
+                            <FileCheck2 className="w-3.5 h-3.5 text-[#C59B27]" />
+                            <span className="font-mono">{doc.docType}</span>
+                            <span className={doc.status === 'APPROVED' ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>
+                              ({doc.status})
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
-                          pushToast('success', t(`تم اعتماد المندوب ${d.fullName}`, `Approved driver ${d.fullName}`));
-                          await loadAdminData(false);
-                        } catch (err) {
-                          pushToast('error', (err as Error).message);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
-                    >
-                      {t('اعتماد المندوب', 'Approve')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO' } });
-                          pushToast('info', t(`تم طلب استكمال وثائق ${d.fullName}`, `Requested more info from ${d.fullName}`));
-                          await loadAdminData(false);
-                        } catch (err) {
-                          pushToast('error', (err as Error).message);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
-                    >
-                      {t('استكمال وثائق', 'Request Info')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED' } });
-                          pushToast('warning', t(`تم تعليق حساب ${d.fullName}`, `Suspended ${d.fullName}`));
-                          await loadAdminData(false);
-                        } catch (err) {
-                          pushToast('error', (err as Error).message);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
-                    >
-                      {t('تعليق', 'Suspend')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED' } });
-                          pushToast('error', t(`تم رفض حساب ${d.fullName}`, `Rejected ${d.fullName}`));
-                          await loadAdminData(false);
-                        } catch (err) {
-                          pushToast('error', (err as Error).message);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer active:scale-95 transition-transform"
-                    >
-                      {t('رفض', 'Reject')}
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -2131,8 +2225,15 @@ export function AdminPortalApp() {
                 {t('لا توجد تذاكر دعم مفتوحة حالياً.', 'No support tickets yet.')}
               </div>
             ) : (
-              tickets.map((tk) => (
-                <div key={tk.id} className="p-5 bg-white rounded-xl border border-stone-200 space-y-3 text-xs">
+              tickets.map((tk) => {
+                const rawPhoto = (tk as SupportTicketDto & { photoUrl?: string | null }).photoUrl;
+                const match = !rawPhoto
+                  ? String(tk.message || '').match(/\[صورة مرفقة\]:\s*(\/api\/uploads\/[^\s]+|https?:\/\/[^\s]+)/)
+                  : null;
+                const photoUrl = rawPhoto || (match?.[1] && !match[1].includes('..') ? match[1] : null);
+                const cleanMessage = String(tk.message || '').replace(/\n?\[صورة مرفقة\]:\s*(\/api\/uploads\/[^\s]+|https?:\/\/[^\s]+)/g, '').trim();
+                return (
+                <div key={tk.id} className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 text-xs">
                   <div className="flex flex-wrap justify-between gap-2">
                     <div>
                       <div className="font-bold text-sm">#{tk.id} · {tk.subject}</div>
@@ -2141,7 +2242,29 @@ export function AdminPortalApp() {
                       </div>
                     </div>
                   </div>
-                  <p className="text-stone-700 bg-stone-50 p-3 rounded-lg">{tk.message}</p>
+                  <p className="text-stone-700 dark:text-stone-200 bg-stone-50 dark:bg-[#101216] p-3 rounded-lg whitespace-pre-wrap">{cleanMessage || tk.message}</p>
+                  {photoUrl && (
+                    <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20">
+                      <a href={photoUrl} target="_blank" rel="noreferrer" className="block shrink-0">
+                        <img
+                          src={photoUrl}
+                          alt={tk.subject}
+                          className="w-24 h-24 object-cover rounded-lg border border-stone-300 dark:border-stone-700"
+                        />
+                      </a>
+                      <div className="space-y-1">
+                        <div className="font-bold text-amber-900 dark:text-amber-300">{t('صورة ميدانية مرفقة مع البلاغ', 'Field Photo Attached')}</div>
+                        <a
+                          href={photoUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#101216] text-[#D4AF37] font-bold hover:opacity-90"
+                        >
+                          {t('فتح الصورة بالحجم الكامل', 'Open Full Photo')}
+                        </a>
+                      </div>
+                    </div>
+                  )}
                   {tk.adminReply && (
                     <div className="text-emerald-900 bg-emerald-50 p-3 rounded-lg border border-emerald-200">
                       <strong>{t('الرد الإداري:', 'Admin Reply:')}</strong> {tk.adminReply}
@@ -2172,7 +2295,8 @@ export function AdminPortalApp() {
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         )}

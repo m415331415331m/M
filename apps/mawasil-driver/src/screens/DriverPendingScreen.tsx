@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { apiRequest } from '../api/client';
+import { apiRequest, subscribeRealtimeEvents } from '../api/client';
 import {
   SUPPORT_ATTRIBUTION_AR,
   SUPPORT_ATTRIBUTION_EN,
@@ -59,19 +59,54 @@ export function DriverPendingScreen({
     loadDocs();
   }, [loadDocs]);
 
-  const pickAndUpload = async (docType: 'NATIONAL_ID' | 'DRIVER_LICENSE' | 'VEHICLE_REG') => {
+  // Real-time unlock the instant Admin approves the driver or reviews a document
+  useEffect(() => {
+    const unsub = subscribeRealtimeEvents((eventName) => {
+      if (eventName === 'kyc:updated' || eventName === 'notification:created') {
+        void loadDocs();
+        void onRefreshProfile();
+      }
+    });
+    const timer = setInterval(() => {
+      if (AppState.currentState !== 'active') return;
+      void onRefreshProfile();
+      void loadDocs();
+    }, 5000);
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void onRefreshProfile();
+        void loadDocs();
+      }
+    });
+    return () => {
+      unsub();
+      clearInterval(timer);
+      appSub.remove();
+    };
+  }, [loadDocs, onRefreshProfile]);
+
+  const pickAndUpload = async (
+    docType: 'NATIONAL_ID' | 'DRIVER_LICENSE' | 'VEHICLE_REG',
+    source: 'camera' | 'gallery' = 'gallery',
+  ) => {
     setErr('');
     setMsg('');
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    const perm =
+      source === 'camera'
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      setErr(t('يرجى السماح بالوصول للصور لاختيار الوثيقة.', 'Please grant photo library access to attach documents.'));
+      setErr(
+        source === 'camera'
+          ? t('يرجى السماح بصلاحية الكاميرا لتصوير الوثيقة.', 'Please grant camera access to photograph documents.')
+          : t('يرجى السماح بالوصول للصور لاختيار الوثيقة.', 'Please grant photo library access to attach documents.'),
+      );
       return;
     }
-    const picked = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      base64: true,
-      quality: 0.7,
-    });
+    const picked =
+      source === 'camera'
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
     if (picked.canceled || !picked.assets?.[0]?.base64) return;
 
     setUploadingType(docType);
@@ -88,7 +123,7 @@ export function DriverPendingScreen({
         method: 'POST',
         body: { docType, fileUrl: up.fileUrl },
       });
-      setMsg(t('تم رفع الوثيقة بنجاح وهي قيد المراجعة.', 'Document uploaded cleanly for KYC review.'));
+      setMsg(t('تم رفع الوثيقة بنجاح وأُرسلت فوراً للمراجعة والاعتماد.', 'Document uploaded and sent immediately for Admin KYC review.'));
       await loadDocs();
     } catch (e) {
       setErr((e as Error).message);
@@ -172,17 +207,26 @@ export function DriverPendingScreen({
                     <Text style={{ color: c.warning, fontSize: 11 }}>{t('ملاحظة الإدارة:', 'Note:')} {uploaded.reviewNote}</Text>
                   ) : null}
                 </View>
-                <Pressable
-                  onPress={() => pickAndUpload(item.type)}
-                  disabled={uploadingType === item.type}
-                  style={[styles.goldBtn, { backgroundColor: c.gold }]}
-                >
-                  {uploadingType === item.type ? (
-                    <ActivityIndicator color={c.obsidian} />
-                  ) : (
-                    <Text style={[styles.goldBtnText, { color: c.obsidian }]}>{uploaded ? t('تحديث', 'Replace') : t('رفع الآن', 'Upload')}</Text>
-                  )}
-                </Pressable>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <Pressable
+                    onPress={() => pickAndUpload(item.type, 'camera')}
+                    disabled={uploadingType === item.type}
+                    style={[styles.goldBtn, { backgroundColor: c.gold }]}
+                  >
+                    {uploadingType === item.type ? (
+                      <ActivityIndicator color={c.obsidian} />
+                    ) : (
+                      <Text style={[styles.goldBtnText, { color: c.obsidian }]}>📷 {t('تصوير', 'Camera')}</Text>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => pickAndUpload(item.type, 'gallery')}
+                    disabled={uploadingType === item.type}
+                    style={[styles.goldBtn, { backgroundColor: c.panelAlt, borderWidth: 1, borderColor: c.borderStrong }]}
+                  >
+                    <Text style={[styles.goldBtnText, { color: c.ink }]}>{uploaded ? t('تحديث', 'Replace') : t('معرض', 'Gallery')}</Text>
+                  </Pressable>
+                </View>
               </View>
             );
           })}

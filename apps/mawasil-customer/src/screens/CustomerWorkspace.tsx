@@ -451,7 +451,7 @@ export function CustomerWorkspace({
           });
           invalidateApiCache('/api/customer/');
           invalidateApiCache('/api/notifications');
-          loadCustomerData().catch(() => {});
+          loadCustomerData(true).catch(() => {});
           return;
         }
         if (eventName === 'notification:read') {
@@ -492,7 +492,7 @@ export function CustomerWorkspace({
           }
           invalidateApiCache('/api/customer/');
           invalidateApiCache('/api/notifications');
-          loadCustomerData().catch(() => {});
+          loadCustomerData(true).catch(() => {});
           if (activeOrderModal && eventName === 'order:message_created') {
             apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`)
               .then((r) => setOrderMessages(r.messages ?? []))
@@ -554,7 +554,7 @@ export function CustomerWorkspace({
     if (!hasActive && !activeOrderModal) return;
     const timer = setInterval(() => {
       syncOfflineAndHealth().catch(() => {});
-      loadCustomerData().catch(() => {});
+      loadCustomerData(true).catch(() => {});
       if (activeOrderModal) {
         apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${activeOrderModal.id}/messages`)
           .then((r) => setOrderMessages(r.messages ?? []))

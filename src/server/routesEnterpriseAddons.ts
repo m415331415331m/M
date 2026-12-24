@@ -796,7 +796,14 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
     wsHub.broadcast(
       'kyc:updated',
-      { documentId: created.id, entityType: 'DRIVER', entityId: drv.id, status: 'PENDING', action: 'CREATED' },
+      {
+        documentId: created.id,
+        entityType: 'DRIVER',
+        entityId: drv.id,
+        status: 'PENDING',
+        action: 'CREATED',
+        nameAr: req.authUser!.fullName,
+      },
       {},
     );
 
@@ -963,6 +970,23 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   });
 
   router.get('/admin/customers', ...adminGuard, async (_req, res) => {
+    // Auto-backfill missing customers rows for any real CUSTOMER-role users
+    const custRoleUsers = await db
+      .select({ userId: users.id })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(eq(roles.code, 'CUSTOMER'));
+    if (custRoleUsers.length > 0) {
+      const existingCustRows = await db.select({ userId: customers.userId }).from(customers);
+      const existingCustIds = new Set(
+        existingCustRows.map((c) => c.userId).filter((v): v is number => typeof v === 'number'),
+      );
+      const missing = custRoleUsers.filter((u) => !existingCustIds.has(u.userId));
+      for (const u of missing) {
+        await db.insert(customers).values({ userId: u.userId, loyaltyPoints: 0 }).catch(() => {});
+      }
+    }
+
     const rows = await db
       .select({
         customer: customers,

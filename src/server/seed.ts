@@ -8,7 +8,10 @@ import {
   categories,
   commissions,
   coupons,
+  courierLocations,
+  couriers,
   customers,
+  deliveries,
   deliveryZones,
   documents,
   favorites,
@@ -1196,7 +1199,7 @@ async function cleanupLegacyShowcaseCatalog(): Promise<void> {
         }
       }
 
-      // 5. Remove orphaned legacy customers with user_id IS NULL and zero references
+      // 5. Remove orphaned legacy customers with user_id IS NULL and zero real orders/reviews
       const orphanCandidates = await tx
         .select({ id: customers.id })
         .from(customers)
@@ -1204,24 +1207,44 @@ async function cleanupLegacyShowcaseCatalog(): Promise<void> {
       let removedOrphanCustomers = 0;
       if (orphanCandidates.length > 0) {
         const candidateIds = orphanCandidates.map((c) => c.id);
-        const [usedOrders, usedReviews, usedAddresses, usedFavorites, usedCarts] = await Promise.all([
+        const [usedOrders, usedReviews] = await Promise.all([
           tx.select({ customerId: orders.customerId }).from(orders).where(inArray(orders.customerId, candidateIds)),
           tx.select({ customerId: reviews.customerId }).from(reviews).where(inArray(reviews.customerId, candidateIds)),
-          tx.select({ customerId: addresses.customerId }).from(addresses).where(inArray(addresses.customerId, candidateIds)),
-          tx.select({ customerId: favorites.customerId }).from(favorites).where(inArray(favorites.customerId, candidateIds)),
-          tx.select({ customerId: carts.customerId }).from(carts).where(inArray(carts.customerId, candidateIds)),
         ]);
         const protectedCustomerIds = new Set<number>([
           ...usedOrders.map((r) => r.customerId),
           ...usedReviews.map((r) => r.customerId),
-          ...usedAddresses.map((r) => r.customerId),
-          ...usedFavorites.map((r) => r.customerId),
-          ...usedCarts.map((r) => r.customerId),
         ]);
         const removableCustomerIds = candidateIds.filter((id) => !protectedCustomerIds.has(id));
         if (removableCustomerIds.length > 0) {
+          await tx.delete(favorites).where(inArray(favorites.customerId, removableCustomerIds));
+          await tx.delete(carts).where(inArray(carts.customerId, removableCustomerIds));
+          await tx.delete(addresses).where(inArray(addresses.customerId, removableCustomerIds));
           await tx.delete(customers).where(inArray(customers.id, removableCustomerIds));
           removedOrphanCustomers = removableCustomerIds.length;
+        }
+      }
+
+      // 6. Remove legacy dummy couriers rows if unreferenced by orders, deliveries, or reviews
+      const allLegacyCouriers = await tx.select({ id: couriers.id }).from(couriers);
+      let removedLegacyCouriers = 0;
+      if (allLegacyCouriers.length > 0) {
+        const courierIds = allLegacyCouriers.map((c) => c.id);
+        const [usedInOrders, usedInDeliveries, usedInReviews] = await Promise.all([
+          tx.select({ courierId: orders.courierId }).from(orders).where(inArray(orders.courierId, courierIds)),
+          tx.select({ courierId: deliveries.courierId }).from(deliveries).where(inArray(deliveries.courierId, courierIds)),
+          tx.select({ courierId: reviews.courierId }).from(reviews).where(inArray(reviews.courierId, courierIds)),
+        ]);
+        const protectedCourierIds = new Set<number>([
+          ...usedInOrders.map((r) => r.courierId).filter((v): v is number => typeof v === 'number'),
+          ...usedInDeliveries.map((r) => r.courierId).filter((v): v is number => typeof v === 'number'),
+          ...usedInReviews.map((r) => r.courierId).filter((v): v is number => typeof v === 'number'),
+        ]);
+        const removableCourierIds = courierIds.filter((id) => !protectedCourierIds.has(id));
+        if (removableCourierIds.length > 0) {
+          await tx.delete(courierLocations).where(inArray(courierLocations.courierId, removableCourierIds));
+          await tx.delete(couriers).where(inArray(couriers.id, removableCourierIds));
+          removedLegacyCouriers = removableCourierIds.length;
         }
       }
 
@@ -1230,6 +1253,7 @@ async function cleanupLegacyShowcaseCatalog(): Promise<void> {
         removedMerchants: removableMerchantIds.length,
         removedUsers: removedUsersCount,
         removedOrphanCustomers,
+        removedLegacyCouriers,
       };
     });
 
@@ -1237,10 +1261,11 @@ async function cleanupLegacyShowcaseCatalog(): Promise<void> {
       result.removedStores > 0 ||
       result.removedMerchants > 0 ||
       result.removedUsers > 0 ||
-      result.removedOrphanCustomers > 0
+      result.removedOrphanCustomers > 0 ||
+      result.removedLegacyCouriers > 0
     ) {
       console.log(
-        `[seed] Cleaned legacy showcase data: ${result.removedStores} store(s), ${result.removedMerchants} merchant(s), ${result.removedUsers} owner user(s), ${result.removedOrphanCustomers} orphan customer(s).`,
+        `[seed] Cleaned legacy showcase data: ${result.removedStores} store(s), ${result.removedMerchants} merchant(s), ${result.removedUsers} owner user(s), ${result.removedOrphanCustomers} orphan customer(s), ${result.removedLegacyCouriers} legacy courier(s).`,
       );
     }
   } catch (err) {
