@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -254,7 +254,6 @@ export function CustomerWorkspace({
     orderId: null,
   });
   const [submittingTicket, setSubmittingTicket] = useState(false);
-  const [catalogSpinning, setCatalogSpinning] = useState(false);
 
   // Auto-dismissing sleek toast banners
   useEffect(() => {
@@ -269,9 +268,11 @@ export function CustomerWorkspace({
     return () => clearTimeout(timer);
   }, [bannerError]);
 
-  const loadPublicCatalog = useCallback(async (forceFresh = false) => {
+  const catalogLoadedFreshRef = useRef(false);
+
+  const loadPublicCatalog = useCallback(async (forceFresh = true) => {
     if (forceFresh) {
-      invalidateApiCache('/api/public/');
+      await invalidateApiCache('/api/public/');
     }
     const params = new URLSearchParams();
     if (searchQ.trim()) params.set('q', searchQ.trim());
@@ -284,6 +285,7 @@ export function CustomerWorkspace({
       apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`, reqOpts),
       apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers', reqOpts),
     ]);
+    catalogLoadedFreshRef.current = true;
     setZones(zRes.zones ?? []);
     setStores(sRes.stores ?? []);
     setCoupons(oRes.coupons ?? []);
@@ -371,7 +373,7 @@ export function CustomerWorkspace({
     }
   }, [syncOfflineAndHealth, loadPublicCatalog, loadCustomerData]);
 
-  // Instant frame-0 hydration from local cache before/alongside live fetch
+  // Instant frame-0 hydration from local cache before/alongside live fetch (never overwrites fresh network data)
   useEffect(() => {
     let active = true;
     (async () => {
@@ -380,7 +382,7 @@ export function CustomerWorkspace({
         readCachedGet<{ stores: StoreItem[] }>('/api/public/stores?'),
         readCachedGet<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers'),
       ]);
-      if (!active) return;
+      if (!active || catalogLoadedFreshRef.current) return;
       if (cZones?.zones?.length) setZones((prev) => (prev.length ? prev : cZones.zones));
       if (cStores?.stores?.length) setStores((prev) => (prev.length ? prev : cStores.stores));
       if (cOffers?.coupons?.length) setCoupons((prev) => (prev.length ? prev : cOffers.coupons));
@@ -437,6 +439,18 @@ export function CustomerWorkspace({
           return;
         }
         if (!user) return;
+        if (
+          (eventName === 'session:revoked' || (eventName === 'user:updated' && payload?.isActive === false)) &&
+          Number(payload?.userId) === user.id
+        ) {
+          setBannerError(
+            isAr
+              ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة. يرجى التواصل مع الدعم الفني.'
+              : 'Your account was suspended by an administrator. Please contact support.',
+          );
+          void onLogout();
+          return;
+        }
         if (eventName === 'order:delay_alert' || eventName === 'order:delay_alarm') {
           void triggerAlertFeedback('alarm');
           setDelayAlertBanner({
@@ -516,7 +530,7 @@ export function CustomerWorkspace({
         refreshAll().catch(() => {});
       },
     );
-  }, [user, isAr, activeOrderModal, selectedStoreSlug, loadCustomerData, loadPublicCatalog, refreshAll]);
+  }, [user, isAr, activeOrderModal, selectedStoreSlug, loadCustomerData, loadPublicCatalog, refreshAll, onLogout]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
@@ -565,11 +579,14 @@ export function CustomerWorkspace({
   }, [user, orders, activeOrderModal, loadCustomerData, syncOfflineAndHealth]);
 
   const openStore = async (slug: string) => {
+    const previewStore = stores.find((s) => s.slug === slug) ?? null;
     setSelectedStoreSlug(slug);
+    setStoreDetail(previewStore ? { store: previewStore, categories: [], products: [] } : null);
     setDetailLoading(true);
     setActiveStoreCatId('all');
     setMenuSearch('');
     try {
+      invalidateApiCache(`/api/public/stores/${encodeURIComponent(slug)}`);
       const res = await apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
         `/api/public/stores/${encodeURIComponent(slug)}`,
         { swr: false },
@@ -578,6 +595,7 @@ export function CustomerWorkspace({
     } catch (err) {
       setBannerError((err as Error).message);
       setSelectedStoreSlug(null);
+      setStoreDetail(null);
     } finally {
       setDetailLoading(false);
     }
@@ -1308,7 +1326,20 @@ export function CustomerWorkspace({
           </View>
         ) : selectedStoreSlug && storeDetail ? (
           /* STORE MENU DETAIL OVERLAY */
-          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.scrollPad}
+            refreshControl={
+              <RefreshControl
+                refreshing={detailLoading}
+                onRefresh={() => {
+                  if (selectedStoreSlug) {
+                    void openStore(selectedStoreSlug);
+                  }
+                }}
+              />
+            }
+          >
             <Pressable onPress={() => { setSelectedStoreSlug(null); setStoreDetail(null); }} style={[styles.backBtn, { backgroundColor: c.card, borderColor: c.border }]}>
               <Text style={[styles.backBtnText, { color: c.ink }]}>← {t('العودة للمتاجر', 'Back to Stores')}</Text>
             </Pressable>
@@ -1360,8 +1391,25 @@ export function CustomerWorkspace({
               ))}
             </ScrollView>
 
-            {detailLoading ? (
-              <ActivityIndicator color={c.gold} />
+            {detailLoading && storeDetail.products.length === 0 ? (
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 8 }]}>
+                <ActivityIndicator color={c.gold} />
+                <Text style={[styles.mutedText, { color: c.muted }]}>{t('جاري جلب قائمة الوجبات المباشرة...', 'Loading live menu...')}</Text>
+              </View>
+            ) : storeDetail.products
+                .filter((p) => activeStoreCatId === 'all' || p.categoryId === activeStoreCatId)
+                .filter((p) => {
+                  const q = menuSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
+                }).length === 0 ? (
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+                <Text style={[styles.mutedText, { color: c.muted }]}>
+                  {storeDetail.products.length === 0
+                    ? t('لا توجد وجبات مضافة في قائمة هذا المتجر حالياً.', 'No meals have been published to this store menu yet.')
+                    : t('لا توجد وجبات مطابقة للبحث أو التصنيف المحدد.', 'No items match the current search or category.')}
+                </Text>
+              </View>
             ) : (
               <View style={styles.listGap}>
                 {storeDetail.products
@@ -1558,34 +1606,9 @@ export function CustomerWorkspace({
               </ScrollView>
             ) : null}
 
-            <View style={{ flexDirection: isAr ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <Text style={[styles.sectionHeading, { color: c.ink, flex: 1 }]}>
-                {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
-              </Text>
-              <Pressable
-                onPress={() => {
-                  setCatalogSpinning(true);
-                  Promise.all([loadPublicCatalog(true), user ? loadCustomerData() : Promise.resolve()])
-                    .catch(() => {})
-                    .finally(() => setCatalogSpinning(false));
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t('تحديث فوري للقائمة', 'Instant silent refresh')}
-                style={[
-                  styles.zoneChip,
-                  {
-                    backgroundColor: c.card,
-                    borderColor: c.gold,
-                    flexDirection: isAr ? 'row-reverse' : 'row',
-                    alignItems: 'center',
-                    gap: 5,
-                  },
-                ]}
-              >
-                <Ionicons name={catalogSpinning ? 'sync' : 'refresh-outline'} size={14} color={c.goldTextOnBg} />
-                <Text style={{ color: c.goldTextOnBg, fontSize: 11, fontWeight: '800' }}>{t('تحديث', 'Refresh')}</Text>
-              </Pressable>
-            </View>
+            <Text style={[styles.sectionHeading, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+              {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
+            </Text>
 
             {displayedStores.length === 0 ? (
               <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>

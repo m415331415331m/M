@@ -1013,6 +1013,8 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       .groupBy(orders.customerId);
 
     const aggMap = Object.fromEntries(orderAgg.map((a) => [a.customerId, a]));
+    const livePresence = wsHub.getPresenceSummary();
+    const connectedSet = new Set(livePresence.connectedUserIds);
 
     res.json({
       customers: rows.map((r) => ({
@@ -1020,7 +1022,10 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         ...r.user,
         ordersCount: aggMap[r.customer.id]?.ordersCount ?? 0,
         totalSpent: Number(aggMap[r.customer.id]?.totalSpent ?? 0),
+        wsConnected: connectedSet.has(r.user.id),
+        lastSeenAt: wsHub.getLastSeenAt(r.user.id),
       })),
+      livePresence,
     });
   });
 

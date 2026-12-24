@@ -18,6 +18,7 @@ import {
   computeLocationAgeMinutes,
   estimatePickupEtaMinutes,
   evaluateDispatchCandidates,
+  shouldWarnSlowDriverOffer,
 } from '../core/dispatchEngine.ts';
 import { computeOnTimeGuarantee } from '../core/pricingEngine.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
@@ -47,6 +48,7 @@ const pendingRetryTimers = new Map<number, NodeJS.Timeout>();
 const retryAttemptsByOrder = new Map<number, number>();
 const lastNoDriverAlertAt = new Map<number, number>();
 const lastDelayAlarmAt = new Map<number, number>();
+const warnedSlowOfferIds = new Set<number>();
 
 export function clearScheduledDispatchRetries(orderId: number): void {
   const existing = pendingRetryTimers.get(orderId);
@@ -249,7 +251,108 @@ export async function expireStaleOffersForOrder(orderId?: number): Promise<numbe
   return [...expiredOrderIds];
 }
 
-export async function sweepExpiredOffersAndCascade(): Promise<{ expiredOrderIds: number[]; cascadedCount: number }> {
+export async function warnSlowPendingOffers(): Promise<{ warnedOfferIds: number[] }> {
+  const now = new Date();
+  const activeOffers = await db
+    .select({
+      assignmentId: driverAssignments.id,
+      orderId: driverAssignments.orderId,
+      driverId: driverAssignments.driverId,
+      distanceKm: driverAssignments.distanceKm,
+      createdAt: driverAssignments.createdAt,
+      expiresAt: driverAssignments.expiresAt,
+      orderNumber: orders.orderNumber,
+      driverUserId: drivers.userId,
+      driverName: users.fullName,
+      storeNameAr: stores.nameAr,
+      storeNameEn: stores.nameEn,
+    })
+    .from(driverAssignments)
+    .innerJoin(orders, eq(driverAssignments.orderId, orders.id))
+    .innerJoin(drivers, eq(driverAssignments.driverId, drivers.id))
+    .innerJoin(users, eq(drivers.userId, users.id))
+    .leftJoin(stores, eq(orders.storeId, stores.id))
+    .where(
+      and(
+        eq(driverAssignments.status, 'OFFERED'),
+        gt(driverAssignments.expiresAt, now),
+        eq(orders.status, 'READY_FOR_PICKUP'),
+        isNull(orders.driverId),
+      ),
+    );
+
+  const activeIds = new Set(activeOffers.map((o) => o.assignmentId));
+  for (const id of [...warnedSlowOfferIds]) {
+    if (!activeIds.has(id)) warnedSlowOfferIds.delete(id);
+  }
+
+  const warnedOfferIds: number[] = [];
+  const adminRecipients = activeOffers.length > 0 ? await resolveAdminRecipients() : [];
+
+  for (const offer of activeOffers) {
+    if (warnedSlowOfferIds.has(offer.assignmentId)) continue;
+    const check = shouldWarnSlowDriverOffer(offer.createdAt, offer.expiresAt, now);
+    if (!check.shouldWarn) continue;
+
+    warnedSlowOfferIds.add(offer.assignmentId);
+    warnedOfferIds.push(offer.assignmentId);
+
+    const titleAr = `تحذير: تأخر قبول الطلب #${offer.orderNumber} (${check.remainingSec}ث متبقية)`;
+    const titleEn = `Warning: Slow Acceptance for #${offer.orderNumber} (${check.remainingSec}s left)`;
+    const bodyAr = `لم يقبل المندوب ${offer.driverName} الطلب من ${offer.storeNameAr || 'المتجر'} بعد مرور ${check.elapsedSec} ثانية. سيتم تحويل الطلب تلقائياً عند انتهاء المهلة.`;
+    const bodyEn = `Driver ${offer.driverName} has not accepted order #${offer.orderNumber} after ${check.elapsedSec}s. It will cascade on timeout.`;
+
+    await dispatchDomainNotification({
+      eventType: 'DRIVER_OFFER_SLOW_WARNING',
+      recipients: [
+        ...(offer.driverUserId ? [{ userId: offer.driverUserId, roleCode: 'DRIVER' as const }] : []),
+        ...adminRecipients,
+      ],
+      titleAr,
+      titleEn,
+      bodyAr,
+      bodyEn,
+      entityType: 'ORDER',
+      entityId: offer.orderId,
+      targetRoute: '/dispatch',
+      idempotencyKey: `DRIVER_OFFER_SLOW:${offer.assignmentId}`,
+      actorRole: 'SYSTEM',
+      metadataJson: {
+        assignmentId: offer.assignmentId,
+        driverId: offer.driverId,
+        driverName: offer.driverName,
+        orderNumber: offer.orderNumber,
+        elapsedSec: check.elapsedSec,
+        remainingSec: check.remainingSec,
+      },
+    }).catch(() => {});
+
+    wsHub.broadcast(
+      'dispatch:offer_slow_warning',
+      {
+        assignmentId: offer.assignmentId,
+        orderId: offer.orderId,
+        orderNumber: offer.orderNumber,
+        driverId: offer.driverId,
+        driverName: offer.driverName,
+        storeNameAr: offer.storeNameAr ?? '',
+        storeNameEn: offer.storeNameEn ?? '',
+        elapsedSec: check.elapsedSec,
+        remainingSec: check.remainingSec,
+      },
+      { driverId: offer.driverId, userIds: offer.driverUserId ? [offer.driverUserId] : [] },
+    );
+  }
+
+  return { warnedOfferIds };
+}
+
+export async function sweepExpiredOffersAndCascade(): Promise<{
+  expiredOrderIds: number[];
+  cascadedCount: number;
+  warnedOfferIds: number[];
+}> {
+  const { warnedOfferIds } = await warnSlowPendingOffers().catch(() => ({ warnedOfferIds: [] as number[] }));
   const expiredOrderIds = await expireStaleOffersForOrder();
   const config = await getDispatchConfig();
   let cascadedCount = 0;
@@ -269,12 +372,13 @@ export async function sweepExpiredOffersAndCascade(): Promise<{ expiredOrderIds:
       detailsJson: {
         expiredOrders: expiredOrderIds.length,
         cascadedOffers: cascadedCount,
+        slowWarnings: warnedOfferIds.length,
         mode: config.mode,
       },
     })
     .where(eq(scheduledJobs.jobName, 'expire-driver-offers'));
 
-  return { expiredOrderIds, cascadedCount };
+  return { expiredOrderIds, cascadedCount, warnedOfferIds };
 }
 
 export interface DispatchNextOptions {
@@ -832,13 +936,20 @@ export async function getDispatchOverview(focusOrderId?: number) {
       driverName: drvUser?.fullName ?? null,
       driverPhone: drvUser?.phone ?? null,
       activeOffer: offer
-        ? {
-            id: offer.id,
-            driverId: offer.driverId,
-            driverName: offerDriverUser?.fullName ?? `#${offer.driverId}`,
-            distanceKm: offer.distanceKm,
-            expiresAt: offer.expiresAt,
-          }
+        ? (() => {
+            const slowCheck = shouldWarnSlowDriverOffer(offer.createdAt, offer.expiresAt, now);
+            return {
+              id: offer.id,
+              driverId: offer.driverId,
+              driverName: offerDriverUser?.fullName ?? `#${offer.driverId}`,
+              distanceKm: offer.distanceKm,
+              createdAt: offer.createdAt,
+              expiresAt: offer.expiresAt,
+              elapsedSec: slowCheck.elapsedSec,
+              remainingSec: slowCheck.remainingSec,
+              isSlow: slowCheck.shouldWarn,
+            };
+          })()
         : null,
       createdAt: o.createdAt,
       updatedAt: o.updatedAt,
@@ -989,9 +1100,10 @@ const ACTIVE_DELAY_MONITOR_STATUSES = [
   'PENDING',
   'ACCEPTED',
   'PREPARING',
-  'READY',
+  'READY_FOR_PICKUP',
+  'COURIER_ASSIGNED',
   'PICKED_UP',
-  'OUT_FOR_DELIVERY',
+  'ON_THE_WAY',
 ];
 
 export async function sweepOrderDelayAlarms(): Promise<{ alarmedOrderIds: number[] }> {

@@ -49,9 +49,25 @@ import type {
 } from '../types/ecosystem';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 import { formatMoney } from '../core/i18n';
+import {
+  isUnauthorizedHttpError,
+  persistActiveTab,
+  readPersistedTab,
+} from '../core/portalStatePersistence';
 
 type Lang = 'ar' | 'en';
 type MerchantTab = 'orders' | 'kds' | 'products' | 'coupons' | 'staff' | 'documents' | 'settings' | 'reports';
+
+const MERCHANT_TABS: readonly MerchantTab[] = [
+  'orders',
+  'kds',
+  'products',
+  'coupons',
+  'staff',
+  'documents',
+  'settings',
+  'reports',
+];
 
 interface KdsOrderDto extends OrderDto {
   elapsedSeconds: number;
@@ -92,7 +108,17 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [tab, setTab] = useState<MerchantTab>(initialTab);
+  const [tab, setTab] = useState<MerchantTab>(() => {
+    if (typeof window === 'undefined') return initialTab;
+    return readPersistedTab(
+      'merchant',
+      MERCHANT_TABS,
+      initialTab,
+      window.location.hash,
+      window.sessionStorage,
+      window.localStorage,
+    );
+  });
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
@@ -318,18 +344,32 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     }
   }, [themeMode]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    persistActiveTab('merchant', tab, window.sessionStorage, window.localStorage);
+    const targetHash = tab === 'orders' ? '' : `#tab=${encodeURIComponent(tab)}`;
+    if (window.location.hash !== targetHash) {
+      try {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${targetHash}`);
+      } catch {
+        // ignore
+      }
+    }
+  }, [tab]);
+
   const loadMerchantWorkspace = useCallback(async (showFeedback = false) => {
     if (showFeedback) setRefreshing(true);
     try {
       const [cfgRes, zonesRes, session] = await Promise.all([
-        apiRequest<SiteConfigDto>('/api/public/site-config'),
-        apiRequest<{ zones: DeliveryZoneDto[] }>('/api/public/zones'),
-        apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session'),
+        apiRequest<SiteConfigDto>('/api/public/site-config').catch(() => null),
+        apiRequest<{ zones: DeliveryZoneDto[] }>('/api/public/zones').catch(() => null),
+        apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session', { bypassCache: true }),
       ]);
-      setSiteConfig(cfgRes);
-      setZones(zonesRes.zones ?? []);
+      if (cfgRes) setSiteConfig(cfgRes);
+      if (zonesRes) setZones(zonesRes.zones ?? []);
 
       if (!session.authenticated || !session.user || !['MERCHANT', 'MERCHANT_STAFF'].includes(session.user.roleCode)) {
+        setInMemoryToken(null);
         setUser(null);
         setLoading(false);
         return;
@@ -338,22 +378,22 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
       const storeQuery = selectedStoreId ? `?storeId=${selectedStoreId}` : '';
       const [myStore, myOrders, kdsRes, docsRes, actRes, finRes, notifRes] = await Promise.all([
-        apiRequest<NonNullable<typeof storeData>>(`/api/merchant/my-store${storeQuery}`),
-        apiRequest<{ orders: OrderDto[] }>(`/api/merchant/orders${storeQuery}`),
-        apiRequest<{ orders: KdsOrderDto[] }>(`/api/merchant/kds${storeQuery}`),
-        apiRequest<{ documents: typeof merchantDocs }>('/api/merchant/documents'),
-        apiRequest<{ logs: typeof activityLogs }>(`/api/merchant/activity${storeQuery}`),
-        apiRequest<{ settlements: typeof settlements }>(`/api/merchant/finance${storeQuery}`),
-        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiRequest<NonNullable<typeof storeData>>(`/api/merchant/my-store${storeQuery}`, { bypassCache: true }),
+        apiRequest<{ orders: OrderDto[] }>(`/api/merchant/orders${storeQuery}`, { bypassCache: true }).catch(() => null),
+        apiRequest<{ orders: KdsOrderDto[] }>(`/api/merchant/kds${storeQuery}`, { bypassCache: true }).catch(() => null),
+        apiRequest<{ documents: typeof merchantDocs }>('/api/merchant/documents', { bypassCache: true }).catch(() => null),
+        apiRequest<{ logs: typeof activityLogs }>(`/api/merchant/activity${storeQuery}`, { bypassCache: true }).catch(() => null),
+        apiRequest<{ settlements: typeof settlements }>(`/api/merchant/finance${storeQuery}`, { bypassCache: true }).catch(() => null),
+        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications', { bypassCache: true }).catch(() => null),
       ]);
 
       setStoreData(myStore);
-      setOrders(myOrders.orders ?? []);
-      setKdsOrders(kdsRes.orders ?? []);
-      setMerchantDocs(docsRes.documents ?? []);
-      setActivityLogs(actRes.logs ?? []);
-      setSettlements(finRes.settlements ?? []);
-      setNotifications(notifRes.notifications ?? []);
+      if (myOrders) setOrders(myOrders.orders ?? []);
+      if (kdsRes) setKdsOrders(kdsRes.orders ?? []);
+      if (docsRes) setMerchantDocs(docsRes.documents ?? []);
+      if (actRes) setActivityLogs(actRes.logs ?? []);
+      if (finRes) setSettlements(finRes.settlements ?? []);
+      if (notifRes) setNotifications(notifRes.notifications ?? []);
       setLastSyncedAt(new Date());
 
       if (showFeedback) {
@@ -384,10 +424,11 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         }
       }
     } catch (err) {
-      if (showFeedback) {
-        pushToast('error', (err as Error).message);
-      } else {
+      if (isUnauthorizedHttpError(err)) {
+        setInMemoryToken(null);
         setUser(null);
+      } else if (showFeedback) {
+        pushToast('error', (err as Error).message);
       }
     } finally {
       setLoading(false);
@@ -403,6 +444,19 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     if (!user) return;
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
       if (eventName.startsWith('call:')) return;
+      if (
+        (eventName === 'session:revoked' || (eventName === 'user:updated' && payload?.isActive === false)) &&
+        Number(payload?.userId) === user.id
+      ) {
+        setInMemoryToken(null);
+        setUser(null);
+        setErrorMsg(
+          isAr
+            ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة. يرجى التواصل مع الدعم الفني.'
+            : 'Your account has been suspended by an administrator. Please contact support.',
+        );
+        return;
+      }
       if (eventName === 'order:created' && kdsSoundEnabled) {
         playKdsAlertSound();
       }

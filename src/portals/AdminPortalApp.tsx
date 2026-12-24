@@ -57,6 +57,11 @@ import {
   type DocumentFilterTab,
   type MerchantFilterTab,
 } from '../core/verificationWorkflow';
+import {
+  isUnauthorizedHttpError,
+  persistActiveTab,
+  readPersistedTab,
+} from '../core/portalStatePersistence';
 
 type Lang = 'ar' | 'en';
 type AdminTab =
@@ -76,6 +81,24 @@ type AdminTab =
   | 'users'
   | 'settings';
 
+const ADMIN_TABS: readonly AdminTab[] = [
+  'overview',
+  'dispatch',
+  'live_ops',
+  'orders',
+  'merchants',
+  'drivers',
+  'customers',
+  'documents',
+  'zones',
+  'finance',
+  'coupons',
+  'tickets',
+  'compensations',
+  'users',
+  'settings',
+];
+
 export function AdminPortalApp() {
   const [lang, setLang] = useState<Lang>(() => {
     if (typeof window !== 'undefined') {
@@ -92,7 +115,19 @@ export function AdminPortalApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [wsTick, setWsTick] = useState(0);
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, setTab] = useState<AdminTab>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    return readPersistedTab(
+      'admin',
+      ADMIN_TABS,
+      'overview',
+      window.location.hash,
+      window.sessionStorage,
+      window.localStorage,
+    );
+  });
+  const [driverFilter, setDriverFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'NEEDS_MORE_INFO' | 'SUSPENDED' | 'REJECTED'>('ALL');
+  const [customerFilter, setCustomerFilter] = useState<'ALL' | 'ONLINE' | 'ACTIVE' | 'SUSPENDED'>('ALL');
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [bootstrap, setBootstrap] = useState<{ needsClaim: boolean; defaultAdminEmail: string }>({
@@ -179,6 +214,7 @@ export function AdminPortalApp() {
       phone: string;
       vehicleType: string;
       plateNumber: string;
+      nationalId?: string;
       verificationStatus: string;
       isOnline: boolean;
       wsConnected?: boolean;
@@ -200,7 +236,19 @@ export function AdminPortalApp() {
   } | null>(null);
 
   const [customersList, setCustomersList] = useState<
-    Array<{ id: number; userId: number; fullName: string; email: string; phone: string; ordersCount: number; totalSpent: number; loyaltyPoints: number }>
+    Array<{
+      id: number;
+      userId: number;
+      fullName: string;
+      email: string;
+      phone: string;
+      ordersCount: number;
+      totalSpent: number;
+      loyaltyPoints: number;
+      isActive?: boolean;
+      wsConnected?: boolean;
+      lastSeenAt?: string | null;
+    }>
   >([]);
   const [walletAdj, setWalletAdj] = useState<{ userId: string; amount: string; note: string }>({ userId: '', amount: '', note: '' });
   const [kycDocs, setKycDocs] = useState<PreviewableDocumentItem[]>([]);
@@ -219,7 +267,9 @@ export function AdminPortalApp() {
     refunds: Array<{ id: number; orderId: number; amount: string; reason: string; createdAt: string }>;
   } | null>(null);
 
-  const [adminUsers, setAdminUsers] = useState<Array<{ id: number; email: string; fullName: string; roleCode: string; isActive: boolean }>>([]);
+  const [adminUsers, setAdminUsers] = useState<
+    Array<{ id: number; email: string; fullName: string; roleCode: string; isActive: boolean; wsConnected?: boolean; lastSeenAt?: string | null }>
+  >([]);
   const [adminCoupons, setAdminCoupons] = useState<Array<{ id: number; code: string; discountType: string; discountValue: string; usedCount: number; isActive: boolean }>>([]);
   const [tickets, setTickets] = useState<SupportTicketDto[]>([]);
   const [ticketReply, setTicketReply] = useState<Record<number, string>>({});
@@ -321,20 +371,34 @@ export function AdminPortalApp() {
     }
   }, [themeMode]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    persistActiveTab('admin', tab, window.sessionStorage, window.localStorage);
+    const targetHash = tab === 'overview' ? '' : `#tab=${encodeURIComponent(tab)}`;
+    if (window.location.hash !== targetHash) {
+      try {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${targetHash}`);
+      } catch {
+        // ignore replaceState restriction
+      }
+    }
+  }, [tab]);
+
   const loadAdminData = useCallback(async (showFeedback = false) => {
     if (showFeedback) {
       setRefreshing(true);
     }
     try {
       const [boot, cfgRes, session] = await Promise.all([
-        apiRequest<{ needsClaim: boolean; defaultAdminEmail: string }>('/api/auth/admin/bootstrap-status'),
-        apiRequest<SiteConfigDto>('/api/public/site-config'),
-        apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session'),
+        apiRequest<{ needsClaim: boolean; defaultAdminEmail: string }>('/api/auth/admin/bootstrap-status', { bypassCache: true }).catch(() => null),
+        apiRequest<SiteConfigDto>('/api/public/site-config').catch(() => null),
+        apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session', { bypassCache: true }),
       ]);
-      setBootstrap(boot);
-      setSiteConfig(cfgRes);
+      if (boot) setBootstrap(boot);
+      if (cfgRes) setSiteConfig(cfgRes);
 
       if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
+        setInMemoryToken(null);
         setUser(null);
         setLoading(false);
         return;
@@ -343,37 +407,37 @@ export function AdminPortalApp() {
 
       const [dashRes, liveRes, custRes, docsRes, finRes, usersRes, coupRes, tickRes, compRes, settRes, notifRes, notifHealthRes] = await Promise.all([
         apiRequest<NonNullable<typeof dashboard>>('/api/admin/dashboard', { bypassCache: true }),
-        apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops', { bypassCache: true }),
-        apiRequest<{ customers: typeof customersList }>('/api/admin/customers', { bypassCache: true }),
-        apiRequest<{ documents: typeof kycDocs }>('/api/admin/documents', { bypassCache: true }),
-        apiRequest<NonNullable<typeof finance>>('/api/admin/finance'),
-        apiRequest<{ users: typeof adminUsers }>('/api/admin/users', { bypassCache: true }),
-        apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons'),
-        apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets', { bypassCache: true }),
-        apiRequest<{ claims: typeof compensationClaims }>('/api/admin/compensation-claims', { bypassCache: true }).catch(() => ({ claims: [] })),
-        apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings'),
-        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications').catch(() => ({ notifications: [] })),
+        apiRequest<NonNullable<typeof liveOps>>('/api/admin/live-ops', { bypassCache: true }).catch(() => null),
+        apiRequest<{ customers: typeof customersList }>('/api/admin/customers', { bypassCache: true }).catch(() => null),
+        apiRequest<{ documents: typeof kycDocs }>('/api/admin/documents', { bypassCache: true }).catch(() => null),
+        apiRequest<NonNullable<typeof finance>>('/api/admin/finance', { bypassCache: true }).catch(() => null),
+        apiRequest<{ users: typeof adminUsers }>('/api/admin/users', { bypassCache: true }).catch(() => null),
+        apiRequest<{ coupons: typeof adminCoupons }>('/api/admin/coupons', { bypassCache: true }).catch(() => null),
+        apiRequest<{ tickets: SupportTicketDto[] }>('/api/admin/tickets', { bypassCache: true }).catch(() => null),
+        apiRequest<{ claims: typeof compensationClaims }>('/api/admin/compensation-claims', { bypassCache: true }).catch(() => null),
+        apiRequest<{ settings: Array<{ key: string; valueJson: Record<string, unknown> }> }>('/api/admin/settings', { bypassCache: true }).catch(() => null),
+        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications', { bypassCache: true }).catch(() => null),
         apiRequest<NonNullable<typeof notifHealth>>('/api/admin/notifications/health').catch(() => null),
       ]);
 
       setDashboard(dashRes);
-      setLiveOps(liveRes);
-      setCustomersList(custRes.customers ?? []);
-      setKycDocs(docsRes.documents ?? []);
-      setFinance(finRes);
-      setAdminUsers(usersRes.users ?? []);
-      setAdminCoupons(coupRes.coupons ?? []);
-      setTickets(tickRes.tickets ?? []);
-      setCompensationClaims(compRes.claims ?? []);
-      setNotifications(notifRes.notifications ?? []);
+      if (liveRes) setLiveOps(liveRes);
+      if (custRes) setCustomersList(custRes.customers ?? []);
+      if (docsRes) setKycDocs(docsRes.documents ?? []);
+      if (finRes) setFinance(finRes);
+      if (usersRes) setAdminUsers(usersRes.users ?? []);
+      if (coupRes) setAdminCoupons(coupRes.coupons ?? []);
+      if (tickRes) setTickets(tickRes.tickets ?? []);
+      if (compRes) setCompensationClaims(compRes.claims ?? []);
+      if (notifRes) setNotifications(notifRes.notifications ?? []);
       if (notifHealthRes) setNotifHealth(notifHealthRes);
       setLastSyncedAt(new Date());
 
-      const defaults = settRes.settings.find((s) => s.key === 'delivery_defaults');
+      const defaults = settRes?.settings.find((s) => s.key === 'delivery_defaults');
       if (defaults?.valueJson) {
         setSettingsForm((prev) => ({ ...prev, ...(defaults.valueJson as Partial<typeof settingsForm>) }));
       }
-      const company = settRes.settings.find((s) => s.key === 'company_profile');
+      const company = settRes?.settings.find((s) => s.key === 'company_profile');
       if (company?.valueJson) {
         setCompanyForm((prev) => ({ ...prev, ...(company.valueJson as Partial<typeof companyForm>) }));
       }
@@ -382,10 +446,11 @@ export function AdminPortalApp() {
         pushToast('success', isAr ? 'تم تحديث بيانات لوحة الإدارة والحضور اللحظي' : 'Admin data and live presence refreshed');
       }
     } catch (err) {
-      if (showFeedback) {
-        pushToast('error', (err as Error).message || (isAr ? 'تعذر تحديث البيانات' : 'Failed to refresh data'));
-      } else {
+      if (isUnauthorizedHttpError(err)) {
+        setInMemoryToken(null);
         setUser(null);
+      } else if (showFeedback) {
+        pushToast('error', (err as Error).message || (isAr ? 'تعذر تحديث البيانات' : 'Failed to refresh data'));
       }
     } finally {
       setLoading(false);
@@ -417,7 +482,76 @@ export function AdminPortalApp() {
         }
         return;
       }
+      if (eventName === 'presence:updated') {
+        const nextPresence = payload?.livePresence as LivePresenceSummaryDto | undefined;
+        if (nextPresence && Array.isArray(nextPresence.connectedUserIds)) {
+          const userSet = new Set(nextPresence.connectedUserIds);
+          const driverSet = new Set(nextPresence.connectedDriverIds ?? []);
+          setDashboard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  livePresence: nextPresence,
+                  kpis: {
+                    ...prev.kpis,
+                    connectedUsers: nextPresence.uniqueUsers,
+                    connectedDrivers: nextPresence.drivers,
+                  },
+                  drivers: prev.drivers.map((d) => ({
+                    ...d,
+                    wsConnected: driverSet.has(d.id),
+                  })),
+                }
+              : prev,
+          );
+          setLiveOps((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  livePresence: nextPresence,
+                  onlineDrivers: prev.onlineDrivers.map((d) => ({
+                    ...d,
+                    wsConnected: driverSet.has(d.id),
+                  })),
+                }
+              : prev,
+          );
+          setCustomersList((prev) =>
+            prev.map((c) => ({
+              ...c,
+              wsConnected: userSet.has(c.userId),
+            })),
+          );
+          setAdminUsers((prev) =>
+            prev.map((u) => ({
+              ...u,
+              wsConnected: userSet.has(u.id),
+            })),
+          );
+        }
+        return;
+      }
       setWsTick((v) => v + 1);
+      if (eventName === 'user:logged_in') {
+        const name = typeof payload?.fullName === 'string' ? payload.fullName : '';
+        const role = String(payload?.roleCode || '').toUpperCase();
+        if (role === 'CUSTOMER' || role === 'DRIVER' || role === 'MERCHANT') {
+          const roleLabel =
+            role === 'DRIVER'
+              ? t('المندوب', 'Driver')
+              : role === 'MERCHANT'
+                ? t('التاجر', 'Merchant')
+                : t('العميل', 'Customer');
+          pushToast(
+            'info',
+            isAr
+              ? `دخل ${roleLabel} الآن: ${name || String(payload?.email || '')}`
+              : `${roleLabel} signed in now: ${name || String(payload?.email || '')}`,
+          );
+        }
+        void loadAdminData(false);
+        return;
+      }
       if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
         playNotificationChime('alert');
         const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
@@ -428,6 +562,34 @@ export function AdminPortalApp() {
           isAr
             ? `تنبيه تأخير مباشر (${orderNo}): ${noteAr || 'تجاوز أو ازدحام يتطلب متابعة فورية'}`
             : `Live Delay Alert (${orderNo}): ${noteEn || 'Delay or SLA breach requires attention'}`,
+        );
+      } else if (eventName === 'dispatch:offer_slow_warning') {
+        playNotificationChime('alert');
+        const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
+        const drvName = typeof payload?.driverName === 'string' ? payload.driverName : '';
+        const rem = typeof payload?.remainingSec === 'number' ? payload.remainingSec : 0;
+        pushToast(
+          'warning',
+          isAr
+            ? `تحذير: المندوب ${drvName} لم يقبل الطلب ${orderNo} بسرعة (${rem}ث متبقية)`
+            : `Warning: Driver ${drvName} is slow to accept ${orderNo} (${rem}s left)`,
+        );
+      } else if (eventName === 'dispatch:needs_attention') {
+        playNotificationChime('alert');
+        const orderNo = typeof payload?.orderNumber === 'string' ? payload.orderNumber : `#${payload?.orderId ?? ''}`;
+        pushToast(
+          'warning',
+          isAr
+            ? `يتطلب التوجيه تدخلاً (${orderNo}): لا يوجد مندوب متصل وقريب متاح حالياً`
+            : `Dispatch attention needed (${orderNo}): No eligible nearby online driver`,
+        );
+      } else if (eventName === 'driver:offer_expired') {
+        playNotificationChime('alert');
+        pushToast(
+          'warning',
+          isAr
+            ? `انتهت مهلة قبول عرض توصيل للطلب #${String(payload?.orderId ?? '')} وجارٍ التحويل لمندوب آخر`
+            : `Driver offer expired for order #${String(payload?.orderId ?? '')}; cascading to next driver`,
         );
       } else if (eventName === 'order:created') {
         playNotificationChime('order');
@@ -451,11 +613,14 @@ export function AdminPortalApp() {
       } else if (eventName === 'user:registered') {
         playNotificationChime('order');
         const name = typeof payload?.fullName === 'string' ? payload.fullName : '';
+        const role = String(payload?.role || 'CUSTOMER').toUpperCase();
+        const roleAr = role === 'DRIVER' ? 'مندوب جديد' : role === 'MERCHANT' ? 'تاجر جديد' : 'عميل جديد';
+        const roleEn = role === 'DRIVER' ? 'New driver' : role === 'MERCHANT' ? 'New merchant' : 'New customer';
         pushToast(
           'info',
           isAr
-            ? `تسجيل عميل جديد${name ? `: ${name}` : ''}`
-            : `New customer registered${name ? `: ${name}` : ''}`,
+            ? `تسجيل ${roleAr}${name ? `: ${name}` : ''}`
+            : `${roleEn} registered${name ? `: ${name}` : ''}`,
         );
       } else if (eventName === 'ticket:created') {
         playNotificationChime('alert');
@@ -500,6 +665,138 @@ export function AdminPortalApp() {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [user, loadAdminData]);
+
+  const handleToggleUserActive = useCallback(
+    async (targetUserId: number, nextActive: boolean, label: string) => {
+      try {
+        await apiRequest(`/api/admin/users/${targetUserId}`, {
+          method: 'PATCH',
+          body: { isActive: nextActive },
+        });
+        playNotificationChime(nextActive ? 'success' : 'alert');
+        pushToast(
+          nextActive ? 'success' : 'warning',
+          nextActive
+            ? t(`تم تفعيل حساب ${label} بنجاح`, `Activated account ${label}`)
+            : t(`تم إيقاف حساب ${label} وفصل جلسته فوراً`, `Suspended ${label} and revoked active sessions immediately`),
+        );
+        await loadAdminData(false);
+      } catch (err) {
+        pushToast('error', (err as Error).message);
+      }
+    },
+    [loadAdminData, pushToast, t],
+  );
+
+  const renderLivePresenceBoard = (presence?: LivePresenceSummaryDto) => {
+    const liveCustomers = presence?.connectedCustomers ?? [];
+    const liveDrivers = presence?.connectedDrivers ?? [];
+    const formatTime = (iso?: string) => {
+      if (!iso) return '';
+      try {
+        return new Date(iso).toLocaleTimeString(isAr ? 'ar-YE' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+      } catch {
+        return '';
+      }
+    };
+    return (
+      <div
+        data-testid="live-presence-board"
+        className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-[#D4AF37]/40 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+            <h2 className="text-base font-bold">
+              {t('المتصلون الآن بالمنظومة (العملاء والمندوبون)', 'Live Connected Users (Customers & Drivers)')}
+            </h2>
+          </div>
+          <div className="text-xs tabular-nums text-stone-500 dark:text-stone-400">
+            {t(
+              `إجمالي المتصلين: ${presence?.uniqueUsers ?? 0} · عملاء: ${liveCustomers.length} · مندوبون: ${liveDrivers.length}`,
+              `Online Total: ${presence?.uniqueUsers ?? 0} · Customers: ${liveCustomers.length} · Drivers: ${liveDrivers.length}`,
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <div className="font-bold text-stone-700 dark:text-stone-200 flex items-center justify-between">
+              <span>{t('العملاء المتصلون الآن', 'Connected Customers')} ({liveCustomers.length})</span>
+            </div>
+            {liveCustomers.length === 0 ? (
+              <div className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] text-stone-500">
+                {t('لا يوجد عملاء متصلون في هذه اللحظة.', 'No customers online right now.')}
+              </div>
+            ) : (
+              liveCustomers.map((cu) => (
+                <div
+                  key={`live-c-${cu.userId}`}
+                  data-testid={`live-customer-${cu.userId}`}
+                  className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#141519] dark:text-[#F8FAFC] flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate">{cu.fullName || cu.email}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                        {t('متصل الآن', 'Online')}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate mt-0.5">
+                      {cu.email} {cu.phone ? `· ${cu.phone}` : ''} · {cu.portal} {cu.connectedAt ? `· ${formatTime(cu.connectedAt)}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleUserActive(cu.userId, false, cu.fullName || cu.email)}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold cursor-pointer hover:bg-red-700"
+                  >
+                    {t('إيقاف مؤقت', 'Suspend')}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="font-bold text-stone-700 dark:text-stone-200 flex items-center justify-between">
+              <span>{t('المندوبون المتصلون الآن', 'Connected Drivers')} ({liveDrivers.length})</span>
+            </div>
+            {liveDrivers.length === 0 ? (
+              <div className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] text-stone-500">
+                {t('لا يوجد مندوبون متصلون في هذه اللحظة.', 'No drivers online right now.')}
+              </div>
+            ) : (
+              liveDrivers.map((dr) => (
+                <div
+                  key={`live-d-${dr.userId}`}
+                  data-testid={`live-driver-${dr.userId}`}
+                  className="p-3 rounded-lg border border-sky-200 dark:border-sky-800/50 bg-sky-50/40 dark:bg-sky-950/20 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#141519] dark:text-[#F8FAFC] flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate">{dr.fullName || dr.email}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                        {t('متصل الآن', 'Online')}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate mt-0.5">
+                      {dr.email} {dr.phone ? `· ${dr.phone}` : ''} · {dr.portal} {dr.connectedAt ? `· ${formatTime(dr.connectedAt)}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('drivers')}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-[11px] font-bold cursor-pointer"
+                  >
+                    {t('إدارة الأسطول', 'Manage')}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const handleVerifyMerchant = useCallback(
     async (merchantId: number, status: 'APPROVED' | 'REJECTED', note = '') => {
@@ -901,6 +1198,7 @@ export function AdminPortalApp() {
               <button
                 key={item.id}
                 type="button"
+                data-testid={`admin-tab-${item.id}`}
                 onClick={() => {
                   setTab(item.id);
                   setMobileDrawerOpen(false);
@@ -940,7 +1238,7 @@ export function AdminPortalApp() {
               {isAr ? 'EN' : 'عربي'}
             </button>
           </div>
-          <div className="px-2 py-1.5 rounded border border-[#2A313C] text-[10px] text-center text-[#D4AF37] font-mono">
+          <div className="px-2 py-1.5 rounded border border-[#2A313C] text-[10px] text-center text-[#D4AF37]">
             {user.roleCode} · {t('صلاحية معزولة', 'Role-Locked')}
           </div>
           <button type="button" onClick={handleLogout} className="w-full py-2 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center gap-2 cursor-pointer">
@@ -1050,11 +1348,11 @@ export function AdminPortalApp() {
               </div>
               <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
                 <div className="text-xs text-stone-500 dark:text-stone-400">{t('الإيرادات المحققة', 'Delivered Revenue')}</div>
-                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 break-words">{formatMoney(dashboard.kpis.totalRevenue, lang, currency)}</div>
+                <div className="text-xl sm:text-2xl font-bold tabular-nums mt-1 break-words">{formatMoney(dashboard.kpis.totalRevenue, lang, currency)}</div>
               </div>
               <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
                 <div className="text-xs text-stone-500 dark:text-stone-400">{t('عمولات المنصة', 'Commissions')}</div>
-                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812] dark:text-[#E6C65A] break-words">
+                <div className="text-xl sm:text-2xl font-bold tabular-nums mt-1 text-[#A67812] dark:text-[#E6C65A] break-words">
                   {formatMoney(dashboard.kpis.totalCommission, lang, currency)}
                 </div>
               </div>
@@ -1063,7 +1361,7 @@ export function AdminPortalApp() {
                 <div className="text-2xl font-bold font-mono tabular-nums mt-1">
                   {dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}
                 </div>
-                <div className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-0.5 font-mono">
+                <div className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
                   {t('متصل لحظياً:', 'Live WS:')} {dashboard.livePresence?.drivers ?? 0}
                 </div>
               </div>
@@ -1086,7 +1384,7 @@ export function AdminPortalApp() {
                 <div className="font-bold">
                   {t('محرك الإشعارات وصندوق الإرسال الفوري (Outbox)', 'Real-Time Notification Outbox & Push Providers')}
                 </div>
-                <div className="flex flex-wrap items-center gap-3 font-mono">
+                <div className="flex flex-wrap items-center gap-3 tabular-nums">
                   <span>{t('مرسلة:', 'Sent:')} {notifHealth.outbox.sent}</span>
                   <span>{t('معلقة:', 'Pending:')} {notifHealth.outbox.pending}</span>
                   <span>{t('بانتظار مزود الدفع:', 'No Provider Key:')} {notifHealth.outbox.blockedNoProvider}</span>
@@ -1098,6 +1396,8 @@ export function AdminPortalApp() {
                 </div>
               </div>
             )}
+
+            {renderLivePresenceBoard(dashboard.livePresence)}
 
             <div className="p-6 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3">
               <h2 className="text-base font-bold">{t('أحدث الطلبات في المنظومة', 'Latest Platform Orders')}</h2>
@@ -1171,12 +1471,13 @@ export function AdminPortalApp() {
                 </div>
               </div>
             </div>
+            {renderLivePresenceBoard(liveOps.livePresence)}
             {liveOps.onlineDrivers.length > 0 && (
-              <div className="p-4 bg-white rounded-xl border border-stone-200 space-y-2">
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-2">
                 <div className="text-xs font-bold">{t('قائمة المندوبين في الميدان وحالة الاتصال الفعلي', 'Field Drivers & Real Socket Status')}</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
                   {liveOps.onlineDrivers.map((d) => (
-                    <div key={d.id} className="p-3 rounded-lg border border-stone-200 flex items-center justify-between gap-2">
+                    <div key={d.id} className="p-3 rounded-lg border border-stone-200 dark:border-[#2A313C] flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-semibold truncate">{d.fullName}</div>
                         <div className="font-mono text-[11px] text-stone-500 truncate">{d.plateNumber || `#${d.id}`}</div>
@@ -1431,16 +1732,57 @@ export function AdminPortalApp() {
         })()}
 
         {/* DRIVERS */}
-        {tab === 'drivers' && dashboard && (
-          <div className="space-y-4">
-            <h1 className="text-xl font-bold">{t('اعتماد المندوبين وحالة GPS الفعلية', 'Drivers Fleet & Real GPS Status')}</h1>
-            {dashboard.drivers.length === 0 ? (
+        {tab === 'drivers' && dashboard && (() => {
+          const allDrivers = dashboard.drivers ?? [];
+          const filteredDrivers = driverFilter === 'ALL'
+            ? allDrivers
+            : allDrivers.filter((d) => String(d.verificationStatus || 'PENDING').toUpperCase() === driverFilter);
+          const countStatus = (st: string) =>
+            allDrivers.filter((d) => String(d.verificationStatus || 'PENDING').toUpperCase() === st).length;
+          return (
+          <div className="space-y-4" data-testid="admin-drivers-panel">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="text-xl font-bold">
+                {t(`اعتماد المندوبين وحالة GPS الفعلية (${allDrivers.length})`, `Drivers Fleet & Real GPS Status (${allDrivers.length})`)}
+              </h1>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {(
+                  [
+                    { id: 'ALL', ar: `الكل (${allDrivers.length})`, en: `All (${allDrivers.length})` },
+                    { id: 'PENDING', ar: `بانتظار الاعتماد (${countStatus('PENDING')})`, en: `Pending (${countStatus('PENDING')})` },
+                    { id: 'APPROVED', ar: `معتمدون (${countStatus('APPROVED')})`, en: `Approved (${countStatus('APPROVED')})` },
+                    { id: 'NEEDS_MORE_INFO', ar: `استكمال (${countStatus('NEEDS_MORE_INFO')})`, en: `Needs Info (${countStatus('NEEDS_MORE_INFO')})` },
+                    { id: 'SUSPENDED', ar: `معلّق (${countStatus('SUSPENDED')})`, en: `Suspended (${countStatus('SUSPENDED')})` },
+                    { id: 'REJECTED', ar: `مرفوض (${countStatus('REJECTED')})`, en: `Rejected (${countStatus('REJECTED')})` },
+                  ] as const
+                ).map((ft) => (
+                  <button
+                    key={ft.id}
+                    type="button"
+                    data-testid={`driver-filter-${ft.id}`}
+                    onClick={() => setDriverFilter(ft.id)}
+                    className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                      driverFilter === ft.id
+                        ? 'bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] border-[#101216] dark:border-[#D4AF37]'
+                        : 'bg-white dark:bg-[#171B21] text-stone-700 dark:text-stone-300 border-stone-200 dark:border-[#2A313C]'
+                    }`}
+                  >
+                    {isAr ? ft.ar : ft.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {filteredDrivers.length === 0 ? (
               <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-600 dark:text-stone-300 space-y-1">
-                <div className="font-bold text-sm text-[#141519] dark:text-[#F8FAFC]">{t('لا يوجد مندوبون حقيقيون مسجلون حالياً', 'No real drivers registered yet')}</div>
+                <div className="font-bold text-sm text-[#141519] dark:text-[#F8FAFC]">
+                  {allDrivers.length === 0
+                    ? t('لا يوجد مندوبون حقيقيون مسجلون حالياً', 'No real drivers registered yet')
+                    : t('لا يوجد مندوبون ضمن هذا التصنيف حالياً', 'No drivers match this filter')}
+                </div>
                 <div>{t('عند تسجيل أي مندوب جديد من تطبيق المندوبين سيظهر هنا باسمه الكامل وبياناته ووثائقه للمراجعة والاعتماد الفوري.', 'When a real driver registers from the driver app, they will appear here with full details and documents for approval.')}</div>
               </div>
             ) : (
-              dashboard.drivers.map((d) => {
+              filteredDrivers.map((d) => {
                 const drvDocs = d.documents ?? kycDocs.filter((doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.id);
                 const statusBadgeCls =
                   d.verificationStatus === 'APPROVED'
@@ -1480,7 +1822,7 @@ export function AdminPortalApp() {
                           )}
                         </div>
                         <div className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-                          {d.email} {d.phone ? `· ${d.phone}` : ''} · {d.vehicleType} {d.plateNumber ? `(${d.plateNumber})` : ''}
+                          {d.email} {d.phone ? `· ${d.phone}` : ''} · {d.vehicleType} {d.plateNumber ? `(${d.plateNumber})` : ''} {d.nationalId ? `· ${t('الهوية:', 'ID:')} ${d.nationalId}` : ''}
                         </div>
                         <div className="text-xs font-mono text-stone-500 mt-1">
                           {d.currentLat !== null && d.currentLng !== null
@@ -1575,34 +1917,111 @@ export function AdminPortalApp() {
               })
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* CUSTOMERS & WALLET ADJUSTMENTS */}
-        {tab === 'customers' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {tab === 'customers' && (() => {
+          const onlineCount = customersList.filter((c) => Boolean(c.wsConnected)).length;
+          const activeCount = customersList.filter((c) => c.isActive !== false).length;
+          const suspendedCount = customersList.filter((c) => c.isActive === false).length;
+          const visibleCustomers = customersList.filter((c) => {
+            if (customerFilter === 'ONLINE') return Boolean(c.wsConnected);
+            if (customerFilter === 'ACTIVE') return c.isActive !== false;
+            if (customerFilter === 'SUSPENDED') return c.isActive === false;
+            return true;
+          });
+          return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6" data-testid="admin-customers-panel">
             <div className="lg:col-span-8 space-y-3">
-              <h1 className="text-xl font-bold">{t('دليل العملاء ونقاط الولاء', 'Customers Directory & Loyalty')}</h1>
-              {customersList.length === 0 ? (
-                <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
-                  {t('لا يوجد عملاء مسجلون حالياً.', 'No customers registered yet.')}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-bold">{t('دليل العملاء ونقاط الولاء والتحكم الفوري', 'Customers Directory & Live Controls')}</h1>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      { id: 'ALL', ar: `الكل (${customersList.length})`, en: `All (${customersList.length})` },
+                      { id: 'ONLINE', ar: `متصلون الآن (${onlineCount})`, en: `Online (${onlineCount})` },
+                      { id: 'ACTIVE', ar: `نشطون (${activeCount})`, en: `Active (${activeCount})` },
+                      { id: 'SUSPENDED', ar: `موقوفون (${suspendedCount})`, en: `Suspended (${suspendedCount})` },
+                    ] as const
+                  ).map((ft) => (
+                    <button
+                      key={ft.id}
+                      type="button"
+                      onClick={() => setCustomerFilter(ft.id)}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                        customerFilter === ft.id
+                          ? 'bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] border-[#101216] dark:border-[#D4AF37]'
+                          : 'bg-white dark:bg-[#171B21] text-stone-700 dark:text-stone-300 border-stone-200 dark:border-[#2A313C]'
+                      }`}
+                    >
+                      {isAr ? ft.ar : ft.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {visibleCustomers.length === 0 ? (
+                <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-500">
+                  {t('لا يوجد عملاء مطابقون لهذا التصنيف حالياً.', 'No customers match this filter right now.')}
                 </div>
               ) : (
-                customersList.map((c) => (
-                  <div key={c.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-xs gap-3">
-                    <div>
-                      <div className="font-bold text-sm text-[#141519]">{c.fullName || c.email}</div>
-                      <div className="text-stone-500 mt-0.5">
-                        {c.email}
-                        {c.phone ? ` · ${c.phone}` : ''}
+                visibleCustomers.map((c) => {
+                  const isActive = c.isActive !== false;
+                  return (
+                    <div
+                      key={c.id}
+                      data-testid={`customer-card-${c.userId}`}
+                      className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sm text-[#141519] dark:text-[#F8FAFC]">{c.fullName || c.email}</span>
+                          {c.wsConnected ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[11px] font-bold">
+                              {t('متصل الآن', 'Online')}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-[11px] font-semibold">
+                              {t('غير متصل', 'Offline')}
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                              isActive
+                                ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300'
+                                : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                            }`}
+                          >
+                            {isActive ? t('نشط', 'Active') : t('موقوف', 'Suspended')}
+                          </span>
+                        </div>
+                        <div className="text-stone-500 dark:text-stone-400 mt-1">
+                          {c.email}
+                          {c.phone ? ` · ${c.phone}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-end tabular-nums">
+                          <div>{t('الطلبات:', 'Orders:')} {c.ordersCount}</div>
+                          <div>{t('الإنفاق:', 'Spent:')} {formatMoney(c.totalSpent, lang, currency)}</div>
+                          <div className="text-[#A67812] dark:text-[#E6C65A]">{t('النقاط:', 'Points:')} {c.loyaltyPoints}</div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`customer-toggle-${c.userId}`}
+                          onClick={() => void handleToggleUserActive(c.userId, !isActive, c.fullName || c.email)}
+                          className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer active:scale-95 transition-transform ${
+                            isActive
+                              ? 'bg-red-600 text-white hover:bg-red-700'
+                              : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                          }`}
+                        >
+                          {isActive ? t('إيقاف مؤقت', 'Suspend') : t('تفعيل', 'Activate')}
+                        </button>
                       </div>
                     </div>
-                    <div className="text-end font-mono shrink-0">
-                      <div>{t('الطلبات:', 'Orders:')} {c.ordersCount}</div>
-                      <div>{t('الإنفاق:', 'Spent:')} {formatMoney(c.totalSpent, lang, currency)}</div>
-                      <div className="text-[#A67812]">{t('النقاط:', 'Points:')} {c.loyaltyPoints}</div>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
             <form
@@ -1654,7 +2073,8 @@ export function AdminPortalApp() {
               </button>
             </form>
           </div>
-        )}
+          );
+        })()}
 
         {/* KYC DOCUMENTS REVIEW */}
         {tab === 'documents' && (() => {
@@ -2308,22 +2728,31 @@ export function AdminPortalApp() {
               <h2 className="text-base font-bold">{t('الحسابات والصلاحيات', 'Accounts & RBAC')}</h2>
               <div className="space-y-2 text-xs">
                 {adminUsers.map((u) => (
-                  <div key={u.id} className="p-3 rounded-lg border border-stone-100 flex items-center justify-between">
-                    <div>
-                      <div className="font-bold">{u.fullName}</div>
-                      <div className="text-stone-500">
+                  <div key={u.id} className="p-3 rounded-lg border border-stone-100 dark:border-[#2A313C] flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold flex flex-wrap items-center gap-1.5">
+                        <span>{u.fullName}</span>
+                        {u.wsConnected ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                            {t('متصل الآن', 'Online')}
+                          </span>
+                        ) : null}
+                        {!u.isActive ? (
+                          <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                            {t('موقوف', 'Suspended')}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-stone-500 truncate">
                         {u.email} · {u.roleCode}
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await apiRequest(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { isActive: !u.isActive } });
-                        await loadAdminData();
-                      }}
-                      className="px-3 py-1 rounded border border-stone-300 cursor-pointer"
+                      onClick={() => void handleToggleUserActive(u.id, !u.isActive, u.fullName || u.email)}
+                      className={`shrink-0 px-3 py-1 rounded text-white font-bold cursor-pointer ${u.isActive ? 'bg-red-600 hover:bg-red-700' : 'bg-emerald-700 hover:bg-emerald-800'}`}
                     >
-                      {u.isActive ? t('تعطيل', 'Disable') : t('تفعيل', 'Activate')}
+                      {u.isActive ? t('إيقاف مؤقت', 'Suspend') : t('تفعيل', 'Activate')}
                     </button>
                   </div>
                 ))}

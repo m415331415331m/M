@@ -676,14 +676,32 @@ export function createApiRouter() {
         },
         {},
       );
-    } else if (requestedRole === 'CUSTOMER') {
+    } else {
       wsHub.broadcast(
         'user:registered',
         {
-          role: 'CUSTOMER',
+          role: requestedRole,
           userId: createdResult.newUser.id,
           fullName,
           email,
+          phone,
+        },
+        {},
+      );
+    }
+
+    wsHub.recordUserActivity(createdResult.newUser.id);
+    wsHub.schedulePresenceBroadcast();
+
+    if (requestedRole !== 'CUSTOMER') {
+      wsHub.broadcast(
+        'user:registered',
+        {
+          role: requestedRole,
+          userId: createdResult.newUser.id,
+          fullName,
+          email,
+          phone,
         },
         {},
       );
@@ -905,6 +923,20 @@ export function createApiRouter() {
           .catch(() => {}),
       ]);
       setSessionCookie(res, signed.token);
+      wsHub.recordUserActivity(record.user.id);
+      wsHub.broadcast(
+        'user:logged_in',
+        {
+          userId: record.user.id,
+          fullName: record.user.fullName,
+          email: record.user.email,
+          phone: record.user.phone ?? '',
+          roleCode,
+          portal: expectedPortal || roleCode,
+        },
+        {},
+      );
+      wsHub.schedulePresenceBroadcast();
 
       res.json({
         token: signed.token,
@@ -998,6 +1030,20 @@ export function createApiRouter() {
       });
       await persistSessionRecord(userRecord.id, signed.jti, signed.expiresAt, 'FIREBASE', req);
       setSessionCookie(res, signed.token);
+      wsHub.recordUserActivity(userRecord.id);
+      wsHub.broadcast(
+        'user:logged_in',
+        {
+          userId: userRecord.id,
+          fullName: userRecord.fullName,
+          email: userRecord.email,
+          phone: userRecord.phone ?? '',
+          roleCode: roleCode || 'CUSTOMER',
+          portal: expectedPortal || 'FIREBASE',
+        },
+        {},
+      );
+      wsHub.schedulePresenceBroadcast();
 
       res.json({
         token: signed.token,
@@ -1019,6 +1065,10 @@ export function createApiRouter() {
   router.post('/auth/logout', optionalAuth, async (req: AuthRequest, res) => {
     if (req.authJti) {
       await db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenJti, req.authJti));
+    }
+    if (req.authUser?.id) {
+      wsHub.recordUserActivity(req.authUser.id);
+      wsHub.schedulePresenceBroadcast();
     }
     clearSessionCookie(res);
     res.json({ ok: true });
@@ -1126,10 +1176,10 @@ export function createApiRouter() {
   router.get('/public/stores', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const typeFilter = String(req.query.type || '').trim();
-    const search = String(req.query.search || '').trim().toLowerCase();
+    const search = String(req.query.search || req.query.q || '').trim().toLowerCase();
     const zoneIdFilter = req.query.zoneId ? Number(req.query.zoneId) : null;
 
-    const [rows, activeCounts] = await Promise.all([
+    const [rows, activeCounts, searchableProducts] = await Promise.all([
       db
         .select({
           store: stores,
@@ -1147,11 +1197,29 @@ export function createApiRouter() {
         .from(orders)
         .where(inArray(orders.status, ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP']))
         .groupBy(orders.storeId),
+      search
+        ? db
+            .select({
+              storeId: products.storeId,
+              nameAr: products.nameAr,
+              nameEn: products.nameEn,
+            })
+            .from(products)
+        : Promise.resolve([] as Array<{ storeId: number; nameAr: string; nameEn: string }>),
     ]);
 
     const activeCountMap = new Map<number, number>();
     for (const row of activeCounts) {
       if (row.storeId) activeCountMap.set(row.storeId, row.cnt);
+    }
+
+    const storeIdsMatchingProduct = new Set<number>();
+    if (search) {
+      for (const p of searchableProducts) {
+        if (p.storeId && (p.nameAr.toLowerCase().includes(search) || p.nameEn.toLowerCase().includes(search))) {
+          storeIdsMatchingProduct.add(p.storeId);
+        }
+      }
     }
 
     const filtered = rows
@@ -1164,7 +1232,8 @@ export function createApiRouter() {
           r.store.nameAr.toLowerCase().includes(search) ||
           r.store.nameEn.toLowerCase().includes(search) ||
           r.store.descriptionAr.toLowerCase().includes(search) ||
-          r.store.descriptionEn.toLowerCase().includes(search)
+          r.store.descriptionEn.toLowerCase().includes(search) ||
+          storeIdsMatchingProduct.has(r.store.id)
         );
       })
       .map((r) => {
@@ -1185,7 +1254,8 @@ export function createApiRouter() {
 
   router.get('/public/stores/:slug', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const slug = String(req.params.slug || '').trim();
+    const slugOrId = String(req.params.slug || '').trim();
+    const numericId = /^\d+$/.test(slugOrId) ? Number(slugOrId) : null;
     const rows = await db
       .select({
         store: stores,
@@ -1193,7 +1263,7 @@ export function createApiRouter() {
       })
       .from(stores)
       .innerJoin(merchants, eq(stores.merchantId, merchants.id))
-      .where(eq(stores.slug, slug))
+      .where(numericId ? eq(stores.id, numericId) : eq(stores.slug, slugOrId))
       .limit(1);
 
     const found = rows[0];
@@ -3351,6 +3421,7 @@ export function createApiRouter() {
           sortOrder: Number(body.sortOrder) || 0,
         })
         .returning();
+      wsHub.broadcast('catalog:updated', { storeId: scope.store.id }, { publicEvent: true });
       res.status(201).json({ category: created });
     },
   );
@@ -5321,6 +5392,7 @@ export function createApiRouter() {
           email: d.email,
           phone: d.phone,
           wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
+          lastSeenAt: wsHub.getLastSeenAt(d.driver.userId),
           documents: recentDocs.filter(
             (doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.driver.id,
           ),
@@ -5348,7 +5420,16 @@ export function createApiRouter() {
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
       .orderBy(desc(users.id));
-    res.json({ users: rows });
+    const livePresence = wsHub.getPresenceSummary();
+    const connectedSet = new Set(livePresence.connectedUserIds);
+    res.json({
+      users: rows.map((u) => ({
+        ...u,
+        wsConnected: connectedSet.has(u.id),
+        lastSeenAt: wsHub.getLastSeenAt(u.id),
+      })),
+      livePresence,
+    });
   });
 
   router.patch('/admin/users/:id', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
@@ -5416,6 +5497,8 @@ export function createApiRouter() {
 
     if (body.isActive === false) {
       await db.update(sessions).set({ revokedAt: new Date() }).where(and(eq(sessions.userId, targetId), isNull(sessions.revokedAt)));
+      await db.update(drivers).set({ isOnline: false }).where(eq(drivers.userId, targetId)).catch(() => {});
+      wsHub.disconnectUser(targetId, 'Account suspended by administrator');
     }
 
     if (body.roleCode) {
@@ -5452,6 +5535,7 @@ export function createApiRouter() {
     }
 
     wsHub.broadcast('user:updated', { userId: targetId, isActive: updated?.isActive, roleCode: body.roleCode?.toUpperCase() }, {});
+    wsHub.schedulePresenceBroadcast();
     await logAudit(req.authUser!.id, 'USER_UPDATED_BY_ADMIN', 'USER', targetId, updates, req.ip ?? '');
     res.json({ user: updated });
   });
@@ -5689,6 +5773,14 @@ export function createApiRouter() {
         { entityType: 'DRIVER', entityId: driverId, status, entityUpdated: true, approvedDocsCount },
         { userIds: updated.userId ? [updated.userId] : [], driverId },
       );
+      if (updated.userId) {
+        wsHub.broadcast(
+          'user:updated',
+          { userId: updated.userId, driverId, verificationStatus: status, isOnline: updated.isOnline },
+          { userIds: [updated.userId], driverId },
+        );
+      }
+      wsHub.schedulePresenceBroadcast();
 
       await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status, approvedDocsCount }, req.ip ?? '');
       res.json({ driver: updated, approvedDocsCount });

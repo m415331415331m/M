@@ -44,6 +44,7 @@ export type NotificationEventType =
   | 'ORDER_REFUNDED'
   | 'ORDER_COMPENSATION_GRANTED'
   | 'DRIVER_OFFER_CREATED'
+  | 'DRIVER_OFFER_SLOW_WARNING'
   | 'DRIVER_OFFER_EXPIRED'
   | 'DRIVER_DIRECT_ASSIGNED'
   | 'DRIVER_REASSIGNED'
@@ -202,6 +203,16 @@ export const NOTIFICATION_RULES: Record<NotificationEventType, NotificationRuleS
     mandatory: true,
     redactLockScreenPii: true,
     iconName: 'bicycle',
+  },
+  DRIVER_OFFER_SLOW_WARNING: {
+    eventType: 'DRIVER_OFFER_SLOW_WARNING',
+    category: 'DISPATCH',
+    severity: 'URGENT',
+    allowedRoles: ['DRIVER', 'ADMIN', 'SUPER_ADMIN'],
+    preferenceKey: 'ordersEnabled',
+    mandatory: true,
+    redactLockScreenPii: true,
+    iconName: 'warning',
   },
   DRIVER_OFFER_EXPIRED: {
     eventType: 'DRIVER_OFFER_EXPIRED',

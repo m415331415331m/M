@@ -192,3 +192,35 @@ export function selectBestDriverForOrder(
   });
   return best;
 }
+
+export interface SlowOfferEvaluation {
+  shouldWarn: boolean;
+  elapsedSec: number;
+  remainingSec: number;
+  totalSec: number;
+}
+
+/**
+ * Triggers a proactive slow-acceptance warning once an active driver offer
+ * crosses 50% of its response window (or 30s elapsed, whichever comes first),
+ * while still leaving >2 seconds before automatic expiry and cascade.
+ */
+export function shouldWarnSlowDriverOffer(
+  createdAt: Date | string,
+  expiresAt: Date | string,
+  now = new Date(),
+): SlowOfferEvaluation {
+  const createdMs = createdAt instanceof Date ? createdAt.getTime() : new Date(createdAt).getTime();
+  const expiresMs = expiresAt instanceof Date ? expiresAt.getTime() : new Date(expiresAt).getTime();
+  const nowMs = now.getTime();
+  if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs) || expiresMs <= createdMs) {
+    return { shouldWarn: false, elapsedSec: 0, remainingSec: 0, totalSec: 0 };
+  }
+  const totalSec = Math.max(1, Math.round((expiresMs - createdMs) / 1000));
+  const elapsedSec = Math.max(0, Math.round((nowMs - createdMs) / 1000));
+  const remainingSec = Math.max(0, Math.round((expiresMs - nowMs) / 1000));
+  const thresholdSec = Math.min(30, Math.max(10, Math.round(totalSec * 0.5)));
+  const shouldWarn = remainingSec > 2 && elapsedSec >= thresholdSec;
+  return { shouldWarn, elapsedSec, remainingSec, totalSec };
+}
+

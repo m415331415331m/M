@@ -447,6 +447,20 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       ]);
 
       setSessionCookie(res, signed.token);
+      wsHub.recordUserActivity(matched.user.id);
+      wsHub.broadcast(
+        'user:logged_in',
+        {
+          userId: matched.user.id,
+          fullName: matched.user.fullName,
+          email: matched.user.email,
+          phone: matched.user.phone ?? '',
+          roleCode,
+          portal: expectedPortal ? `${expectedPortal}_BIOMETRIC` : 'MOBILE_BIOMETRIC',
+        },
+        {},
+      );
+      wsHub.schedulePresenceBroadcast();
       res.json({
         token: signed.token,
         user: {

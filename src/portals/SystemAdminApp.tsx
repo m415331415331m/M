@@ -23,9 +23,15 @@ import { FloatingToastStack, type ToastItem } from '../components/FloatingToastS
 import { PortalHeaderBar } from '../components/PortalHeaderBar';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import type { AuthUserDto } from '../types/ecosystem';
+import {
+  isUnauthorizedHttpError,
+  persistActiveTab,
+  readPersistedTab,
+} from '../core/portalStatePersistence';
 
 type Lang = 'ar' | 'en';
 type SysTab = 'health' | 'sessions' | 'security' | 'errors' | 'backups' | 'providers';
+const SYS_TABS: readonly SysTab[] = ['health', 'sessions', 'security', 'errors', 'backups', 'providers'];
 
 export function SystemAdminApp() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -42,7 +48,17 @@ export function SystemAdminApp() {
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [tab, setTab] = useState<SysTab>('health');
+  const [tab, setTab] = useState<SysTab>(() => {
+    if (typeof window === 'undefined') return 'health';
+    return readPersistedTab(
+      'sysadmin',
+      SYS_TABS,
+      'health',
+      window.location.hash,
+      window.sessionStorage,
+      window.localStorage,
+    );
+  });
   const [user, setUser] = useState<AuthUserDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [loginForm, setLoginForm] = useState({ email: 'saeed.mamri2017@gmail.com', password: '' });
@@ -135,11 +151,25 @@ export function SystemAdminApp() {
     }
   }, [themeMode]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    persistActiveTab('sysadmin', tab, window.sessionStorage, window.localStorage);
+    const targetHash = tab === 'health' ? '' : `#tab=${encodeURIComponent(tab)}`;
+    if (window.location.hash !== targetHash) {
+      try {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${targetHash}`);
+      } catch {
+        // ignore
+      }
+    }
+  }, [tab]);
+
   const loadSysAdmin = useCallback(async (showFeedback = false) => {
     if (showFeedback) setRefreshing(true);
     try {
-      const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session');
+      const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session', { bypassCache: true });
       if (!session.authenticated || !session.user || session.user.roleCode !== 'SUPER_ADMIN') {
+        setInMemoryToken(null);
         setUser(null);
         setLoading(false);
         return;
@@ -147,18 +177,18 @@ export function SystemAdminApp() {
       setUser(session.user);
 
       const [ov, sess, attempts, errs, prov] = await Promise.all([
-        apiRequest<NonNullable<typeof overview>>('/api/sysadmin/overview'),
-        apiRequest<{ sessions: typeof sessionsList }>('/api/sysadmin/sessions'),
-        apiRequest<{ attempts: typeof loginAttempts }>('/api/sysadmin/login-attempts'),
-        apiRequest<{ errors: typeof errorsList }>('/api/sysadmin/errors'),
-        apiRequest<{ providers: NonNullable<typeof providers> }>('/api/sysadmin/providers'),
+        apiRequest<NonNullable<typeof overview>>('/api/sysadmin/overview', { bypassCache: true }),
+        apiRequest<{ sessions: typeof sessionsList }>('/api/sysadmin/sessions', { bypassCache: true }).catch(() => null),
+        apiRequest<{ attempts: typeof loginAttempts }>('/api/sysadmin/login-attempts', { bypassCache: true }).catch(() => null),
+        apiRequest<{ errors: typeof errorsList }>('/api/sysadmin/errors', { bypassCache: true }).catch(() => null),
+        apiRequest<{ providers: NonNullable<typeof providers> }>('/api/sysadmin/providers', { bypassCache: true }).catch(() => null),
       ]);
 
       setOverview(ov);
-      setSessionsList(sess.sessions ?? []);
-      setLoginAttempts(attempts.attempts ?? []);
-      setErrorsList(errs.errors ?? []);
-      setProviders(prov.providers);
+      if (sess) setSessionsList(sess.sessions ?? []);
+      if (attempts) setLoginAttempts(attempts.attempts ?? []);
+      if (errs) setErrorsList(errs.errors ?? []);
+      if (prov) setProviders(prov.providers);
       setLastSyncedAt(new Date());
       if (showFeedback) {
         playNotificationChime('success');
@@ -169,13 +199,15 @@ export function SystemAdminApp() {
         messageAr: ov.maintenanceMode?.messageAr || '',
         messageEn: ov.maintenanceMode?.messageEn || '',
       });
-      setProviderForm({
-        smsProviderName: prov.providers.smsOtp.providerName,
-        smsSenderId: prov.providers.smsOtp.senderId,
-        mapsProviderName: prov.providers.maps.providerName,
-        paymentProviderName: prov.providers.paymentGateway.providerName,
-        smtpFrom: prov.providers.emailSmtp.fromAddress,
-      });
+      if (prov) {
+        setProviderForm({
+          smsProviderName: prov.providers.smsOtp.providerName,
+          smsSenderId: prov.providers.smsOtp.senderId,
+          mapsProviderName: prov.providers.maps.providerName,
+          paymentProviderName: prov.providers.paymentGateway.providerName,
+          smtpFrom: prov.providers.emailSmtp.fromAddress,
+        });
+      }
       const custAndVer = ov.appVersions?.customerAndroid || ov.appVersions?.mobileAndroid;
       const custIosVer = ov.appVersions?.customerIos || ov.appVersions?.mobileIos;
       const drvAndVer = ov.appVersions?.driverAndroid || ov.appVersions?.mobileAndroid;
@@ -199,10 +231,11 @@ export function SystemAdminApp() {
         desktopUrl: deskVer?.downloadUrl || deskVer?.installerUrl || '',
       });
     } catch (err) {
-      if (showFeedback) {
-        pushToast('error', (err as Error).message);
-      } else {
+      if (isUnauthorizedHttpError(err)) {
+        setInMemoryToken(null);
         setUser(null);
+      } else if (showFeedback) {
+        pushToast('error', (err as Error).message);
       }
     } finally {
       setLoading(false);

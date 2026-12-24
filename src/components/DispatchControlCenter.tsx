@@ -40,7 +40,11 @@ export interface DispatchOrderItemDto {
     driverId: number;
     driverName: string;
     distanceKm: number;
+    createdAt?: string;
     expiresAt: string;
+    elapsedSec?: number;
+    remainingSec?: number;
+    isSlow?: boolean;
   } | null;
 }
 
@@ -453,11 +457,23 @@ export function DispatchControlCenter({
                       </button>
                       <span
                         className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
-                          ord.activeOffer ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800'
+                          ord.activeOffer
+                            ? ord.activeOffer.isSlow
+                              ? 'bg-red-600 text-white animate-pulse'
+                              : 'bg-amber-100 text-amber-800'
+                            : 'bg-red-100 text-red-800'
                         }`}
                       >
                         {ord.activeOffer
-                          ? t(`معروض على ${ord.activeOffer.driverName} (${ord.activeOffer.distanceKm.toFixed(1)} كم)`, `Offered to ${ord.activeOffer.driverName}`)
+                          ? ord.activeOffer.isSlow
+                            ? t(
+                                `تأخر في القبول · ${ord.activeOffer.driverName} (${ord.activeOffer.remainingSec ?? 0}ث)`,
+                                `Slow accept · ${ord.activeOffer.driverName} (${ord.activeOffer.remainingSec ?? 0}s)`,
+                              )
+                            : t(
+                                `معروض على ${ord.activeOffer.driverName} (${ord.activeOffer.distanceKm.toFixed(1)} كم)`,
+                                `Offered to ${ord.activeOffer.driverName}`,
+                              )
                           : t('بانتظار مندوب', 'Needs Driver')}
                       </span>
                     </div>

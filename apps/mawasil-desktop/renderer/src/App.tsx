@@ -227,7 +227,7 @@ export default function DesktopApp() {
 
     const connect = () => {
       if (closed) return;
-      socket = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}`);
+      socket = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}&portal=desktop-console`);
       wsRef.current = socket;
 
       socket.onopen = () => {
@@ -290,6 +290,16 @@ export default function DesktopApp() {
               bridge?.notify(title, body);
             }
             setWsTick((n) => n + 1);
+          } else if (msg.event === 'session:revoked' || (msg.event === 'user:updated' && msg.payload?.isActive === false && Number(msg.payload?.userId) === user?.id)) {
+            clearSessionState();
+            setError(t('تم إيقاف حسابك مؤقتاً من قبل الإدارة.', 'Your account was suspended by an administrator.'));
+          } else if (msg.event === 'user:logged_in') {
+            const name = String(msg.payload?.fullName || msg.payload?.email || '');
+            const role = String(msg.payload?.roleCode || '').toUpperCase();
+            if (role === 'CUSTOMER' || role === 'DRIVER' || role === 'MERCHANT') {
+              setStatusMsg(isAr ? `دخل ${role === 'DRIVER' ? 'مندوب' : role === 'MERCHANT' ? 'تاجر' : 'عميل'} الآن: ${name}` : `${role} signed in: ${name}`);
+            }
+            setWsTick((n) => n + 1);
           } else if (
             msg.event === 'order:status_changed' ||
             msg.event === 'driver:location_updated' ||
@@ -297,6 +307,9 @@ export default function DesktopApp() {
             msg.event === 'order:message_created' ||
             msg.event === 'kyc:updated' ||
             msg.event === 'catalog:updated' ||
+            msg.event === 'presence:updated' ||
+            msg.event === 'user:registered' ||
+            msg.event === 'user:updated' ||
             msg.event === 'notification:read' ||
             msg.event === 'notification:preferences_updated'
           ) {
@@ -317,7 +330,7 @@ export default function DesktopApp() {
       socket?.close();
       wsRef.current = null;
     };
-  }, [token, serverUrl, t]);
+  }, [token, serverUrl, t, isAr, user?.id, clearSessionState]);
 
   const handleSignOut = async () => {
     if (token) {

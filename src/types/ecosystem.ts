@@ -319,6 +319,19 @@ export interface NotificationsHealthDto {
   activePushTokens: number;
 }
 
+export interface ConnectedUserPresenceDto {
+  userId: number;
+  fullName: string;
+  email: string;
+  phone: string;
+  roleCode: string;
+  driverId: number | null;
+  storeIds: number[];
+  portal: string;
+  connectedAt: string;
+  socketCount: number;
+}
+
 export interface LivePresenceSummaryDto {
   totalSockets: number;
   uniqueUsers: number;
@@ -329,6 +342,10 @@ export interface LivePresenceSummaryDto {
   connectedUserIds: number[];
   connectedDriverIds: number[];
   connectedStoreIds: number[];
+  connectedCustomers?: ConnectedUserPresenceDto[];
+  connectedDrivers?: ConnectedUserPresenceDto[];
+  connectedMerchants?: ConnectedUserPresenceDto[];
+  connectedAdmins?: ConnectedUserPresenceDto[];
 }
 
 export interface SupportTicketDto {

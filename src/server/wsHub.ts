@@ -7,6 +7,11 @@ import { drivers, merchants, orders, stores, storeStaff } from '../db/schema.ts'
 import { resolveAuthUserFromToken } from '../middleware/auth.ts';
 import { extractCookieFromHeader } from './authTokens.ts';
 import { canWsClientReceiveEvent } from '../core/verificationWorkflow.ts';
+import {
+  buildPresenceSummary,
+  type LivePresenceSummary,
+  type RawSocketPresenceEntry,
+} from '../core/livePresence.ts';
 
 export interface WsBroadcastEvent {
   event:
@@ -23,6 +28,7 @@ export interface WsBroadcastEvent {
     | 'courier:location_updated'
     | 'dispatch:mode_changed'
     | 'dispatch:needs_attention'
+    | 'dispatch:offer_slow_warning'
     | 'notification:created'
     | 'notification:read'
     | 'notification:preferences_updated'
@@ -34,7 +40,10 @@ export interface WsBroadcastEvent {
     | 'wallet:updated'
     | 'compensation:updated'
     | 'user:registered'
+    | 'user:logged_in'
     | 'user:updated'
+    | 'presence:updated'
+    | 'session:revoked'
     | 'ticket:created'
     | 'call:invite'
     | 'call:accept'
@@ -61,9 +70,14 @@ export interface WsAudienceScope {
 
 interface WsClientContext {
   userId: number;
+  fullName: string;
+  email: string;
+  phone: string;
   roleCode: string;
   storeIds: number[];
   driverId: number | null;
+  portal: string;
+  connectedAt: string;
   isAlive: boolean;
 }
 
@@ -72,15 +86,48 @@ export type CallSignalHandler = (
   frame: Record<string, unknown>,
 ) => Promise<void> | void;
 
+function inferWsPortal(rawPortal: string | undefined, userAgent: string | undefined): string {
+  const explicit = String(rawPortal || '').trim();
+  if (explicit) return explicit.slice(0, 64);
+  const ua = String(userAgent || '').toLowerCase();
+  if (ua.includes('electron')) return 'desktop';
+  if (ua.includes('expo') || ua.includes('okhttp') || ua.includes('cfnetwork') || ua.includes('reactnative')) {
+    return 'mobile-app';
+  }
+  return 'web';
+}
+
 class WsHub {
   private wss: WebSocketServer | null = null;
   private clients = new Map<WebSocket, WsClientContext>();
+  private lastSeenByUser = new Map<number, string>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   private seqCounter = 0;
   private callSignalHandler: CallSignalHandler | null = null;
 
   setCallSignalHandler(handler: CallSignalHandler): void {
     this.callSignalHandler = handler;
+  }
+
+  recordUserActivity(userId: number): void {
+    if (Number.isInteger(userId) && userId > 0) {
+      this.lastSeenByUser.set(userId, new Date().toISOString());
+    }
+  }
+
+  getLastSeenAt(userId: number): string | null {
+    return this.lastSeenByUser.get(userId) ?? null;
+  }
+
+  schedulePresenceBroadcast(): void {
+    if (!this.wss) return;
+    if (this.presenceTimer) return;
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = null;
+      this.broadcast('presence:updated', { livePresence: this.getPresenceSummary() }, {});
+    }, 120);
+    this.presenceTimer.unref?.();
   }
 
   attach(server: HttpServer): void {
@@ -89,9 +136,14 @@ class WsHub {
 
     if (!this.heartbeatTimer) {
       this.heartbeatTimer = setInterval(() => {
+        let removedAuthenticated = false;
         for (const [client, ctx] of this.clients.entries()) {
           if (!ctx.isAlive) {
             this.clients.delete(client);
+            if (ctx.userId > 0) {
+              this.recordUserActivity(ctx.userId);
+              removedAuthenticated = true;
+            }
             client.terminate();
             continue;
           }
@@ -99,6 +151,9 @@ class WsHub {
           if (client.readyState === WebSocket.OPEN) {
             client.ping();
           }
+        }
+        if (removedAuthenticated) {
+          this.schedulePresenceBroadcast();
         }
       }, 15_000);
       this.heartbeatTimer.unref?.();
@@ -116,9 +171,13 @@ class WsHub {
         const token = bearerToken || queryToken || cookieToken;
 
         let userId = 0;
+        let fullName = '';
+        let email = '';
+        let phone = '';
         let roleCode = 'GUEST';
         const storeIds: number[] = [];
         let driverId: number | null = null;
+        const portal = inferWsPortal(url.searchParams.get('portal') ?? undefined, req.headers['user-agent']);
 
         if (token) {
           const resolved = await resolveAuthUserFromToken(token);
@@ -127,6 +186,9 @@ class WsHub {
             return;
           }
           userId = resolved.user.id;
+          fullName = resolved.user.fullName;
+          email = resolved.user.email;
+          phone = resolved.user.phone ?? '';
           roleCode = resolved.user.roleCode;
 
           if (roleCode === 'MERCHANT' || roleCode === 'MERCHANT_STAFF') {
@@ -160,12 +222,21 @@ class WsHub {
 
         const ctx: WsClientContext = {
           userId,
+          fullName,
+          email,
+          phone,
           roleCode,
           storeIds,
           driverId,
+          portal,
+          connectedAt: new Date().toISOString(),
           isAlive: true,
         };
         this.clients.set(socket, ctx);
+        if (userId > 0) {
+          this.recordUserActivity(userId);
+          this.schedulePresenceBroadcast();
+        }
 
         socket.on('pong', () => {
           const entry = this.clients.get(socket);
@@ -176,7 +247,10 @@ class WsHub {
           try {
             const parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
             const entry = this.clients.get(socket);
-            if (entry) entry.isAlive = true;
+            if (entry) {
+              entry.isAlive = true;
+              if (entry.userId > 0) this.recordUserActivity(entry.userId);
+            }
             const msgType = typeof parsed.type === 'string' ? parsed.type : '';
             if (msgType === 'ping' && socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify({ event: 'pong', seq: this.seqCounter, timestamp: new Date().toISOString() }));
@@ -207,11 +281,21 @@ class WsHub {
         );
 
         socket.on('close', () => {
+          const prev = this.clients.get(socket);
           this.clients.delete(socket);
+          if (prev && prev.userId > 0) {
+            this.recordUserActivity(prev.userId);
+            this.schedulePresenceBroadcast();
+          }
         });
 
         socket.on('error', (err) => {
+          const prev = this.clients.get(socket);
           this.clients.delete(socket);
+          if (prev && prev.userId > 0) {
+            this.recordUserActivity(prev.userId);
+            this.schedulePresenceBroadcast();
+          }
           console.error('WebSocket client error:', err);
         });
       } catch (err) {
@@ -255,51 +339,60 @@ class WsHub {
     return delivered;
   }
 
-  getPresenceSummary(): {
-    totalSockets: number;
-    uniqueUsers: number;
-    customers: number;
-    merchants: number;
-    drivers: number;
-    admins: number;
-    connectedUserIds: number[];
-    connectedDriverIds: number[];
-    connectedStoreIds: number[];
-  } {
-    const userIds = new Set<number>();
-    const customerIds = new Set<number>();
-    const merchantUserIds = new Set<number>();
-    const driverIds = new Set<number>();
-    const driverUserIds = new Set<number>();
-    const adminUserIds = new Set<number>();
-    const storeIds = new Set<number>();
-
-    for (const [socket, ctx] of this.clients.entries()) {
-      if (socket.readyState !== WebSocket.OPEN || ctx.userId <= 0 || ctx.roleCode === 'GUEST') continue;
-      userIds.add(ctx.userId);
-      if (ctx.roleCode === 'CUSTOMER') customerIds.add(ctx.userId);
-      else if (ctx.roleCode === 'MERCHANT' || ctx.roleCode === 'MERCHANT_STAFF') {
-        merchantUserIds.add(ctx.userId);
-        for (const sid of ctx.storeIds) storeIds.add(sid);
-      } else if (ctx.roleCode === 'DRIVER') {
-        driverUserIds.add(ctx.userId);
-        if (ctx.driverId) driverIds.add(ctx.driverId);
-      } else if (ctx.roleCode === 'ADMIN' || ctx.roleCode === 'SUPER_ADMIN') {
-        adminUserIds.add(ctx.userId);
+  disconnectUser(targetUserId: number, reason = 'Session revoked by administrator'): number {
+    if (!Number.isInteger(targetUserId) || targetUserId <= 0) return 0;
+    this.seqCounter += 1;
+    const message: WsBroadcastEvent = {
+      event: 'session:revoked',
+      eventId: `session:revoked-${this.seqCounter}-${crypto.randomUUID().slice(0, 8)}`,
+      seq: this.seqCounter,
+      timestamp: new Date().toISOString(),
+      payload: { userId: targetUserId, reason },
+    };
+    const serialized = JSON.stringify(message);
+    let disconnected = 0;
+    for (const [socket, ctx] of Array.from(this.clients.entries())) {
+      if (ctx.userId === targetUserId) {
+        if (socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.send(serialized);
+          } catch {
+            // ignore send error during forced disconnect
+          }
+        }
+        this.clients.delete(socket);
+        try {
+          socket.close(4001, 'Session revoked');
+        } catch {
+          // ignore close error
+        }
+        disconnected += 1;
       }
     }
+    this.recordUserActivity(targetUserId);
+    if (disconnected > 0) {
+      this.schedulePresenceBroadcast();
+    }
+    return disconnected;
+  }
 
-    return {
-      totalSockets: this.clients.size,
-      uniqueUsers: userIds.size,
-      customers: customerIds.size,
-      merchants: merchantUserIds.size,
-      drivers: driverUserIds.size,
-      admins: adminUserIds.size,
-      connectedUserIds: Array.from(userIds),
-      connectedDriverIds: Array.from(driverIds),
-      connectedStoreIds: Array.from(storeIds),
-    };
+  getPresenceSummary(): LivePresenceSummary {
+    const entries: RawSocketPresenceEntry[] = [];
+    for (const [socket, ctx] of this.clients.entries()) {
+      entries.push({
+        userId: ctx.userId,
+        fullName: ctx.fullName,
+        email: ctx.email,
+        phone: ctx.phone,
+        roleCode: ctx.roleCode,
+        driverId: ctx.driverId,
+        storeIds: ctx.storeIds,
+        portal: ctx.portal,
+        connectedAt: ctx.connectedAt,
+        isOpen: socket.readyState === WebSocket.OPEN,
+      });
+    }
+    return buildPresenceSummary(entries);
   }
 
   getCurrentSeq(): number {

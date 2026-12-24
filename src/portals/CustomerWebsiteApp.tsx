@@ -233,7 +233,6 @@ export function CustomerWebsiteApp() {
   const [sortBy, setSortBy] = useState<string>('rating');
   const [openOnly, setOpenOnly] = useState<boolean>(false);
   const [loadingStores, setLoadingStores] = useState<boolean>(() => !(initialCatalogCache?.stores?.length));
-  const [catalogRefreshing, setCatalogRefreshing] = useState<boolean>(false);
   const storesCountRef = useRef<number>(initialCatalogCache?.stores?.length ?? 0);
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
   const [searchResults, setSearchResults] = useState<{
@@ -509,8 +508,9 @@ export function CustomerWebsiteApp() {
         authenticated: boolean;
         user: AuthUserDto | null;
         addresses: AddressDto[];
-      }>('/api/auth/session');
+      }>('/api/auth/session', { bypassCache: true });
       if (!session.authenticated || !session.user || session.user.roleCode !== 'CUSTOMER') {
+        setInMemoryToken(null);
         setUser(null);
         setAddresses([]);
         return;
@@ -524,37 +524,40 @@ export function CustomerWebsiteApp() {
       }
 
       const [ordRes, favRes, notifRes, walletRes, sessRes, ticketRes] = await Promise.all([
-        apiRequest<{ orders: OrderDto[] }>('/api/customer/orders'),
-        apiRequest<{ favorites: StoreDto[] }>('/api/customer/favorites'),
-        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications'),
-        apiRequest<{ wallet: WalletDto; transactions: WalletTransactionDto[]; loyaltyPoints: number }>('/api/customer/wallet'),
-        apiRequest<{ sessions: SessionRecordDto[]; currentJti: string | null }>('/api/auth/sessions'),
-        apiRequest<{ tickets: SupportTicketDto[] }>('/api/support/tickets'),
+        apiRequest<{ orders: OrderDto[] }>('/api/customer/orders', { bypassCache: true }).catch(() => null),
+        apiRequest<{ favorites: StoreDto[] }>('/api/customer/favorites', { bypassCache: true }).catch(() => null),
+        apiRequest<{ notifications: NotificationDto[] }>('/api/notifications', { bypassCache: true }).catch(() => null),
+        apiRequest<{ wallet: WalletDto; transactions: WalletTransactionDto[]; loyaltyPoints: number }>('/api/customer/wallet', { bypassCache: true }).catch(() => null),
+        apiRequest<{ sessions: SessionRecordDto[]; currentJti: string | null }>('/api/auth/sessions', { bypassCache: true }).catch(() => null),
+        apiRequest<{ tickets: SupportTicketDto[] }>('/api/support/tickets', { bypassCache: true }).catch(() => null),
       ]);
-      setOrders(ordRes.orders ?? []);
-      setFavorites(favRes.favorites ?? []);
-      const initialNotifs = notifRes.notifications ?? [];
-      seenNotifIdsRef.current = new Set(initialNotifs.map((n) => n.id));
-      hasSeededNotifsRef.current = true;
-      setNotifications(initialNotifs);
-      setWallet(walletRes.wallet ?? null);
-      setWalletTxs(walletRes.transactions ?? []);
-      setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
-      setUserSessions(sessRes.sessions ?? []);
-      setCurrentJti(sessRes.currentJti ?? null);
-      setTickets(ticketRes.tickets ?? []);
+      if (ordRes) setOrders(ordRes.orders ?? []);
+      if (favRes) setFavorites(favRes.favorites ?? []);
+      if (notifRes) {
+        const initialNotifs = notifRes.notifications ?? [];
+        seenNotifIdsRef.current = new Set(initialNotifs.map((n) => n.id));
+        hasSeededNotifsRef.current = true;
+        setNotifications(initialNotifs);
+      }
+      if (walletRes) {
+        setWallet(walletRes.wallet ?? null);
+        setWalletTxs(walletRes.transactions ?? []);
+        setLoyaltyPoints(walletRes.loyaltyPoints ?? 0);
+      }
+      if (sessRes) {
+        setUserSessions(sessRes.sessions ?? []);
+        setCurrentJti(sessRes.currentJti ?? null);
+      }
+      if (ticketRes) setTickets(ticketRes.tickets ?? []);
     } catch {
       setUser(null);
       setAddresses([]);
     }
   }, [selectedAddressId]);
 
-  const loadMarketplace = useCallback(async (forceFresh = false, showInlineSpin = false) => {
-    if (storesCountRef.current === 0 && !forceFresh) {
+  const loadMarketplace = useCallback(async (forceFresh = true) => {
+    if (storesCountRef.current === 0) {
       setLoadingStores(true);
-    }
-    if (showInlineSpin) {
-      setCatalogRefreshing(true);
     }
     try {
       const params = new URLSearchParams();
@@ -599,10 +602,14 @@ export function CustomerWebsiteApp() {
 
       if (activeType === 'all' && !searchQuery.trim() && !selectedZoneId && !openOnly) {
         try {
-          localStorage.setItem(
-            'wesal_web_catalog_cache_v1',
-            JSON.stringify({ zones: nextZones, stores: list, offers: nextOffers }),
-          );
+          if (list.length === 0) {
+            localStorage.removeItem('wesal_web_catalog_cache_v1');
+          } else {
+            localStorage.setItem(
+              'wesal_web_catalog_cache_v1',
+              JSON.stringify({ zones: nextZones, stores: list, offers: nextOffers }),
+            );
+          }
         } catch {
           // ignore quota issues
         }
@@ -613,13 +620,10 @@ export function CustomerWebsiteApp() {
       }
     } finally {
       setLoadingStores(false);
-      if (showInlineSpin) {
-        setCatalogRefreshing(false);
-      }
     }
   }, [activeType, searchQuery, selectedZoneId, openOnly, sortBy]);
 
-  const loadStoreDetail = useCallback(async (slug: string, forceFresh = false) => {
+  const loadStoreDetail = useCallback(async (slug: string, forceFresh = true) => {
     if (!slug) return;
     try {
       const data = await apiRequest<{
@@ -711,11 +715,11 @@ export function CustomerWebsiteApp() {
   }, [loadSiteConfig, loadSession]);
 
   useEffect(() => {
-    loadMarketplace();
+    loadMarketplace(true);
   }, [loadMarketplace]);
 
   useEffect(() => {
-    if (view === 'store' && selectedSlug) loadStoreDetail(selectedSlug);
+    if (view === 'store' && selectedSlug) loadStoreDetail(selectedSlug, true);
   }, [view, selectedSlug, loadStoreDetail]);
 
   useEffect(() => {
@@ -733,6 +737,22 @@ export function CustomerWebsiteApp() {
   useEffect(() => {
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
       if (eventName.startsWith('call:')) return;
+      if (
+        (eventName === 'session:revoked' || (eventName === 'user:updated' && payload?.isActive === false)) &&
+        user &&
+        Number(payload?.userId) === user.id
+      ) {
+        setInMemoryToken(null);
+        setUser(null);
+        setOrders([]);
+        setNotifications([]);
+        setBannerError(
+          isAr
+            ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة. يرجى التواصل مع الدعم الفني.'
+            : 'Your account has been suspended by an administrator. Please contact support.',
+        );
+        return;
+      }
       if (eventName === 'order:delay_alert' || eventName === 'order:delay_alarm') {
         playNotificationChime('alert');
         const orderId = Number(payload?.orderId ?? 0);
@@ -2128,17 +2148,6 @@ export function CustomerWebsiteApp() {
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    data-testid="catalog-refresh-btn"
-                    disabled={catalogRefreshing}
-                    onClick={() => void loadMarketplace(true, true)}
-                    aria-label={t('تحديث المتاجر فوراً', 'Instant refresh stores')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-70"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${catalogRefreshing ? 'animate-spin' : ''}`} />
-                    <span>{t('تحديث فوري', 'Refresh')}</span>
-                  </button>
                 </div>
               </div>
 
@@ -2216,16 +2225,6 @@ export function CustomerWebsiteApp() {
                   <input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} />
                   <span>{t('مفتوح الآن فقط', 'Open Now Only')}</span>
                 </label>
-                <button
-                  type="button"
-                  disabled={catalogRefreshing}
-                  onClick={() => void loadMarketplace(true, true)}
-                  aria-label={t('تحديث المتاجر فوراً', 'Instant refresh stores')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/60 bg-[#F4E7B2]/45 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] text-xs font-bold hover:bg-[#F4E7B2]/80 active:scale-95 transition-all cursor-pointer disabled:opacity-70"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${catalogRefreshing ? 'animate-spin' : ''}`} />
-                  <span>{t('تحديث', 'Refresh')}</span>
-                </button>
               </div>
             </div>
 

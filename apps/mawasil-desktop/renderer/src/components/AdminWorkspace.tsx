@@ -13,6 +13,7 @@ import {
   Navigation,
   Settings,
   TicketPercent,
+  Truck,
   Users,
 } from 'lucide-react';
 import { ApiCallFn, DesktopTheme, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
@@ -25,6 +26,7 @@ type AdminTab =
   | 'live-ops'
   | 'orders'
   | 'approvals'
+  | 'drivers'
   | 'customers'
   | 'coupons'
   | 'tickets'
@@ -63,12 +65,34 @@ export function AdminWorkspace({
   const defaultLat = siteConfig?.deliveryDefaults.defaultLat ?? 15.3694;
   const defaultLng = siteConfig?.deliveryDefaults.defaultLng ?? 44.191;
 
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, setTab] = useState<AdminTab>(() => {
+    try {
+      const saved = window.localStorage.getItem('wesal_desktop_admin_tab') as AdminTab | null;
+      return saved || 'overview';
+    } catch {
+      return 'overview';
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('wesal_desktop_admin_tab', tab);
+    } catch {
+      // ignore
+    }
+  }, [tab]);
+  const [driverFilter, setDriverFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'NEEDS_MORE_INFO' | 'SUSPENDED' | 'REJECTED'>('ALL');
   const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
   const [dashboard, setDashboard] = useState<Record<string, any> | null>(null);
   const [liveOps, setLiveOps] = useState<{
     activeOrders: Array<{ id: number; orderNumber: string; status: string; deliveryAddressText: string }>;
-    onlineDrivers: Array<{ id: number; fullName: string; plateNumber: string; currentLat: number | null; currentLng: number | null }>;
+    onlineDrivers: Array<{ id: number; fullName: string; plateNumber: string; currentLat: number | null; currentLng: number | null; wsConnected?: boolean }>;
+    livePresence?: {
+      uniqueUsers: number;
+      customers: number;
+      drivers: number;
+      connectedCustomers?: Array<{ userId: number; fullName: string; email: string; phone: string; portal: string; connectedAt: string }>;
+      connectedDrivers?: Array<{ userId: number; fullName: string; email: string; phone: string; portal: string; connectedAt: string }>;
+    };
   } | null>(null);
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
   const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
@@ -293,6 +317,7 @@ export function AdminWorkspace({
     { id: 'live-ops', ar: 'العمليات الحية والخريطة', en: 'Live Ops & Map', Icon: Activity },
     { id: 'orders', ar: 'الطلبات والتوجيه', en: 'Orders & Dispatch', Icon: ClipboardList },
     { id: 'approvals', ar: 'الاعتمادات ووثائق KYC', en: 'Approvals & KYC', Icon: CheckCircle2 },
+    { id: 'drivers', ar: 'المندوبون والأسطول', en: 'Drivers & Fleet', Icon: Truck },
     { id: 'customers', ar: 'العملاء والمحافظ والحسابات', en: 'Users & Wallets', Icon: Users },
     { id: 'coupons', ar: 'كوبونات المنصة', en: 'Platform Coupons', Icon: TicketPercent },
     { id: 'tickets', ar: 'تذاكر الدعم', en: 'Support Tickets', Icon: MessageSquare },
@@ -510,11 +535,68 @@ export function AdminWorkspace({
                 </span>
               </div>
             )}
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0 }}>
+                {t('المتصلون الآن بالمنظومة', 'Live Connected Users')} ({dashboard.livePresence?.uniqueUsers ?? 0})
+              </h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, fontSize: 12 }}>
+                <div>
+                  <strong>{t('العملاء المتصلون', 'Connected Customers')} ({dashboard.livePresence?.connectedCustomers?.length ?? 0})</strong>
+                  {(dashboard.livePresence?.connectedCustomers ?? []).length === 0 ? (
+                    <div style={{ color: theme.textMuted, marginTop: 6 }}>{t('لا يوجد عملاء متصلون الآن.', 'No customers online right now.')}</div>
+                  ) : (
+                    <div style={{ display: 'grid', gap: 6, marginTop: 6 }}>
+                      {(dashboard.livePresence?.connectedCustomers ?? []).map((cu: Record<string, any>) => (
+                        <div key={`dk-c-${cu.userId}`} style={{ padding: 8, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <span>{cu.fullName || cu.email} · {cu.portal}</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiCall(`/api/admin/users/${cu.userId}`, 'PATCH', { isActive: false });
+                              onStatus(t('تم إيقاف العميل وفصل جلسته فوراً', 'Customer suspended and disconnected'));
+                              await loadAdmin();
+                            }}
+                            style={{ padding: '4px 8px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            {t('إيقاف مؤقت', 'Suspend')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <strong>{t('المندوبون المتصلون', 'Connected Drivers')} ({dashboard.livePresence?.connectedDrivers?.length ?? 0})</strong>
+                  {(dashboard.livePresence?.connectedDrivers ?? []).length === 0 ? (
+                    <div style={{ color: theme.textMuted, marginTop: 6 }}>{t('لا يوجد مندوبون متصلون الآن.', 'No drivers online right now.')}</div>
+                  ) : (
+                    <div style={{ display: 'grid', gap: 6, marginTop: 6 }}>
+                      {(dashboard.livePresence?.connectedDrivers ?? []).map((dr: Record<string, any>) => (
+                        <div key={`dk-d-${dr.userId}`} style={{ padding: 8, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}` }}>
+                          {dr.fullName || dr.email} · {dr.portal}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
         {tab === 'live-ops' && (
           <div style={{ display: 'grid', gap: 16 }}>
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0 }}>
+                {t('المتصلون الآن بالمنظومة', 'Live Connected Users')} ({liveOps?.livePresence?.uniqueUsers ?? 0})
+              </h3>
+              <div style={{ fontSize: 12, color: theme.textMuted }}>
+                {t(
+                  `عملاء متصلون: ${liveOps?.livePresence?.customers ?? 0} · مندوبون متصلون: ${liveOps?.livePresence?.drivers ?? 0}`,
+                  `Customers Online: ${liveOps?.livePresence?.customers ?? 0} · Drivers Online: ${liveOps?.livePresence?.drivers ?? 0}`,
+                )}
+              </div>
+            </div>
             <div style={cardStyle}>
               <h3 style={{ marginTop: 0 }}>{t('الطلبات النشطة حالياً', 'Active Orders Monitor')} ({liveOps?.activeOrders.length ?? 0})</h3>
               {liveOps?.activeOrders.length ? (
@@ -755,6 +837,93 @@ export function AdminWorkspace({
           );
         })()}
 
+        {tab === 'drivers' && dashboard && (() => {
+          const allDrivers: Array<Record<string, any>> = dashboard.drivers ?? [];
+          const filteredDrivers = driverFilter === 'ALL'
+            ? allDrivers
+            : allDrivers.filter((d) => String(d.verificationStatus || 'PENDING').toUpperCase() === driverFilter);
+          return (
+            <div style={{ display: 'grid', gap: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <h2 style={{ margin: 0 }}>{t(`المندوبون والأسطول (${allDrivers.length})`, `Drivers & Fleet (${allDrivers.length})`)}</h2>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      { id: 'ALL', ar: `الكل (${allDrivers.length})`, en: `All (${allDrivers.length})` },
+                      { id: 'PENDING', ar: `بانتظار الاعتماد`, en: `Pending` },
+                      { id: 'APPROVED', ar: `معتمدون`, en: `Approved` },
+                      { id: 'NEEDS_MORE_INFO', ar: `استكمال`, en: `Needs Info` },
+                      { id: 'SUSPENDED', ar: `معلّق`, en: `Suspended` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setDriverFilter(f.id)}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 6,
+                        cursor: 'pointer',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        border: `1px solid ${driverFilter === f.id ? theme.accent : theme.border}`,
+                        background: driverFilter === f.id ? theme.accentHover : theme.surfaceAlt,
+                        color: driverFilter === f.id ? theme.accentText : theme.text,
+                      }}
+                    >
+                      {isAr ? f.ar : f.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {filteredDrivers.length === 0 ? (
+                <div style={{ ...cardStyle, color: theme.textMuted, fontSize: 13 }}>
+                  {t('لا يوجد مندوبون في هذا التصنيف حالياً.', 'No drivers registered in this category yet.')}
+                </div>
+              ) : (
+                filteredDrivers.map((d) => {
+                  const drvDocs: Array<Record<string, any>> = d.documents ?? documents.filter((doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.id);
+                  return (
+                    <div key={d.id} style={{ ...cardStyle, display: 'grid', gap: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <strong>{d.fullName}</strong>
+                            <span style={{ padding: '2px 8px', borderRadius: 6, background: theme.accentSoft, color: theme.accent, fontSize: 11, fontWeight: 700 }}>
+                              {d.verificationStatus}
+                            </span>
+                            <span style={{ fontSize: 11, color: d.wsConnected ? '#10B981' : theme.textMuted }}>
+                              {d.wsConnected ? t('متصل لحظياً WS', 'Live WS') : d.isOnline ? t('نشط', 'Online') : t('غير متصل', 'Offline')}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+                            {d.email} {d.phone ? `· ${d.phone}` : ''} · {d.vehicleType} {d.plateNumber ? `(${d.plateNumber})` : ''} {d.nationalId ? `· ID: ${d.nationalId}` : ''}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
+                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'NEEDS_MORE_INFO' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('استكمال وثائق', 'Request Info')}</button>
+                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'SUSPENDED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#4B5563', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('تعليق', 'Suspend')}</button>
+                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+                        </div>
+                      </div>
+                      {drvDocs.length > 0 && (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                          {drvDocs.map((doc) => (
+                            <button key={doc.id} type="button" onClick={() => setPreviewDoc(doc)} style={{ padding: '4px 8px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer' }}>
+                              {doc.docType} ({doc.status})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          );
+        })()}
+
         {tab === 'customers' && (
           <div style={{ display: 'grid', gap: 16 }}>
             <div style={cardStyle}>
@@ -780,12 +949,33 @@ export function AdminWorkspace({
             </div>
 
             <h3 style={{ margin: 0 }}>{t('العملاء المسجلون', 'Customers')} ({customers.length})</h3>
-            {customers.map((c) => (
-              <div key={c.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                <div><strong>#{c.userId} {c.fullName}</strong> · {c.email} · {c.phone}</div>
-                <div>{t('الطلبات:', 'Orders:')} {c.ordersCount} · {formatMoneyDesktop(c.totalSpent, lang, currency)} · Pts {c.loyaltyPoints}</div>
-              </div>
-            ))}
+            {customers.map((c) => {
+              const isActive = c.isActive !== false;
+              return (
+                <div key={c.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, gap: 10, flexWrap: 'wrap' }}>
+                  <div>
+                    <strong>#{c.userId} {c.fullName}</strong> · {c.email} · {c.phone}{' '}
+                    <span style={{ color: c.wsConnected ? '#10B981' : theme.textMuted, fontWeight: 700 }}>
+                      {c.wsConnected ? t('· متصل الآن', '· Online') : t('· غير متصل', '· Offline')}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span>{t('الطلبات:', 'Orders:')} {c.ordersCount} · {formatMoneyDesktop(c.totalSpent, lang, currency)} · Pts {c.loyaltyPoints}</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiCall(`/api/admin/users/${c.userId}`, 'PATCH', { isActive: !isActive });
+                        onStatus(isActive ? t('تم إيقاف العميل وفصل جلسته فوراً', 'Customer suspended and disconnected') : t('تم تفعيل العميل', 'Customer activated'));
+                        await loadAdmin();
+                      }}
+                      style={{ padding: '5px 10px', background: isActive ? '#7F1D1D' : '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                    >
+                      {isActive ? t('إيقاف مؤقت', 'Suspend') : t('تفعيل', 'Activate')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
 
             <h3 style={{ margin: 0 }}>{t('حسابات المستخدمين والأدوار', 'Platform User Accounts')} ({usersList.length})</h3>
             {usersList.map((u) => (

@@ -359,12 +359,38 @@ export function DriverWorkspace({
           return;
         }
         if (
+          (eventName === 'session:revoked' || (eventName === 'user:updated' && payload?.isActive === false)) &&
+          Number(payload?.userId) === user.id
+        ) {
+          setErrBanner(
+            isAr
+              ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة.'
+              : 'Your account was suspended by an administrator.',
+          );
+          void onLogout();
+          return;
+        }
+        if (eventName === 'dispatch:offer_slow_warning') {
+          void triggerDriverAlertFeedback('offer');
+          const orderNo = String(payload.orderNumber || `#${payload.orderId ?? ''}`);
+          const rem = typeof payload.remainingSec === 'number' ? payload.remainingSec : 0;
+          setErrBanner(
+            isAr
+              ? `تحذير عاجل: يرجى قبول الطلب ${orderNo} بسرعة (${rem}ث متبقية قبل تحويله لمندوب آخر).`
+              : `Urgent warning: Please accept order ${orderNo} quickly (${rem}s left before reassignment).`,
+          );
+          invalidateApiCache('/api/driver/');
+          loadAll().catch(() => {});
+          return;
+        }
+        if (
           eventName === 'driver:offer_created' ||
           eventName === 'driver:offer_expired' ||
           eventName === 'order:status_changed' ||
           eventName === 'order:reassigned' ||
           eventName === 'order:message_created' ||
           eventName === 'kyc:updated' ||
+          eventName === 'user:updated' ||
           eventName === 'notification:created' ||
           eventName === 'settlement:updated' ||
           eventName === 'wallet:updated'
@@ -395,7 +421,7 @@ export function DriverWorkspace({
         loadAll().catch(() => {});
       },
     );
-  }, [chatOrder, isAr, loadAll]);
+  }, [chatOrder, isAr, loadAll, onLogout, user.id]);
 
   useEffect(() => {
     if (!driver.isOnline && activeOrders.length === 0) return;

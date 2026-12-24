@@ -4,6 +4,7 @@ import {
   estimatePickupEtaMinutes,
   evaluateDispatchCandidates,
   selectBestDriverForOrder,
+  shouldWarnSlowDriverOffer,
 } from './dispatchEngine';
 
 const store = {
@@ -197,3 +198,19 @@ test('evaluateDispatchCandidates prefers fewer active tasks then faster ETA', ()
   assert.equal(evalRes.best?.driverId, 22);
   assert.ok(estimatePickupEtaMinutes(4, 'MOTORCYCLE') < estimatePickupEtaMinutes(4, 'CAR'));
 });
+
+test('shouldWarnSlowDriverOffer triggers proactive alert before offer expires', () => {
+  const createdAt = new Date('2026-12-24T12:00:00Z');
+  const expiresAt = new Date('2026-12-24T12:01:30Z'); // 90s offer
+
+  const early = shouldWarnSlowDriverOffer(createdAt, expiresAt, new Date('2026-12-24T12:00:15Z'));
+  assert.equal(early.shouldWarn, false);
+
+  const slow = shouldWarnSlowDriverOffer(createdAt, expiresAt, new Date('2026-12-24T12:00:35Z'));
+  assert.equal(slow.shouldWarn, true);
+  assert.equal(slow.remainingSec, 55);
+
+  const expired = shouldWarnSlowDriverOffer(createdAt, expiresAt, new Date('2026-12-24T12:01:29Z'));
+  assert.equal(expired.shouldWarn, false);
+});
+

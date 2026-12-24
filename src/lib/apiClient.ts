@@ -8,15 +8,66 @@ import {
   type NetworkConnectionSnapshot,
   type NetworkProfile,
 } from '../core/networkResilience';
+import {
+  persistPortalToken,
+  readPersistedPortalToken,
+  resolvePortalScope,
+} from '../core/portalStatePersistence';
 
-let inMemoryBearerToken: string | null = null;
+function getBrowserStores() {
+  if (typeof window === 'undefined') {
+    return { sessionStore: null, localStore: null, scope: 'customer' as const };
+  }
+  return {
+    sessionStore: (() => {
+      try {
+        return window.sessionStorage;
+      } catch {
+        return null;
+      }
+    })(),
+    localStore: (() => {
+      try {
+        return window.localStorage;
+      } catch {
+        return null;
+      }
+    })(),
+    scope: resolvePortalScope(window.location.pathname),
+  };
+}
+
+let inMemoryBearerToken: string | null = (() => {
+  const { scope, sessionStore, localStore } = getBrowserStores();
+  return readPersistedPortalToken(scope, sessionStore, localStore);
+})();
 const inFlightGets = new Map<string, Promise<unknown>>();
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export function setInMemoryToken(token: string | null): void {
+  const changed = inMemoryBearerToken !== token;
   inMemoryBearerToken = token;
+  const { scope, sessionStore, localStore } = getBrowserStores();
+  persistPortalToken(scope, token, sessionStore, localStore);
+  if (changed && wsListeners.size > 0 && typeof window !== 'undefined') {
+    ensureSharedWsConnected();
+  }
 }
 
 export function getInMemoryToken(): string | null {
+  if (inMemoryBearerToken) return inMemoryBearerToken;
+  const { scope, sessionStore, localStore } = getBrowserStores();
+  const restored = readPersistedPortalToken(scope, sessionStore, localStore);
+  if (restored) {
+    inMemoryBearerToken = restored;
+  }
   return inMemoryBearerToken;
 }
 
@@ -98,8 +149,9 @@ export async function apiRequest<T>(
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (inMemoryBearerToken) {
-      headers['Authorization'] = `Bearer ${inMemoryBearerToken}`;
+    const activeToken = getInMemoryToken();
+    if (activeToken) {
+      headers['Authorization'] = `Bearer ${activeToken}`;
     }
     if (options.idempotencyKey) {
       headers['X-Idempotency-Key'] = options.idempotencyKey;
@@ -140,7 +192,16 @@ export async function apiRequest<T>(
             await sleep(computeRetryDelayMs(attempt));
             continue;
           }
-          throw new Error(data.errorAr || data.error || `HTTP ${response.status}`);
+          if (
+            response.status === 401 &&
+            !path.startsWith('/api/auth/login') &&
+            !path.startsWith('/api/auth/register') &&
+            !path.startsWith('/api/auth/firebase') &&
+            !path.startsWith('/api/auth/admin/claim')
+          ) {
+            setInMemoryToken(null);
+          }
+          throw new ApiHttpError(data.errorAr || data.error || `HTTP ${response.status}`, response.status);
         }
         if (method === 'GET' && options.swrCacheKey) {
           writeSwrCache(options.swrCacheKey, data);
@@ -258,9 +319,12 @@ function ensureSharedWsConnected(): void {
     return;
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const { scope } = getBrowserStores();
   const tokenSnap = inMemoryBearerToken;
-  const tokenQuery = tokenSnap ? `?token=${encodeURIComponent(tokenSnap)}` : '';
-  const wsUrl = `${protocol}//${window.location.host}/ws${tokenQuery}`;
+  const qs = new URLSearchParams();
+  if (tokenSnap) qs.set('token', tokenSnap);
+  qs.set('portal', `${scope}-web`);
+  const wsUrl = `${protocol}//${window.location.host}/ws?${qs.toString()}`;
 
   try {
     const ws = new WebSocket(wsUrl);

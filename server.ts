@@ -144,7 +144,7 @@ async function startServer() {
   const dispatchSweepTimer = setInterval(() => {
     void sweepExpiredOffersAndCascade().catch(() => {});
     void sweepOrderDelayAlarms().catch(() => {});
-  }, 25_000);
+  }, 15_000);
   dispatchSweepTimer.unref?.();
 
   const notificationSweepTimer = setInterval(() => {

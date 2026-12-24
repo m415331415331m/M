@@ -48,7 +48,7 @@ export default function App() {
   const loadDriverProfile = useCallback(async () => {
     setProfileLoadError('');
     try {
-      const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/profile', { swr: false, timeoutMs: 6500 });
+      const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/profile', { swr: false, timeoutMs: 15_000 });
       if (res.driver) {
         setDriver(res.driver);
         setCachedDriverProfile(JSON.stringify(res.driver)).catch(() => {});

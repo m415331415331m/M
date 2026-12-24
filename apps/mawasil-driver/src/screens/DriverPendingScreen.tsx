@@ -61,8 +61,15 @@ export function DriverPendingScreen({
 
   // Real-time unlock the instant Admin approves the driver or reviews a document
   useEffect(() => {
-    const unsub = subscribeRealtimeEvents((eventName) => {
-      if (eventName === 'kyc:updated' || eventName === 'notification:created') {
+    const unsub = subscribeRealtimeEvents((eventName, payload) => {
+      if (
+        (eventName === 'session:revoked' || (eventName === 'user:updated' && payload?.isActive === false)) &&
+        Number(payload?.userId) === user.id
+      ) {
+        void onLogout();
+        return;
+      }
+      if (eventName === 'kyc:updated' || eventName === 'notification:created' || eventName === 'user:updated') {
         void loadDocs();
         void onRefreshProfile();
       }

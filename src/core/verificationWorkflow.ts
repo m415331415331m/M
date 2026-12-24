@@ -115,7 +115,8 @@ export function canWsClientReceiveEvent(
   payload: Record<string, unknown>,
   scope?: WsEventAudienceScope,
 ): boolean {
-  const isPublic = Boolean(scope?.publicEvent) || event === 'catalog:updated' || event === 'maintenance:updated';
+  const isAdminOnlyEvent = event === 'presence:updated' || event === 'user:logged_in';
+  const isPublic = !isAdminOnlyEvent && (Boolean(scope?.publicEvent) || event === 'catalog:updated' || event === 'maintenance:updated');
 
   // Read-only unauthenticated guest visitors may ONLY receive public catalog/maintenance broadcasts.
   if (ctx.roleCode === 'GUEST' || ctx.userId <= 0) {
@@ -124,6 +125,7 @@ export function canWsClientReceiveEvent(
 
   const isAdmin = ctx.roleCode === 'ADMIN' || ctx.roleCode === 'SUPER_ADMIN';
   if (isPublic || isAdmin) return true;
+  if (isAdminOnlyEvent) return false;
 
   const targetUserIds = new Set(scope?.userIds ?? []);
   if (targetUserIds.has(ctx.userId)) return true;
