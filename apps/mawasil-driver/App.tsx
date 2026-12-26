@@ -47,20 +47,6 @@ export default function App() {
     return () => setOnUnauthorizedHandler(null);
   }, []);
 
-  useEffect(() => {
-    const refreshFromDeepLink = (url: string | null) => {
-      if (!url || !url.startsWith('wesaldriver://')) return;
-      getStoredToken()
-        .then((tok) => {
-          if (tok) void loadDriverProfile();
-        })
-        .catch(() => {});
-    };
-    Linking.getInitialURL().then(refreshFromDeepLink).catch(() => {});
-    const sub = Linking.addEventListener('url', (event) => refreshFromDeepLink(event.url));
-    return () => sub.remove();
-  }, [loadDriverProfile]);
-
   const loadDriverProfile = useCallback(async () => {
     setProfileLoadError('');
     try {
@@ -78,6 +64,20 @@ export default function App() {
       }
     }
   }, []);
+
+  useEffect(() => {
+    const refreshFromDeepLink = (url: string | null) => {
+      if (!url || !url.startsWith('wesaldriver://')) return;
+      getStoredToken()
+        .then((tok) => {
+          if (tok) void loadDriverProfile();
+        })
+        .catch(() => {});
+    };
+    Linking.getInitialURL().then(refreshFromDeepLink).catch(() => {});
+    const sub = Linking.addEventListener('url', (event) => refreshFromDeepLink(event.url));
+    return () => sub.remove();
+  }, [loadDriverProfile]);
 
   useEffect(() => {
     I18nManager.allowRTL(true);

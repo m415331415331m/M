@@ -3614,11 +3614,16 @@ export function CustomerWebsiteApp() {
                 </>
               )}
               <input
-                type="email"
+                type={view === 'register' ? 'email' : 'text'}
+                inputMode={view === 'register' ? 'email' : 'text'}
                 required
                 value={authForm.email}
                 onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
-                placeholder={t('البريد الإلكتروني', 'Email Address')}
+                placeholder={
+                  view === 'register'
+                    ? t('البريد الإلكتروني', 'Email Address')
+                    : t('البريد الإلكتروني أو رقم الجوال', 'Email or Phone Number')
+                }
                 className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-[#141519] dark:text-[#F8FAFC] text-sm"
               />
               <input
@@ -5022,11 +5027,16 @@ export function CustomerWebsiteApp() {
                 </>
               )}
               <input
-                type="email"
+                type={authMode === 'register' ? 'email' : 'text'}
+                inputMode={authMode === 'register' ? 'email' : 'text'}
                 required
                 value={authForm.email}
                 onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
-                placeholder={t('البريد الإلكتروني', 'Email Address')}
+                placeholder={
+                  authMode === 'register'
+                    ? t('البريد الإلكتروني', 'Email Address')
+                    : t('البريد الإلكتروني أو رقم الجوال', 'Email or Phone Number')
+                }
                 className="w-full px-3 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-sm"
               />
               <input
