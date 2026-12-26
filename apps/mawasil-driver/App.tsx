@@ -1,12 +1,14 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, I18nManager, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, I18nManager, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
   apiRequest,
   getCachedDriverProfile,
   getCachedUser,
   getStoredToken,
+  invalidateApiCache,
+  setActiveCacheUserId,
   setCachedDriverProfile,
   setCachedUser,
   setOnUnauthorizedHandler,
@@ -45,6 +47,20 @@ export default function App() {
     return () => setOnUnauthorizedHandler(null);
   }, []);
 
+  useEffect(() => {
+    const refreshFromDeepLink = (url: string | null) => {
+      if (!url || !url.startsWith('wesaldriver://')) return;
+      getStoredToken()
+        .then((tok) => {
+          if (tok) void loadDriverProfile();
+        })
+        .catch(() => {});
+    };
+    Linking.getInitialURL().then(refreshFromDeepLink).catch(() => {});
+    const sub = Linking.addEventListener('url', (event) => refreshFromDeepLink(event.url));
+    return () => sub.remove();
+  }, [loadDriverProfile]);
+
   const loadDriverProfile = useCallback(async () => {
     setProfileLoadError('');
     try {
@@ -79,8 +95,11 @@ export default function App() {
           if (savedTheme === 'light' || savedTheme === 'dark') setThemeMode(savedTheme);
           if (savedLang === 'ar' || savedLang === 'en') setLang(savedLang);
           if (cachedUser && cachedUser.roleCode === 'DRIVER' && token) {
+            setActiveCacheUserId(cachedUser.id);
             setUser(cachedUser);
-            if (cachedDriver) setDriver(cachedDriver);
+            if (cachedDriver && cachedDriver.userId === cachedUser.id) {
+              setDriver(cachedDriver);
+            }
           }
           // Render immediately without blocking on remote network latency
           setBooting(false);
@@ -141,7 +160,9 @@ export default function App() {
   };
 
   const handleAuthenticated = async (u: AuthUser) => {
+    setActiveCacheUserId(u.id);
     setUser(u);
+    setDriver(null);
     setSessionEpoch((n) => n + 1);
     await loadDriverProfile();
   };
@@ -153,6 +174,8 @@ export default function App() {
     } catch {
       // ignore offline logout
     }
+    setActiveCacheUserId(null);
+    await invalidateApiCache();
     await setStoredToken(null);
     await setCachedUser(null);
     await setCachedDriverProfile(null);

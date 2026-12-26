@@ -14,7 +14,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { apiRequest, setCachedUser, setStoredToken } from '../api/client';
+import { apiRequest, invalidateApiCache, setActiveCacheUserId, setCachedUser, setStoredToken } from '../api/client';
 import {
   checkBiometricAvailability,
   resetPasswordWithDeviceBiometrics,
@@ -90,6 +90,8 @@ export function AuthGate({
     }
     setSubmitting(true);
     try {
+      setActiveCacheUserId(null);
+      await invalidateApiCache();
       await setStoredToken(null);
       await setCachedUser(null);
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
@@ -104,10 +106,12 @@ export function AuthGate({
       if (!res?.token || !res?.user) {
         throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مرة أخرى.', 'Unable to complete sign in right now.'));
       }
+      setActiveCacheUserId(res.user.id);
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);
     } catch (err) {
+      setActiveCacheUserId(null);
       await setStoredToken(null);
       await setCachedUser(null);
       setErrorMsg(
@@ -133,6 +137,10 @@ export function AuthGate({
     }
     setSubmitting(true);
     try {
+      setActiveCacheUserId(null);
+      await invalidateApiCache();
+      await setStoredToken(null);
+      await setCachedUser(null);
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
         method: 'POST',
         body: {
@@ -143,10 +151,14 @@ export function AuthGate({
           role: 'CUSTOMER',
         },
       });
+      setActiveCacheUserId(res.user.id);
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);
     } catch (err) {
+      setActiveCacheUserId(null);
+      await setStoredToken(null);
+      await setCachedUser(null);
       setErrorMsg((err as Error).message);
     } finally {
       setSubmitting(false);

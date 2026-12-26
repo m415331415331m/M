@@ -15,6 +15,7 @@ export interface AuthenticatedUser {
   roleId: number;
   roleCode: ActorRole;
   preferredLang: string;
+  avatarUrl: string;
   isActive: boolean;
 }
 
@@ -40,6 +41,7 @@ async function findUserById(userId: number): Promise<AuthenticatedUser | null> {
       roleId: users.roleId,
       roleCode: roles.code,
       preferredLang: users.preferredLang,
+      avatarUrl: users.avatarUrl,
       isActive: users.isActive,
     })
     .from(users)
@@ -58,6 +60,7 @@ async function findUserById(userId: number): Promise<AuthenticatedUser | null> {
     roleId: row.roleId,
     roleCode: normalizeRoleCode(row.roleCode),
     preferredLang: row.preferredLang,
+    avatarUrl: row.avatarUrl ?? '',
     isActive: row.isActive,
   };
 }
@@ -89,23 +92,34 @@ export async function resolveAuthUserFromToken(token: string): Promise<{ user: A
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.email) return null;
-    const existing = await db
-      .select({
-        id: users.id,
-        uid: users.uid,
-        email: users.email,
-        fullName: users.fullName,
-        phone: users.phone,
-        roleId: users.roleId,
-        roleCode: roles.code,
-        preferredLang: users.preferredLang,
-        isActive: users.isActive,
-      })
+    const selectFields = {
+      id: users.id,
+      uid: users.uid,
+      email: users.email,
+      fullName: users.fullName,
+      phone: users.phone,
+      roleId: users.roleId,
+      roleCode: roles.code,
+      preferredLang: users.preferredLang,
+      avatarUrl: users.avatarUrl,
+      isActive: users.isActive,
+    };
+
+    let existing = await db
+      .select(selectFields)
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
-      .where(eq(users.email, decoded.email.toLowerCase()))
+      .where(eq(users.uid, decoded.uid))
       .limit(1);
+
+    if (existing.length === 0 && decoded.email) {
+      existing = await db
+        .select(selectFields)
+        .from(users)
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(eq(users.email, decoded.email.toLowerCase()))
+        .limit(1);
+    }
 
     const row = existing[0];
     if (!row || !row.isActive) return null;
@@ -119,6 +133,7 @@ export async function resolveAuthUserFromToken(token: string): Promise<{ user: A
         roleId: row.roleId,
         roleCode: normalizeRoleCode(row.roleCode),
         preferredLang: row.preferredLang,
+        avatarUrl: row.avatarUrl ?? '',
         isActive: row.isActive,
       },
       jti: null,

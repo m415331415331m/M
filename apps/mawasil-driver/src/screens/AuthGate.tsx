@@ -14,7 +14,15 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { apiRequest, setCachedUser, setStoredToken } from '../api/client';
+import * as ImagePicker from 'expo-image-picker';
+import {
+  apiRequest,
+  invalidateApiCache,
+  setActiveCacheUserId,
+  setCachedDriverProfile,
+  setCachedUser,
+  setStoredToken,
+} from '../api/client';
 import {
   checkBiometricAvailability,
   resetPasswordWithDeviceBiometrics,
@@ -73,6 +81,8 @@ export function AuthGate({
   const [plateNumber, setPlateNumber] = useState('');
   const [nationalId, setNationalId] = useState('');
   const [selectedZoneId, setSelectedZoneId] = useState<number | null>(zones[0]?.id ?? null);
+  const [nationalIdDocBase64, setNationalIdDocBase64] = useState<string | null>(null);
+  const [licenseDocBase64, setLicenseDocBase64] = useState<string | null>(null);
 
   const [recoveryInput, setRecoveryInput] = useState('');
   const [bioNewPass, setBioNewPass] = useState('');
@@ -98,8 +108,11 @@ export function AuthGate({
     }
     setSubmitting(true);
     try {
+      setActiveCacheUserId(null);
+      await invalidateApiCache();
       await setStoredToken(null);
       await setCachedUser(null);
+      await setCachedDriverProfile(null);
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
         method: 'POST',
         body: {
@@ -112,12 +125,15 @@ export function AuthGate({
       if (!res?.token || !res?.user) {
         throw new Error(t('تعذر إتمام تسجيل الدخول حالياً، يرجى المحاولة مرة أخرى.', 'Unable to complete sign in right now.'));
       }
+      setActiveCacheUserId(res.user.id);
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);
     } catch (err) {
+      setActiveCacheUserId(null);
       await setStoredToken(null);
       await setCachedUser(null);
+      await setCachedDriverProfile(null);
       setErrorMsg(
         err instanceof Error && err.message
           ? err.message
@@ -141,6 +157,11 @@ export function AuthGate({
     }
     setSubmitting(true);
     try {
+      setActiveCacheUserId(null);
+      await invalidateApiCache();
+      await setStoredToken(null);
+      await setCachedUser(null);
+      await setCachedDriverProfile(null);
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
         method: 'POST',
         body: {
@@ -155,10 +176,39 @@ export function AuthGate({
           zoneId: selectedZoneId ?? undefined,
         },
       });
+      setActiveCacheUserId(res.user.id);
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
+
+      // Immediately attach optional KYC photos picked during registration
+      const pendingUploads: Array<{ docType: 'NATIONAL_ID' | 'DRIVER_LICENSE'; base64: string }> = [];
+      if (nationalIdDocBase64) pendingUploads.push({ docType: 'NATIONAL_ID', base64: nationalIdDocBase64 });
+      if (licenseDocBase64) pendingUploads.push({ docType: 'DRIVER_LICENSE', base64: licenseDocBase64 });
+      for (const item of pendingUploads) {
+        try {
+          const up = await apiRequest<{ fileUrl: string }>('/api/uploads', {
+            method: 'POST',
+            body: {
+              filename: `${item.docType.toLowerCase()}-${Date.now()}.jpg`,
+              dataBase64: item.base64,
+              entityType: 'DRIVER',
+            },
+          });
+          await apiRequest('/api/driver/documents', {
+            method: 'POST',
+            body: { docType: item.docType, fileUrl: up.fileUrl },
+          });
+        } catch {
+          // Non-fatal: DriverPendingScreen lets driver retry upload if network blipped
+        }
+      }
+
       onAuthenticated(res.user);
     } catch (err) {
+      setActiveCacheUserId(null);
+      await setStoredToken(null);
+      await setCachedUser(null);
+      await setCachedDriverProfile(null);
       setErrorMsg((err as Error).message);
     } finally {
       setSubmitting(false);
@@ -452,6 +502,48 @@ export function AuthGate({
                   placeholderTextColor="#8E94A0"
                   style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink, textAlign: isAr ? 'right' : 'left' }]}
                 />
+
+                <Text style={[styles.label, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>
+                  {t('إرفاق وثائق التوثيق (اختياري الآن أو بعد التسجيل)', 'Attach KYC Documents (Optional now or later)')}
+                </Text>
+                <View style={[styles.chipRow, { flexDirection: isAr ? 'row-reverse' : 'row' }]}>
+                  <Pressable
+                    onPress={async () => {
+                      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+                      if (!perm.granted) return;
+                      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+                      if (!picked.canceled && picked.assets?.[0]?.base64) {
+                        setNationalIdDocBase64(picked.assets[0].base64);
+                      }
+                    }}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: c.inputBg, borderColor: nationalIdDocBase64 ? c.gold : c.borderStrong },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: nationalIdDocBase64 ? c.goldBright : c.muted }]}>
+                      {nationalIdDocBase64 ? t('✓ صورة الهوية مرفقة', '✓ ID Attached') : t('إرفاق صورة الهوية', 'Attach National ID')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={async () => {
+                      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+                      if (!perm.granted) return;
+                      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+                      if (!picked.canceled && picked.assets?.[0]?.base64) {
+                        setLicenseDocBase64(picked.assets[0].base64);
+                      }
+                    }}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: c.inputBg, borderColor: licenseDocBase64 ? c.gold : c.borderStrong },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: licenseDocBase64 ? c.goldBright : c.muted }]}>
+                      {licenseDocBase64 ? t('✓ رخصة القيادة مرفقة', '✓ License Attached') : t('إرفاق رخصة القيادة', 'Attach License')}
+                    </Text>
+                  </Pressable>
+                </View>
 
                 <Pressable onPress={handleRegister} disabled={submitting} style={[styles.primaryBtn, { backgroundColor: c.gold }, submitting && styles.disabledBtn]}>
                   {submitting ? <ActivityIndicator color={c.obsidian} /> : <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إرسال طلب تسجيل المندوب', 'Submit Driver Registration')}</Text>}

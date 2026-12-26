@@ -218,7 +218,10 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const [merchantDocs, setMerchantDocs] = useState<PreviewableDocumentItem[]>([]);
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocumentItem | null>(null);
   const [activityLogs, setActivityLogs] = useState<Array<{ id: number; action: string; userName: string; createdAt: string }>>([]);
-  const [settlements, setSettlements] = useState<Array<{ id: number; netAmount: string; status: string; createdAt: string }>>([]);
+  const [settlements, setSettlements] = useState<Array<{ id: number; netPayout?: string; netAmount?: string; totalGross?: string; totalCommission?: string; status: string; createdAt: string }>>([]);
+  const [availableBalance, setAvailableBalance] = useState<number>(0);
+  const [payoutForm, setPayoutForm] = useState({ amount: '', method: 'BANK_TRANSFER', accountInfo: '' });
+  const [payoutSubmitting, setPayoutSubmitting] = useState(false);
 
   const [prepInput, setPrepInput] = useState<Record<number, number>>({});
   const [rejectReason, setRejectReason] = useState<Record<number, string>>({});
@@ -357,6 +360,19 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     }
   }, [tab]);
 
+  const resetMerchantSessionState = useCallback(() => {
+    setUser(null);
+    setStoreData(null);
+    setSelectedStoreId(null);
+    setOrders([]);
+    setKdsOrders([]);
+    setMerchantDocs([]);
+    setActivityLogs([]);
+    setSettlements([]);
+    setAvailableBalance(0);
+    setNotifications([]);
+  }, []);
+
   const loadMerchantWorkspace = useCallback(async (showFeedback = false) => {
     if (showFeedback) setRefreshing(true);
     try {
@@ -370,7 +386,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
       if (!session.authenticated || !session.user || !['MERCHANT', 'MERCHANT_STAFF'].includes(session.user.roleCode)) {
         setInMemoryToken(null);
-        setUser(null);
+        resetMerchantSessionState();
         setLoading(false);
         return;
       }
@@ -383,7 +399,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         apiRequest<{ orders: KdsOrderDto[] }>(`/api/merchant/kds${storeQuery}`, { bypassCache: true }).catch(() => null),
         apiRequest<{ documents: typeof merchantDocs }>('/api/merchant/documents', { bypassCache: true }).catch(() => null),
         apiRequest<{ logs: typeof activityLogs }>(`/api/merchant/activity${storeQuery}`, { bypassCache: true }).catch(() => null),
-        apiRequest<{ settlements: typeof settlements }>(`/api/merchant/finance${storeQuery}`, { bypassCache: true }).catch(() => null),
+        apiRequest<{ settlements: typeof settlements; availableBalance?: number }>(`/api/merchant/finance${storeQuery}`, { bypassCache: true }).catch(() => null),
         apiRequest<{ notifications: NotificationDto[] }>('/api/notifications', { bypassCache: true }).catch(() => null),
       ]);
 
@@ -392,7 +408,10 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       if (kdsRes) setKdsOrders(kdsRes.orders ?? []);
       if (docsRes) setMerchantDocs(docsRes.documents ?? []);
       if (actRes) setActivityLogs(actRes.logs ?? []);
-      if (finRes) setSettlements(finRes.settlements ?? []);
+      if (finRes) {
+        setSettlements(finRes.settlements ?? []);
+        setAvailableBalance(Number(finRes.availableBalance ?? 0));
+      }
       if (notifRes) setNotifications(notifRes.notifications ?? []);
       setLastSyncedAt(new Date());
 
@@ -426,7 +445,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
     } catch (err) {
       if (isUnauthorizedHttpError(err)) {
         setInMemoryToken(null);
-        setUser(null);
+        resetMerchantSessionState();
       } else if (showFeedback) {
         pushToast('error', (err as Error).message);
       }
@@ -434,7 +453,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       setLoading(false);
       if (showFeedback) setRefreshing(false);
     }
-  }, [selectedStoreId, isAr, kdsSoundEnabled, pushToast]);
+  }, [selectedStoreId, isAr, kdsSoundEnabled, pushToast, resetMerchantSessionState]);
 
   useEffect(() => {
     loadMerchantWorkspace();
@@ -442,6 +461,14 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
   useEffect(() => {
     if (!user) return;
+    let wsRefreshTimer: number | null = null;
+    const scheduleWorkspaceRefresh = () => {
+      if (wsRefreshTimer !== null) return;
+      wsRefreshTimer = window.setTimeout(() => {
+        wsRefreshTimer = null;
+        void loadMerchantWorkspace();
+      }, 280);
+    };
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
       if (eventName.startsWith('call:')) return;
       if (
@@ -449,7 +476,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         Number(payload?.userId) === user.id
       ) {
         setInMemoryToken(null);
-        setUser(null);
+        resetMerchantSessionState();
         setErrorMsg(
           isAr
             ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة. يرجى التواصل مع الدعم الفني.'
@@ -503,10 +530,13 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           if (kdsSoundEnabled) playNotificationChime('success');
           pushToast('success', isAr ? 'تم اعتماد متجرك/مستنداتك وتفعيل الظهور في الموقع والتطبيقات!' : 'Your store/document was approved and is now live!');
         }
-        loadMerchantWorkspace();
+        scheduleWorkspaceRefresh();
       }
     });
-    return unsub;
+    return () => {
+      if (wsRefreshTimer !== null) window.clearTimeout(wsRefreshTimer);
+      unsub();
+    };
   }, [user, isAr, kdsSoundEnabled, loadMerchantWorkspace, pushToast]);
 
   useEffect(() => {
@@ -575,8 +605,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const handleLogout = async () => {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setInMemoryToken(null);
-    setUser(null);
-    setStoreData(null);
+    resetMerchantSessionState();
   };
 
   const handleOrderAction = async (orderId: number, action: 'accept' | 'reject' | 'preparing' | 'ready') => {
@@ -1036,7 +1065,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         />
 
         {storeData?.merchant?.verificationStatus === 'PENDING' && (
-          <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm">
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-sm">
             {t(
               'متجرك قيد المراجعة والاعتماد من الإدارة العليا. يمكنك رفع المستندات وتجهيز القائمة الآن، وسيظهر المتجر للعملاء فور التفعيل.',
               'Your store is pending Admin verification. Upload KYC documents and prepare products; it will go live upon approval.',
@@ -1046,28 +1075,28 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
         {(errorMsg || successMsg) && (
           <div className="space-y-2">
-            {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
-            {successMsg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{successMsg}</div>}
+            {errorMsg && <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 text-xs">{errorMsg}</div>}
+            {successMsg && <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs">{successMsg}</div>}
           </div>
         )}
 
         {storeData?.stats && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 bg-white rounded-xl border border-stone-200">
-              <div className="text-xs text-stone-500">{t('طلبات بانتظار القبول', 'Pending Orders')}</div>
+            <div className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+              <div className="text-xs text-stone-500 dark:text-stone-400">{t('طلبات بانتظار القبول', 'Pending Orders')}</div>
               <div className="text-2xl font-bold font-mono tabular-nums mt-1">{storeData.stats.pendingOrders}</div>
             </div>
-            <div className="p-4 bg-white rounded-xl border border-stone-200">
-              <div className="text-xs text-stone-500">{t('الطلبات النشطة', 'Active Orders')}</div>
+            <div className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+              <div className="text-xs text-stone-500 dark:text-stone-400">{t('الطلبات النشطة', 'Active Orders')}</div>
               <div className="text-2xl font-bold font-mono tabular-nums mt-1">{storeData.stats.activeOrders}</div>
             </div>
-            <div className="p-4 bg-white rounded-xl border border-stone-200">
-              <div className="text-xs text-stone-500">{t('إجمالي المبيعات المكتملة', 'Delivered Gross Sales')}</div>
+            <div className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+              <div className="text-xs text-stone-500 dark:text-stone-400">{t('إجمالي المبيعات المكتملة', 'Delivered Gross Sales')}</div>
               <div className="text-2xl font-bold font-mono tabular-nums mt-1">{formatMoney(storeData.stats.grossSales, lang, currency)}</div>
             </div>
-            <div className="p-4 bg-white rounded-xl border border-stone-200">
-              <div className="text-xs text-stone-500">{t('صافي مستحقات المتجر', 'Net Store Payout')}</div>
-              <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812]">
+            <div className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C]">
+              <div className="text-xs text-stone-500 dark:text-stone-400">{t('صافي مستحقات المتجر', 'Net Store Payout')}</div>
+              <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#A67812] dark:text-[#D4AF37]">
                 {formatMoney(storeData.stats.netEarnings, lang, currency)}
               </div>
             </div>
@@ -1079,21 +1108,21 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           <div className="space-y-4">
             <h1 className="text-xl font-bold">{t('إدارة طلبات المتجر الفورية', 'Live Store Orders')}</h1>
             {orders.length === 0 ? (
-              <div className="p-8 bg-white rounded-xl border border-stone-200 text-center text-sm text-stone-500">
+              <div className="p-8 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-center text-sm text-stone-500 dark:text-stone-400">
                 {t('لا توجد طلبات واردة لهذا المتجر بعد.', 'No incoming orders yet.')}
               </div>
             ) : (
               <div className="space-y-4">
                 {orders.map((ord) => (
-                  <div key={ord.id} className="p-5 bg-white rounded-xl border border-stone-200 space-y-4">
+                  <div key={ord.id} className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <span className="font-mono tabular-nums font-bold text-sm">{ord.orderNumber}</span>
                         <span className="mx-2 text-stone-400">·</span>
-                        <span className="text-xs font-semibold text-[#A67812]">
+                        <span className="text-xs font-semibold text-[#A67812] dark:text-[#D4AF37]">
                           {ORDER_STATUS_LABELS[ord.status as OrderStatus]?.[lang] ?? ord.status}
                         </span>
-                        <div className="text-xs text-stone-500 mt-0.5">{ord.deliveryAddressText}</div>
+                        <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">{ord.deliveryAddressText}</div>
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="font-mono tabular-nums font-bold text-base">
@@ -1102,7 +1131,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                         <button
                           type="button"
                           onClick={() => openChat(ord)}
-                          className="p-2 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50 cursor-pointer"
+                          className="p-2 rounded-lg border border-stone-200 dark:border-[#2A313C] text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-[#101216] cursor-pointer"
                           title={t('محادثة الطلب', 'Order Chat')}
                         >
                           <MessageSquare className="w-4 h-4" />
@@ -1110,7 +1139,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                         <button
                           type="button"
                           onClick={() => setPrintOrder(ord)}
-                          className="p-2 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50 cursor-pointer"
+                          className="p-2 rounded-lg border border-stone-200 dark:border-[#2A313C] text-stone-700 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-[#101216] cursor-pointer"
                           title={t('طباعة الفاتورة', 'Print Receipt')}
                         >
                           <Printer className="w-4 h-4" />
@@ -1118,7 +1147,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                       </div>
                     </div>
 
-                    <div className="text-xs text-stone-700 space-y-1 bg-stone-50 p-3 rounded-lg">
+                    <div className="text-xs text-stone-700 dark:text-stone-200 space-y-1 bg-stone-50 dark:bg-[#101216] p-3 rounded-lg">
                       {(ord.items ?? []).map((it) => (
                         <div key={it.id} className="flex justify-between">
                           <span>
@@ -1223,7 +1252,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 type="button"
                 onClick={() => setKdsSoundEnabled((v) => !v)}
                 className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                  kdsSoundEnabled ? 'bg-[#0D0E11] text-[#D4AF37] border-[#0D0E11]' : 'bg-white text-stone-600 border-stone-300'
+                  kdsSoundEnabled ? 'bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] border-[#0D0E11] dark:border-[#D4AF37]' : 'bg-white dark:bg-[#171B21] text-stone-600 dark:text-stone-300 border-stone-300 dark:border-[#2A313C]'
                 }`}
               >
                 <Bell className="w-3.5 h-3.5" />
@@ -1232,7 +1261,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             </div>
 
             {kdsOrders.length === 0 ? (
-              <div className="p-10 bg-white rounded-xl border border-stone-200 text-center text-sm text-stone-500">
+              <div className="p-10 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-center text-sm text-stone-500 dark:text-stone-400">
                 {t('لا توجد تذاكر تحضير نشطة حالياً في المطبخ.', 'No active KDS tickets right now.')}
               </div>
             ) : (
@@ -1240,8 +1269,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 {kdsOrders.map((ko) => (
                   <div
                     key={ko.id}
-                    className={`p-5 rounded-xl border-2 space-y-3 bg-white ${
-                      ko.isLate ? 'border-red-500' : 'border-stone-200'
+                    className={`p-5 rounded-xl border-2 space-y-3 bg-white dark:bg-[#171B21] ${
+                      ko.isLate ? 'border-red-500' : 'border-stone-200 dark:border-[#2A313C]'
                     }`}
                   >
                     <div className="flex items-center justify-between">
@@ -1254,10 +1283,10 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                         {Math.floor(ko.elapsedSeconds / 60)}m {String(ko.elapsedSeconds % 60).padStart(2, '0')}s
                       </span>
                     </div>
-                    <div className="text-xs font-semibold text-[#A67812]">
+                    <div className="text-xs font-semibold text-[#A67812] dark:text-[#D4AF37]">
                       {ORDER_STATUS_LABELS[ko.status as OrderStatus]?.[lang] ?? ko.status}
                     </div>
-                    <div className="bg-stone-50 p-3 rounded-lg space-y-1 text-xs">
+                    <div className="bg-stone-50 dark:bg-[#101216] p-3 rounded-lg space-y-1 text-xs">
                       {(ko.items ?? []).map((it) => (
                         <div key={it.id} className="font-semibold">
                           {it.quantity} × {isAr ? it.productNameAr : it.productNameEn}
@@ -1265,7 +1294,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                       ))}
                     </div>
                     {!!ko.notes && (
-                      <div className="text-xs text-amber-800 bg-amber-50 p-2 rounded">
+                      <div className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 p-2 rounded">
                         {t('ملاحظة:', 'Note:')} {ko.notes}
                       </div>
                     )}
@@ -1340,7 +1369,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                   setNewCatNameAr('');
                   await loadMerchantWorkspace();
                 }}
-                className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+                className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
               >
                 <h2 className="text-sm font-bold">{t('إضافة تصنيف قائمة', 'Add Menu Category')}</h2>
                 <div className="flex gap-2">
@@ -1349,9 +1378,9 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     value={newCatNameAr}
                     onChange={(e) => setNewCatNameAr(e.target.value)}
                     placeholder={t('اسم التصنيف', 'Category Name')}
-                    className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                    className="flex-1 px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
                   />
-                  <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-semibold cursor-pointer">
+                  <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-white dark:text-[#101216] text-xs font-semibold cursor-pointer">
                     {t('إضافة', 'Add')}
                   </button>
                 </div>
@@ -1402,7 +1431,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     setErrorMsg((err as Error).message);
                   }
                 }}
-                className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+                className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
               >
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold flex items-center gap-2">
@@ -1425,18 +1454,18 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                   value={productForm.nameAr}
                   onChange={(e) => setProductForm({ ...productForm, nameAr: e.target.value })}
                   placeholder={t('اسم المنتج بالعربية', 'Product Name (AR)')}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
                 />
                 <input
                   value={productForm.nameEn}
                   onChange={(e) => setProductForm({ ...productForm, nameEn: e.target.value })}
                   placeholder={t('اسم المنتج بالإنجليزية', 'Product Name (EN)')}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
                 />
                 <select
                   value={productForm.categoryId}
                   onChange={(e) => setProductForm({ ...productForm, categoryId: e.target.value })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
                 >
                   <option value="">{t('اختر التصنيف (تلقائي)', 'Select Category (Auto)')}</option>
                   {storeData.categories.map((c) => (
@@ -1453,7 +1482,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     value={productForm.price}
                     onChange={(e) => setProductForm({ ...productForm, price: e.target.value })}
                     placeholder={t(`السعر (${currency})`, `Price (${currency})`)}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                   <input
                     type="number"
@@ -1461,7 +1490,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     value={productForm.compareAtPrice}
                     onChange={(e) => setProductForm({ ...productForm, compareAtPrice: e.target.value })}
                     placeholder={t('قبل الخصم', 'Compare Price')}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                   <input
                     required
@@ -1470,27 +1499,27 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     value={productForm.stockQty}
                     onChange={(e) => setProductForm({ ...productForm, stockQty: e.target.value })}
                     placeholder={t('المخزون', 'Stock')}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                 </div>
                 <textarea
                   value={productForm.descriptionAr}
                   onChange={(e) => setProductForm({ ...productForm, descriptionAr: e.target.value })}
                   placeholder={t('وصف المنتج', 'Product description')}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     value={productForm.ingredientsAr}
                     onChange={(e) => setProductForm({ ...productForm, ingredientsAr: e.target.value })}
                     placeholder={t('المكونات', 'Ingredients')}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
                   />
                   <input
                     value={productForm.allergens}
                     onChange={(e) => setProductForm({ ...productForm, allergens: e.target.value })}
                     placeholder={t('مسببات الحساسية', 'Allergens')}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
                   />
                 </div>
 
@@ -1518,21 +1547,21 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 </div>
 
                 {/* Product options / add-ons builder */}
-                <div className="p-3 bg-stone-50 rounded-lg space-y-2 border border-stone-200">
+                <div className="p-3 bg-stone-50 dark:bg-[#101216] rounded-lg space-y-2 border border-stone-200 dark:border-[#2A313C]">
                   <div className="text-xs font-bold">{t('خيارات وإضافات المنتج (الحجم / الإضافات)', 'Product Options & Add-ons')}</div>
                   <div className="grid grid-cols-3 gap-1.5">
                     <input
                       value={optDraft.nameAr}
                       onChange={(e) => setOptDraft({ ...optDraft, nameAr: e.target.value })}
                       placeholder={t('اسم الإضافة', 'Option AR')}
-                      className="px-2 py-1.5 border border-stone-300 rounded text-xs"
+                      className="px-2 py-1.5 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#171B21] rounded text-xs"
                     />
                     <input
                       type="number"
                       value={optDraft.priceDelta}
                       onChange={(e) => setOptDraft({ ...optDraft, priceDelta: e.target.value })}
                       placeholder={t('+ السعر', '+ Price')}
-                      className="px-2 py-1.5 border border-stone-300 rounded text-xs font-mono"
+                      className="px-2 py-1.5 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#171B21] rounded text-xs font-mono"
                     />
                     <button
                       type="button"
@@ -1555,7 +1584,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     </button>
                   </div>
                   {productOptions.map((o) => (
-                    <div key={o.id} className="flex items-center justify-between text-xs bg-white px-2 py-1 rounded border border-stone-200">
+                    <div key={o.id} className="flex items-center justify-between text-xs bg-white dark:bg-[#171B21] px-2 py-1 rounded border border-stone-200 dark:border-[#2A313C]">
                       <span>{o.nameAr} (+{formatMoney(o.priceDelta, lang, currency)})</span>
                       <button
                         type="button"
@@ -1568,7 +1597,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                   ))}
                 </div>
 
-                <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-sm cursor-pointer">
+                <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm cursor-pointer">
                   {editingProductId ? t('تحديث المنتج', 'Update Product') : t('حفظ المنتج في المتجر', 'Save Product')}
                 </button>
               </form>
@@ -1576,15 +1605,28 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
             <div className="lg:col-span-7 space-y-3">
               <h2 className="text-base font-bold">{t('قائمة المنتجات الحالية', 'Current Store Products')}</h2>
+              {storeData.products.length === 0 ? (
+                <div className="p-6 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#D4AF37]/40 space-y-2">
+                  <div className="text-sm font-bold text-[#A67812] dark:text-[#D4AF37]">
+                    {t('ابدأ بإضافة أول صنف لقائمة متجرك', 'Add Your First Menu Item')}
+                  </div>
+                  <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+                    {t(
+                      'أضف الأصناف والأسعار والصور من النموذج المجاور لتظهر مباشرة للعملاء في الموقع وتطبيق العميل وتتمكن من استقبال الطلبات.',
+                      'Create your items, prices, and photos using the form to publish them live to the customer web storefront and mobile app.',
+                    )}
+                  </p>
+                </div>
+              ) : null}
               {storeData.products.map((prod) => (
-                <div key={prod.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between gap-4">
+                <div key={prod.id} className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     {prod.imageUrl ? (
-                      <img src={prod.imageUrl} alt={prod.nameAr} className="w-12 h-12 rounded-lg object-cover border border-stone-200" />
+                      <img src={prod.imageUrl} alt={prod.nameAr} className="w-12 h-12 rounded-lg object-cover border border-stone-200 dark:border-[#2A313C]" />
                     ) : null}
                     <div>
                       <div className="font-bold text-sm">{isAr ? prod.nameAr : prod.nameEn}</div>
-                      <div className="text-xs text-stone-500 font-mono tabular-nums">
+                      <div className="text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
                         {formatMoney(prod.price, lang, currency)} · {t('المخزون', 'Stock')}: {prod.stockQty} ·{' '}
                         {prod.isAvailable ? t('متاح', 'Available') : t('موقوف', 'Hidden')}
                       </div>
@@ -2073,37 +2115,130 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
         {/* REPORTS & FINANCIAL LEDGER TAB */}
         {tab === 'reports' && storeData?.stats && (
-          <div className="p-6 bg-white rounded-xl border border-stone-200 space-y-5">
+          <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-bold">{t('السجل المالي والعمولات والتصدير', 'Merchant Ledger, Payouts & CSV Export')}</h2>
+              <h2 className="text-lg font-bold">{t('السجل المالي والعمولات وطلبات السحب', 'Merchant Ledger, Payouts & CSV Export')}</h2>
               <a
                 href={`/api/merchant/finance?storeId=${storeData.store?.id ?? ''}&format=csv`}
-                className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold"
+                className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold"
               >
                 {t('تصدير كشف الحساب CSV', 'Export CSV Ledger')}
               </a>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
-              <div className="p-4 rounded-lg bg-stone-50 border border-stone-200">
-                <div className="text-xs text-stone-500">{t('إجمالي مبيعات الطلبات المسلمة', 'Delivered Gross Sales')}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+              <div className="p-4 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('إجمالي مبيعات الطلبات المسلمة', 'Delivered Gross Sales')}</div>
                 <div className="text-xl font-bold font-mono tabular-nums mt-1">{formatMoney(storeData.stats.grossSales, lang, currency)}</div>
               </div>
-              <div className="p-4 rounded-lg bg-stone-50 border border-stone-200">
-                <div className="text-xs text-stone-500">{t('عمولة المنصة', 'Platform Commission')}</div>
+              <div className="p-4 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('عمولة المنصة', 'Platform Commission')}</div>
                 <div className="text-xl font-bold font-mono tabular-nums mt-1">{formatMoney(storeData.stats.totalCommission, lang, currency)}</div>
               </div>
-              <div className="p-4 rounded-lg bg-stone-50 border border-stone-200">
-                <div className="text-xs text-stone-500">{t('صافي التاجر المستحق', 'Net Merchant Payout')}</div>
+              <div className="p-4 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C]">
+                <div className="text-xs text-stone-500 dark:text-stone-400">{t('صافي التاجر المكتسب', 'Total Net Merchant Earnings')}</div>
                 <div className="text-xl font-bold font-mono tabular-nums mt-1">{formatMoney(storeData.stats.netEarnings, lang, currency)}</div>
               </div>
+              <div className="p-4 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-[#D4AF37]/50">
+                <div className="text-xs text-stone-600 dark:text-amber-200/80">{t('الرصيد المتاح للسحب الآن', 'Available Balance for Payout')}</div>
+                <div className="text-xl font-bold font-mono tabular-nums mt-1 text-[#A67812] dark:text-[#D4AF37]">{formatMoney(availableBalance, lang, currency)}</div>
+              </div>
             </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (payoutSubmitting) return;
+                setErrorMsg('');
+                setSuccessMsg('');
+                const amountNum = Number(payoutForm.amount);
+                if (!Number.isFinite(amountNum) || amountNum <= 0) {
+                  setErrorMsg(t('يرجى إدخال مبلغ سحب صحيح', 'Please enter a valid payout amount'));
+                  return;
+                }
+                setPayoutSubmitting(true);
+                try {
+                  await apiRequest('/api/merchant/payout-request', {
+                    method: 'POST',
+                    body: {
+                      storeId: storeData.store?.id,
+                      amount: amountNum,
+                      method: payoutForm.method,
+                      accountInfo: payoutForm.accountInfo,
+                    },
+                  });
+                  setPayoutForm({ amount: '', method: 'BANK_TRANSFER', accountInfo: '' });
+                  setSuccessMsg(t('تم إرسال طلب صرف المستحقات للإدارة للمراجعة والاعتماد', 'Payout request sent to Admin for approval'));
+                  pushToast('success', t('تم إرسال طلب السحب للإدارة', 'Payout request submitted'));
+                  await loadMerchantWorkspace();
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                } finally {
+                  setPayoutSubmitting(false);
+                }
+              }}
+              className="p-4 rounded-xl bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+            >
+              <div>
+                <label className="block text-xs font-semibold mb-1">{t(`مبلغ السحب (${currency})`, `Payout Amount (${currency})`)}</label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={payoutForm.amount}
+                  onChange={(e) => setPayoutForm((p) => ({ ...p, amount: e.target.value }))}
+                  placeholder={String(availableBalance || 1000)}
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#171B21] rounded-lg text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">{t('وسيلة الاستلام', 'Method')}</label>
+                <select
+                  value={payoutForm.method}
+                  onChange={(e) => setPayoutForm((p) => ({ ...p, method: e.target.value }))}
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#171B21] rounded-lg text-xs"
+                >
+                  <option value="BANK_TRANSFER">{t('تحويل بنكي / الكريمي', 'Bank / Kuraimi Transfer')}</option>
+                  <option value="WALLET_TRANSFER">{t('حوالة محفظة إلكترونية', 'Wallet Transfer')}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">{t('رقم الحساب أو الجوال', 'Account / Reference')}</label>
+                <input
+                  value={payoutForm.accountInfo}
+                  onChange={(e) => setPayoutForm((p) => ({ ...p, accountInfo: e.target.value }))}
+                  placeholder={t('مثال: 77xxxxxxx أو رقم الحساب', 'Account or phone')}
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#171B21] rounded-lg text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={payoutSubmitting || availableBalance <= 0}
+                className="py-2 px-4 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer disabled:opacity-40"
+              >
+                {payoutSubmitting ? t('جاري الإرسال...', 'Sending...') : t('طلب سحب المستحقات', 'Request Payout')}
+              </button>
+            </form>
+
             {settlements.length > 0 && (
               <div className="space-y-2">
-                <h3 className="text-sm font-bold">{t('التسويات المالية المعتمدة', 'Settlements')}</h3>
+                <h3 className="text-sm font-bold">{t('التسويات المالية وطلبات الصرف', 'Settlements & Payout Requests')}</h3>
                 {settlements.map((st) => (
-                  <div key={st.id} className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex justify-between text-xs">
+                  <div key={st.id} className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] flex justify-between items-center text-xs">
                     <span>#{st.id} · {new Date(st.createdAt).toLocaleDateString()}</span>
-                    <span className="font-mono font-bold">{formatMoney(st.netAmount, lang, currency)} ({st.status})</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold">{formatMoney(st.netPayout ?? st.netAmount ?? 0, lang, currency)}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          st.status === 'PAID'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : st.status === 'REJECTED'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {st.status}
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2115,10 +2250,10 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
       {/* Printable Order Receipt (visible only on print or modal preview) */}
       {printOrder && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 print:static print:bg-white print:p-0">
-          <div className="bg-white rounded-xl p-6 max-w-sm w-full space-y-3 border border-stone-200 print:border-none print:max-w-none">
-            <div className="text-center border-b border-dashed border-stone-300 pb-3">
+          <div className="bg-white dark:bg-[#171B21] rounded-xl p-6 max-w-sm w-full space-y-3 border border-stone-200 dark:border-[#2A313C] print:border-none print:max-w-none print:bg-white print:text-black">
+            <div className="text-center border-b border-dashed border-stone-300 dark:border-[#2A313C] pb-3">
               <div className="font-bold text-base">{storeData?.store?.nameAr}</div>
-              <div className="text-xs text-stone-500">{printOrder.orderNumber}</div>
+              <div className="text-xs text-stone-500 dark:text-stone-400">{printOrder.orderNumber}</div>
               <div className="text-[11px] text-stone-400">{new Date(printOrder.createdAt).toLocaleString()}</div>
             </div>
             <div className="space-y-1 text-xs">
@@ -2129,7 +2264,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 </div>
               ))}
             </div>
-            <div className="border-t border-dashed border-stone-300 pt-2 text-xs space-y-1">
+            <div className="border-t border-dashed border-stone-300 dark:border-[#2A313C] pt-2 text-xs space-y-1">
               <div className="flex justify-between font-bold">
                 <span>{t('الإجمالي', 'Total')}</span>
                 <span className="font-mono">{formatMoney(printOrder.totalAmount, lang, printOrder.currencyCode || currency)}</span>
@@ -2141,14 +2276,14 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="flex-1 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
+                className="flex-1 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer"
               >
                 {t('طباعة الآن', 'Print')}
               </button>
               <button
                 type="button"
                 onClick={() => setPrintOrder(null)}
-                className="px-4 py-2 rounded-lg border border-stone-300 text-xs cursor-pointer"
+                className="px-4 py-2 rounded-lg border border-stone-300 dark:border-[#2A313C] text-xs cursor-pointer"
               >
                 {t('إغلاق', 'Close')}
               </button>

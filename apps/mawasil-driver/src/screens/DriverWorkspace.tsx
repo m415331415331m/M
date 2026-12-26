@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Image,
   Linking,
   Modal,
   Platform,
@@ -25,6 +26,7 @@ import {
   enqueueOfflineAction,
   flushGpsQueue,
   flushOfflineActions,
+  getApiBaseUrl,
   getOfflineQueueCounts,
   invalidateApiCache,
   pingServerHealth,
@@ -176,7 +178,7 @@ export function DriverWorkspace({
   const [chatDraft, setChatDraft] = useState('');
 
   const [editingProfile, setEditingProfile] = useState(false);
-  const [profileForm, setProfileForm] = useState({ fullName: user.fullName, phone: user.phone || '' });
+  const [profileForm, setProfileForm] = useState({ fullName: user.fullName, phone: user.phone || '', avatarUrl: user.avatarUrl || '' });
   const [profileVerifyOpen, setProfileVerifyOpen] = useState(false);
   const [profileVerifyPass, setProfileVerifyPass] = useState('');
 
@@ -229,9 +231,11 @@ export function DriverWorkspace({
     // Non-blocking health & offline queue flush so offers & tasks open immediately
     syncQueuesAndHealth().catch(() => {});
     if (forceFresh) {
-      invalidateApiCache('/api/driver/');
-      invalidateApiCache('/api/notifications');
-      invalidateApiCache('/api/support/');
+      await Promise.all([
+        invalidateApiCache('/api/driver/'),
+        invalidateApiCache('/api/notifications'),
+        invalidateApiCache('/api/support/'),
+      ]);
     }
     const reqOpts = { swr: !forceFresh };
     let offersFailedMsg = '';
@@ -768,7 +772,7 @@ export function DriverWorkspace({
     try {
       const res = await apiRequest<{ user: AuthUser }>('/api/auth/profile', {
         method: 'PATCH',
-        body: { fullName: profileForm.fullName.trim(), phone: profileForm.phone.trim() },
+        body: { fullName: profileForm.fullName.trim(), phone: profileForm.phone.trim(), avatarUrl: profileForm.avatarUrl.trim() },
       });
       if (onUserUpdated) onUserUpdated(res.user);
       setEditingProfile(false);
@@ -1416,11 +1420,15 @@ export function DriverWorkspace({
                         ? { lat: Number(ord.store.lat), lng: Number(ord.store.lng), label: isAr ? ord.store.nameAr : ord.store.nameEn }
                         : null
                     }
-                    dropoff={{
-                      lat: Number.isFinite(ord.deliveryLat) ? ord.deliveryLat : 15.3694,
-                      lng: Number.isFinite(ord.deliveryLng) ? ord.deliveryLng : 44.2066,
-                      label: ord.customer?.fullName || t('العميل', 'Customer'),
-                    }}
+                    dropoff={
+                      Number.isFinite(ord.deliveryLat) && Number.isFinite(ord.deliveryLng) && (ord.deliveryLat !== 0 || ord.deliveryLng !== 0)
+                        ? {
+                            lat: ord.deliveryLat,
+                            lng: ord.deliveryLng,
+                            label: ord.customer?.fullName || t('العميل', 'Customer'),
+                          }
+                        : null
+                    }
                     height={175}
                   />
 
@@ -1490,12 +1498,14 @@ export function DriverWorkspace({
                         <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('خريطة المتجر ↗', 'Store Map ↗')}</Text>
                       </Pressable>
                     ) : null}
-                    <Pressable
-                      onPress={() => openExternalMap(Number.isFinite(ord.deliveryLat) ? ord.deliveryLat : 15.3694, Number.isFinite(ord.deliveryLng) ? ord.deliveryLng : 44.2066, t('موقع العميل', 'Customer'))}
-                      style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}
-                    >
-                      <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('خريطة العميل ↗', 'Dropoff Map ↗')}</Text>
-                    </Pressable>
+                    {Number.isFinite(ord.deliveryLat) && Number.isFinite(ord.deliveryLng) && (ord.deliveryLat !== 0 || ord.deliveryLng !== 0) ? (
+                      <Pressable
+                        onPress={() => openExternalMap(ord.deliveryLat, ord.deliveryLng, t('موقع العميل', 'Customer'))}
+                        style={[styles.secondaryBtn, { backgroundColor: c.obsidian, borderColor: c.borderStrong }]}
+                      >
+                        <Text style={[styles.secondaryBtnText, { color: '#FFFFFF' }]}>{t('خريطة العميل ↗', 'Dropoff Map ↗')}</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       disabled={sendingDelayId === ord.id}
                       onPress={() => openIssueModal(ord, 'TRAFFIC_CONGESTION')}
@@ -1705,13 +1715,19 @@ export function DriverWorkspace({
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.cardTitle, { color: c.ink }]}>{user.fullName}</Text>
                   <Text style={[styles.subText, { color: c.muted }]}>{user.email} · {user.phone}</Text>
+                  {user.avatarUrl ? (
+                    <Image
+                      source={{ uri: user.avatarUrl.startsWith('/') ? `${getApiBaseUrl()}${user.avatarUrl}` : user.avatarUrl }}
+                      style={{ width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: c.gold, marginTop: 6 }}
+                    />
+                  ) : null}
                   <Text style={[styles.earnBadge, { color: c.success, marginTop: 4 }]}>
                     {driver.vehicleType} · {driver.plateNumber} · {driver.verificationStatus}
                   </Text>
                 </View>
                 <Pressable
                   onPress={() => {
-                    setProfileForm({ fullName: user.fullName, phone: user.phone || '' });
+                    setProfileForm({ fullName: user.fullName, phone: user.phone || '', avatarUrl: user.avatarUrl || '' });
                     setEditingProfile((v) => !v);
                   }}
                 >
@@ -1734,6 +1750,14 @@ export function DriverWorkspace({
                     onChangeText={(v) => setProfileForm({ ...profileForm, phone: v })}
                     placeholder={t('رقم الجوال', 'Phone')}
                     placeholderTextColor="#8E94A0"
+                    style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+                  />
+                  <TextInput
+                    value={profileForm.avatarUrl}
+                    onChangeText={(v) => setProfileForm({ ...profileForm, avatarUrl: v })}
+                    placeholder={t('رابط الصورة الشخصية', 'Avatar URL')}
+                    placeholderTextColor="#8E94A0"
+                    autoCapitalize="none"
                     style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                   />
                   <Pressable onPress={saveProfileEdits} style={[styles.goldBtn, { backgroundColor: c.gold }]}>

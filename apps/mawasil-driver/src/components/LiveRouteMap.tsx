@@ -47,11 +47,22 @@ export function LiveRouteMap({
     const pts = [driver, store, dropoff].filter(
       (p): p is RouteMapPoint => Boolean(p && Number.isFinite(p.lat) && Number.isFinite(p.lng)),
     );
-    if (pts.length === 0) return { lat: 15.3547, lng: 44.2066 };
+    if (pts.length === 0) return null;
     const lat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
     const lng = pts.reduce((s, p) => s + p.lng, 0) / pts.length;
     return { lat, lng };
   }, [store, driver, dropoff]);
+
+  if (!center) {
+    return (
+      <View style={[styles.wrapper, { borderColor: theme.borderStrong, backgroundColor: theme.panelAlt, height, alignItems: 'center', justifyContent: 'center', padding: 16 }]}>
+        <Ionicons name="location-outline" size={26} color={theme.muted} />
+        <Text style={{ color: theme.muted, fontSize: 12, fontWeight: '700', marginTop: 6, textAlign: 'center' }}>
+          {isAr ? 'الموقع غير متاح حالياً' : 'Location currently unavailable'}
+        </Text>
+      </View>
+    );
+  }
 
   const tileSize = 256;
   const centerXFrac = lngToXFrac(center.lng, zoom);

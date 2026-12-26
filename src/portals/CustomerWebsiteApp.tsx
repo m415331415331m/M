@@ -320,7 +320,7 @@ export function CustomerWebsiteApp() {
   const [currentJti, setCurrentJti] = useState<string | null>(null);
   const [tickets, setTickets] = useState<SupportTicketDto[]>([]);
 
-  const [profileForm, setProfileForm] = useState({ fullName: '', phone: '' });
+  const [profileForm, setProfileForm] = useState({ fullName: '', phone: '', avatarUrl: '' });
   const [otpPhone, setOtpPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
@@ -503,6 +503,28 @@ export function CustomerWebsiteApp() {
     }
   }, []);
 
+  const resetCustomerSessionState = useCallback(() => {
+    seenNotifIdsRef.current = new Set();
+    hasSeededNotifsRef.current = false;
+    setUser(null);
+    setOrders([]);
+    setFavorites([]);
+    setAddresses([]);
+    setSelectedAddressId('');
+    setWallet(null);
+    setWalletTxs([]);
+    setLoyaltyPoints(0);
+    setNotifications([]);
+    setUserSessions([]);
+    setCurrentJti(null);
+    setTickets([]);
+    setOrderDetail(null);
+    setOrderMessages([]);
+    setProfileForm({ fullName: '', phone: '', avatarUrl: '' });
+    setOtpPhone('');
+    setReorderPreview(null);
+  }, []);
+
   const loadSession = useCallback(async () => {
     try {
       const session = await apiRequest<{
@@ -512,12 +534,11 @@ export function CustomerWebsiteApp() {
       }>('/api/auth/session', { bypassCache: true });
       if (!session.authenticated || !session.user || session.user.roleCode !== 'CUSTOMER') {
         setInMemoryToken(null);
-        setUser(null);
-        setAddresses([]);
+        resetCustomerSessionState();
         return;
       }
       setUser(session.user);
-      setProfileForm({ fullName: session.user.fullName, phone: session.user.phone || '' });
+      setProfileForm({ fullName: session.user.fullName, phone: session.user.phone || '', avatarUrl: session.user.avatarUrl || '' });
       setOtpPhone(session.user.phone || '');
       setAddresses(session.addresses ?? []);
       if (session.addresses?.length && !selectedAddressId) {
@@ -551,10 +572,9 @@ export function CustomerWebsiteApp() {
       }
       if (ticketRes) setTickets(ticketRes.tickets ?? []);
     } catch {
-      setUser(null);
-      setAddresses([]);
+      resetCustomerSessionState();
     }
-  }, [selectedAddressId]);
+  }, [selectedAddressId, resetCustomerSessionState]);
 
   const loadMarketplace = useCallback(async (forceFresh = true) => {
     if (storesCountRef.current === 0) {
@@ -638,6 +658,21 @@ export function CustomerWebsiteApp() {
       });
       setStoreDetail(data);
       setActiveCategoryId('all');
+      setCart((prev) => {
+        if (prev.length === 0 || prev[0].store.id !== data.store.id) return prev;
+        return prev
+          .map((item) => {
+            const latest = data.products.find((p) => p.id === item.product.id);
+            if (!latest || !latest.isAvailable || latest.stockQty <= 0) return null;
+            return {
+              ...item,
+              product: latest,
+              store: data.store,
+              quantity: Math.min(item.quantity, Math.max(1, latest.stockQty)),
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      });
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -744,15 +779,34 @@ export function CustomerWebsiteApp() {
         Number(payload?.userId) === user.id
       ) {
         setInMemoryToken(null);
-        setUser(null);
-        setOrders([]);
-        setNotifications([]);
+        resetCustomerSessionState();
         setBannerError(
           isAr
             ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة. يرجى التواصل مع الدعم الفني.'
             : 'Your account has been suspended by an administrator. Please contact support.',
         );
         return;
+      }
+      if (eventName === 'user:updated' && user && Number(payload?.userId) === user.id && payload?.isActive !== false) {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                fullName: typeof payload.fullName === 'string' && payload.fullName ? payload.fullName : prev.fullName,
+                phone: typeof payload.phone === 'string' ? payload.phone : prev.phone,
+                avatarUrl: typeof payload.avatarUrl === 'string' ? payload.avatarUrl : prev.avatarUrl,
+                preferredLang:
+                  payload.preferredLang === 'ar' || payload.preferredLang === 'en'
+                    ? payload.preferredLang
+                    : prev.preferredLang,
+              }
+            : prev,
+        );
+        setProfileForm((prev) => ({
+          fullName: typeof payload.fullName === 'string' && payload.fullName ? payload.fullName : prev.fullName,
+          phone: typeof payload.phone === 'string' ? payload.phone : prev.phone,
+          avatarUrl: typeof payload.avatarUrl === 'string' ? payload.avatarUrl : prev.avatarUrl,
+        }));
       }
       if (eventName === 'order:delay_alert' || eventName === 'order:delay_alarm') {
         playNotificationChime('alert');
@@ -860,7 +914,7 @@ export function CustomerWebsiteApp() {
       }
     });
     return unsub;
-  }, [user, isAr, view, selectedOrderId, selectedSlug, searchQuery, loadOrderDetail, loadMarketplace, loadStoreDetail, runUnifiedSearch]);
+  }, [user, isAr, view, selectedOrderId, selectedSlug, searchQuery, loadOrderDetail, loadMarketplace, loadStoreDetail, runUnifiedSearch, resetCustomerSessionState]);
 
   useEffect(() => {
     const refreshIfVisible = () => {
@@ -913,9 +967,13 @@ export function CustomerWebsiteApp() {
   }, [cart, couponInput, tipAmount, addresses, selectedAddressId, inlineAddress.lat, inlineAddress.lng]);
 
   const addToCart = (product: ProductDto, store: StoreDto, selectedOptionIds: string[] = [], qty = 1) => {
+    if (!product.isAvailable || Number(product.stockQty) <= 0) {
+      setBannerError(t(`المنتج "${product.nameAr}" غير متوفر حالياً أو نفد مخزونه.`, `"${product.nameEn}" is currently unavailable or out of stock.`));
+      return;
+    }
     const keySig = (arr: string[]) => [...arr].sort().join(',');
     if (cart.length > 0 && cart[0].store.id !== store.id) {
-      setCart([{ product, store, quantity: qty, selectedOptionIds }]);
+      setCart([{ product, store, quantity: Math.min(qty, Math.max(1, Number(product.stockQty) || qty)), selectedOptionIds }]);
       setBannerSuccess(
         t('تم تحديث السلة لمتجر واحد: ', 'Cart switched to single store: ') + (isAr ? store.nameAr : store.nameEn),
       );
@@ -1019,9 +1077,9 @@ export function CustomerWebsiteApp() {
   const handleLogout = async () => {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setInMemoryToken(null);
-    setUser(null);
-    setOrders([]);
-    setFavorites([]);
+    resetCustomerSessionState();
+    setCart([]);
+    setQuoteData(null);
     navigate('/', 'home');
   };
 
@@ -2472,6 +2530,42 @@ export function CustomerWebsiteApp() {
               ))}
             </div>
 
+            {filteredProducts.length === 0 ? (
+              <div className="p-8 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 text-center space-y-3">
+                <div className="w-12 h-12 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-[#D4AF37]/40 mx-auto flex items-center justify-center text-[#C59B27]">
+                  <ShoppingBag className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
+                  {activeCategoryId === 'all'
+                    ? t('لا توجد أصناف منشورة في هذا المتجر حالياً', 'No menu items published in this store yet')
+                    : t('لا توجد أصناف ضمن هذا التصنيف حالياً', 'No items match this category right now')}
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                  {activeCategoryId === 'all'
+                    ? t('يقوم التاجر بتجهيز الأصناف والأسعار الآن، يمكنك استعراض المتاجر الأخرى أو تحديث القائمة بعد قليل.', 'The merchant is still preparing menu items. Browse other open stores or check back shortly.')
+                    : t('اختر تصنيف «جميع الأصناف» لاستعراض بقية قائمة المتجر.', 'Select "All Items" to see the rest of the store menu.')}
+                </p>
+                <div className="pt-1 flex justify-center gap-2">
+                  {activeCategoryId !== 'all' ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveCategoryId('all')}
+                      className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer"
+                    >
+                      {t('عرض جميع الأصناف', 'Show All Items')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/stores', 'stores')}
+                      className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer"
+                    >
+                      {t('تصفح المتاجر المتاحة', 'Browse Stores')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {filteredProducts.map((product) => {
                 const origPrice = Number(product.compareAtPrice || 0);
@@ -2553,6 +2647,7 @@ export function CustomerWebsiteApp() {
                 );
               })}
             </div>
+            )}
           </div>
         )}
 
@@ -3631,15 +3726,28 @@ export function CustomerWebsiteApp() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 space-y-6">
               <div className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h1 className="text-xl font-bold">{user.fullName}</h1>
-                    <p className="text-xs text-stone-500">{user.email} · {user.phone}</p>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {user.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt={user.fullName}
+                        className="w-12 h-12 rounded-full object-cover border border-[#D4AF37] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-[#0D0E11] text-[#D4AF37] font-bold flex items-center justify-center shrink-0">
+                        {user.fullName.trim().charAt(0).toUpperCase() || 'W'}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <h1 className="text-xl font-bold truncate">{user.fullName}</h1>
+                      <p className="text-xs text-stone-500 truncate">{user.email} · {user.phone}</p>
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs font-semibold cursor-pointer shrink-0"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>{t('خروج', 'Sign Out')}</span>
@@ -3650,9 +3758,14 @@ export function CustomerWebsiteApp() {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await apiRequest('/api/auth/profile', { method: 'PATCH', body: profileForm });
-                    await loadSession();
-                    setBannerSuccess(t('تم تحديث الملف الشخصي', 'Profile updated'));
+                    setBannerError('');
+                    try {
+                      await apiRequest('/api/auth/profile', { method: 'PATCH', body: profileForm });
+                      await loadSession();
+                      setBannerSuccess(t('تم تحديث الملف الشخصي', 'Profile updated'));
+                    } catch (err) {
+                      setBannerError((err as Error).message);
+                    }
                   }}
                   className="space-y-2 pt-3 border-t border-stone-100"
                 >
@@ -3669,6 +3782,44 @@ export function CustomerWebsiteApp() {
                     placeholder={t('رقم الهاتف', 'Phone')}
                     className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
                   />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={profileForm.avatarUrl}
+                        onChange={(e) => setProfileForm({ ...profileForm, avatarUrl: e.target.value })}
+                        placeholder={t('رابط الصورة الشخصية أو ارفع صورة', 'Avatar URL or upload image')}
+                        className="flex-1 px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#14171F] text-xs"
+                      />
+                      <label className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-[#14171F] text-xs font-semibold cursor-pointer shrink-0">
+                        {t('رفع صورة', 'Upload Photo')}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const dataBase64 = await new Promise<string>((resolve, reject) => {
+                                const reader = new FileReader();
+                                reader.onload = () => resolve(String(reader.result || ''));
+                                reader.onerror = () => reject(new Error('Failed to read image'));
+                                reader.readAsDataURL(file);
+                              });
+                              const up = await apiRequest<{ fileUrl: string }>('/api/uploads', {
+                                method: 'POST',
+                                body: { filename: file.name, dataBase64, entityType: 'AVATAR' },
+                              });
+                              setProfileForm((prev) => ({ ...prev, avatarUrl: up.fileUrl }));
+                              setBannerSuccess(t('تم رفع الصورة — اضغط حفظ البيانات للاعتماد', 'Photo uploaded — click Save Profile to apply'));
+                            } catch (err) {
+                              setBannerError((err as Error).message);
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
                   <button type="submit" className="w-full py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-semibold cursor-pointer">
                     {t('حفظ البيانات', 'Save Profile')}
                   </button>

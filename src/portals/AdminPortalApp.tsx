@@ -27,7 +27,8 @@ import {
 } from 'lucide-react';
 import { signInWithPopup, GoogleAuthProvider } from '@firebase/auth';
 import { auth as firebaseAuth } from '../lib/firebase';
-import { apiRequest, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
+import { apiRequest, getInMemoryToken, setInMemoryToken, subscribeRealtimeEvents } from '../lib/apiClient';
+import { appendUploadTokenUrl } from '../core/uploadAccess';
 import { playNotificationChime, setSoundMuted } from '../lib/soundAlert';
 import { LiveMap, type MapMarkerPoint } from '../components/LiveMap';
 import { DispatchControlCenter } from '../components/DispatchControlCenter';
@@ -230,7 +231,32 @@ export function AdminPortalApp() {
 
   const [liveOps, setLiveOps] = useState<{
     activeOrders: OrderDto[];
-    onlineDrivers: Array<{ id: number; fullName: string; currentLat: number | null; currentLng: number | null; plateNumber: string; wsConnected?: boolean }>;
+    onlineDrivers: Array<{
+      id: number;
+      fullName: string;
+      currentLat: number | null;
+      currentLng: number | null;
+      lastLocationAt?: string | null;
+      locationAgeMinutes?: number | null;
+      locationStatus?: 'LIVE' | 'STALE' | 'UNAVAILABLE';
+      plateNumber: string;
+      isOnline?: boolean;
+      wsConnected?: boolean;
+    }>;
+    approvedDrivers?: Array<{
+      id: number;
+      fullName: string;
+      phone?: string;
+      currentLat: number | null;
+      currentLng: number | null;
+      lastLocationAt: string | null;
+      locationAgeMinutes: number | null;
+      gpsFresh: boolean;
+      locationStatus: 'LIVE' | 'STALE' | 'UNAVAILABLE';
+      plateNumber: string;
+      isOnline: boolean;
+      wsConnected?: boolean;
+    }>;
     stores: StoreDto[];
     livePresence?: LivePresenceSummaryDto;
   } | null>(null);
@@ -296,6 +322,9 @@ export function AdminPortalApp() {
   >([]);
   const [compNotes, setCompNotes] = useState<Record<number, string>>({});
   const [compSubmittingId, setCompSubmittingId] = useState<number | null>(null);
+  const [settlementActionId, setSettlementActionId] = useState<number | null>(null);
+  const [resetPwBusyId, setResetPwBusyId] = useState<number | null>(null);
+  const [lastResetResult, setLastResetResult] = useState<{ userId: number; email: string; tempPassword: string } | null>(null);
 
   const [settingsForm, setSettingsForm] = useState({
     countryCode: 'YE',
@@ -401,6 +430,16 @@ export function AdminPortalApp() {
       if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
         setInMemoryToken(null);
         setUser(null);
+        setDashboard(null);
+        setLiveOps(null);
+        setCustomersList([]);
+        setKycDocs([]);
+        setFinance(null);
+        setAdminUsers([]);
+        setAdminCoupons([]);
+        setTickets([]);
+        setCompensationClaims([]);
+        setNotifications([]);
         setLoading(false);
         return;
       }
@@ -467,6 +506,14 @@ export function AdminPortalApp() {
 
   useEffect(() => {
     if (!user) return;
+    let wsRefreshTimer: number | null = null;
+    const scheduleAdminRefresh = () => {
+      if (wsRefreshTimer !== null) return;
+      wsRefreshTimer = window.setTimeout(() => {
+        wsRefreshTimer = null;
+        void loadAdminData(false);
+      }, 280);
+    };
     const unsub = subscribeRealtimeEvents((eventName, payload) => {
       if (eventName.startsWith('call:')) return;
       if (eventName === 'notification:read') {
@@ -550,7 +597,7 @@ export function AdminPortalApp() {
               : `${roleLabel} signed in now: ${name || String(payload?.email || '')}`,
           );
         }
-        void loadAdminData(false);
+        scheduleAdminRefresh();
         return;
       }
       if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
@@ -653,9 +700,12 @@ export function AdminPortalApp() {
       } else if (eventName === 'wallet:updated' || eventName === 'settlement:updated' || eventName === 'compensation:updated' || eventName === 'user:updated') {
         // Silent instant reload below syncs wallets, settlements, compensations & accounts
       }
-      void loadAdminData(false);
+      scheduleAdminRefresh();
     });
-    return unsub;
+    return () => {
+      if (wsRefreshTimer !== null) window.clearTimeout(wsRefreshTimer);
+      unsub();
+    };
   }, [user, isAr, loadAdminData, pushToast]);
 
   useEffect(() => {
@@ -990,6 +1040,15 @@ export function AdminPortalApp() {
     setInMemoryToken(null);
     setUser(null);
     setDashboard(null);
+    setLiveOps(null);
+    setCustomersList([]);
+    setKycDocs([]);
+    setFinance(null);
+    setAdminUsers([]);
+    setAdminCoupons([]);
+    setTickets([]);
+    setCompensationClaims([]);
+    setNotifications([]);
   };
 
   if (loading) {
@@ -1155,13 +1214,13 @@ export function AdminPortalApp() {
     liveOps.stores.forEach((st) => {
       liveMapMarkers.push({ id: `store-${st.id}`, lat: st.lat, lng: st.lng, label: isAr ? st.nameAr : st.nameEn, kind: 'branch' });
     });
-    liveOps.onlineDrivers.forEach((d) => {
+    (liveOps.approvedDrivers ?? liveOps.onlineDrivers).forEach((d) => {
       if (d.currentLat !== null && d.currentLng !== null) {
         liveMapMarkers.push({
           id: `drv-${d.id}`,
           lat: d.currentLat,
           lng: d.currentLng,
-          label: `${d.fullName} (${d.plateNumber})`,
+          label: `${d.fullName} (${d.isOnline ? (isAr ? 'متصل' : 'Online') : (isAr ? 'غير متصل' : 'Offline')})`,
           kind: 'courier',
         });
       }
@@ -1473,21 +1532,57 @@ export function AdminPortalApp() {
               </div>
             </div>
             {renderLivePresenceBoard(liveOps.livePresence)}
-            {liveOps.onlineDrivers.length > 0 && (
-              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-2">
-                <div className="text-xs font-bold">{t('قائمة المندوبين في الميدان وحالة الاتصال الفعلي', 'Field Drivers & Real Socket Status')}</div>
+            {(liveOps.approvedDrivers ?? liveOps.onlineDrivers).length > 0 && (
+              <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold">
+                    {t('المندوبون المعتمدون (المتصلون وغير المتصلين) وحالة GPS الفعلي', 'Approved Drivers (Online & Offline) & Real GPS Telemetry')}
+                  </div>
+                  <div className="text-[11px] text-stone-500">
+                    {t(
+                      `متصل: ${liveOps.onlineDrivers.length} · غير متصل: ${(liveOps.approvedDrivers ?? liveOps.onlineDrivers).filter((d) => !d.isOnline).length}`,
+                      `Online: ${liveOps.onlineDrivers.length} · Offline: ${(liveOps.approvedDrivers ?? liveOps.onlineDrivers).filter((d) => !d.isOnline).length}`,
+                    )}
+                  </div>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
-                  {liveOps.onlineDrivers.map((d) => (
-                    <div key={d.id} className="p-3 rounded-lg border border-stone-200 dark:border-[#2A313C] flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-semibold truncate">{d.fullName}</div>
-                        <div className="font-mono text-[11px] text-stone-500 truncate">{d.plateNumber || `#${d.id}`}</div>
+                  {(liveOps.approvedDrivers ?? liveOps.onlineDrivers).map((d) => {
+                    const hasGps = d.currentLat !== null && d.currentLng !== null;
+                    return (
+                      <div key={d.id} className="p-3 rounded-lg border border-stone-200 dark:border-[#2A313C] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{d.fullName}</div>
+                            <div className="font-mono text-[11px] text-stone-500 truncate">{d.plateNumber || `#${d.id}`}</div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className={`px-2 py-0.5 rounded font-semibold ${d.isOnline ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-700'}`}>
+                              {d.isOnline ? t('متصل', 'Online') : t('غير متصل', 'Offline')}
+                            </span>
+                            {d.isOnline && (
+                              <span className={`px-2 py-0.5 rounded font-semibold ${d.wsConnected ? 'bg-amber-100 text-amber-800' : 'bg-stone-100 text-stone-600'}`}>
+                                {d.wsConnected ? 'WS' : 'HTTP'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-stone-600 dark:text-stone-300 flex items-center justify-between gap-2">
+                          {hasGps ? (
+                            <span className="font-mono" dir="ltr">
+                              {d.currentLat!.toFixed(5)}, {d.currentLng!.toFixed(5)}
+                            </span>
+                          ) : (
+                            <span className="text-rose-600 font-semibold">{t('الموقع غير متاح', 'Location unavailable')}</span>
+                          )}
+                          <span className="text-stone-500">
+                            {d.lastLocationAt
+                              ? `${t('آخر تحديث:', 'Updated:')} ${new Date(d.lastLocationAt).toLocaleTimeString()}`
+                              : t('لا يوجد تحديث موقع', 'No GPS update')}
+                          </span>
+                        </div>
                       </div>
-                      <span className={`shrink-0 px-2 py-0.5 rounded font-semibold ${d.wsConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                        {d.wsConnected ? t('WS متصل', 'WS Live') : t('GPS فقط', 'GPS Only')}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2237,7 +2332,7 @@ export function AdminPortalApp() {
                 });
                 await loadAdminData();
               }}
-              className="lg:col-span-5 p-5 bg-white rounded-xl border border-stone-200 space-y-3 h-fit"
+              className="lg:col-span-5 p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 h-fit"
             >
               <h2 className="text-base font-bold">{t('إضافة مدينة / منطقة توصيل', 'Add City / Delivery Zone')}</h2>
               <input
@@ -2245,20 +2340,20 @@ export function AdminPortalApp() {
                 value={newZone.nameAr}
                 onChange={(e) => setNewZone({ ...newZone, nameAr: e.target.value })}
                 placeholder={t('اسم المنطقة (عربي)', 'Zone Name (AR)')}
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
               />
               <input
                 value={newZone.nameEn}
                 onChange={(e) => setNewZone({ ...newZone, nameEn: e.target.value })}
                 placeholder={t('اسم المنطقة (إنجليزي)', 'Zone Name (EN)')}
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
               />
               <input
                 required
                 value={newZone.city}
                 onChange={(e) => setNewZone({ ...newZone, city: e.target.value })}
                 placeholder={t('المدينة', 'City')}
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
               />
               <div className="grid grid-cols-2 gap-2">
                 <input
@@ -2266,14 +2361,14 @@ export function AdminPortalApp() {
                   value={newZone.centerLat}
                   onChange={(e) => setNewZone({ ...newZone, centerLat: e.target.value })}
                   placeholder="Lat"
-                  className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono"
                 />
                 <input
                   required
                   value={newZone.centerLng}
                   onChange={(e) => setNewZone({ ...newZone, centerLng: e.target.value })}
                   placeholder="Lng"
-                  className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -2282,14 +2377,14 @@ export function AdminPortalApp() {
                   value={newZone.baseFee}
                   onChange={(e) => setNewZone({ ...newZone, baseFee: e.target.value })}
                   placeholder={t(`الرسوم الأساسية (${currency})`, `Base Fee (${currency})`)}
-                  className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono"
                 />
                 <input
                   type="number"
                   value={newZone.perKmFee}
                   onChange={(e) => setNewZone({ ...newZone, perKmFee: e.target.value })}
                   placeholder={t(`لكل كم (${currency})`, `Per KM (${currency})`)}
-                  className="px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono"
                 />
               </div>
               <LiveMap
@@ -2308,17 +2403,17 @@ export function AdminPortalApp() {
                 interactivePick
                 onPickLocation={(lat, lng) => setNewZone((prev) => ({ ...prev, centerLat: String(lat), centerLng: String(lng) }))}
               />
-              <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold text-xs cursor-pointer">
+              <button type="submit" className="w-full py-2.5 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-xs cursor-pointer">
                 {t('حفظ المنطقة', 'Create Zone')}
               </button>
             </form>
 
             <div className="lg:col-span-7 space-y-3">
               {dashboard.zones.map((z) => (
-                <div key={z.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-sm">
+                <div key={z.id} className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] flex items-center justify-between text-sm">
                   <div>
                     <div className="font-bold">{isAr ? z.nameAr : z.nameEn}</div>
-                    <div className="text-xs text-stone-500 font-mono">
+                    <div className="text-xs text-stone-500 dark:text-stone-400 font-mono">
                       {z.city} · {z.radiusKm} km · Base {formatMoney(z.baseFee, lang, z.currencyCode || currency)}
                     </div>
                   </div>
@@ -2332,7 +2427,7 @@ export function AdminPortalApp() {
                         });
                         await loadAdminData();
                       }}
-                      className="px-2.5 py-1 rounded border border-stone-300 cursor-pointer"
+                      className="px-2.5 py-1 rounded border border-stone-300 dark:border-[#2A313C] cursor-pointer"
                     >
                       {z.isActive ? t('تعطيل', 'Disable') : t('تفعيل', 'Enable')}
                     </button>
@@ -2342,7 +2437,7 @@ export function AdminPortalApp() {
                         await apiRequest(`/api/admin/zones/${z.id}`, { method: 'DELETE' });
                         await loadAdminData();
                       }}
-                      className="px-2.5 py-1 rounded border border-red-300 text-red-700 cursor-pointer"
+                      className="px-2.5 py-1 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 cursor-pointer"
                     >
                       {t('حذف', 'Delete')}
                     </button>
@@ -2371,13 +2466,13 @@ export function AdminPortalApp() {
                   setSuccessMsg(t('تم تسجيل التسوية المالية', 'Settlement recorded'));
                   await loadAdminData();
                 }}
-                className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+                className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
               >
                 <h2 className="text-base font-bold">{t('إنشاء تسوية مالية (تاجر أو مندوب)', 'Record Merchant / Driver Settlement')}</h2>
                 <select
                   value={settlementForm.entityType}
                   onChange={(e) => setSettlementForm({ ...settlementForm, entityType: e.target.value, entityId: '' })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
                 >
                   <option value="MERCHANT">{t('تسوية لتاجر', 'Merchant Settlement')}</option>
                   <option value="DRIVER">{t('تسوية لمندوب', 'Driver Settlement')}</option>
@@ -2386,7 +2481,7 @@ export function AdminPortalApp() {
                   required
                   value={settlementForm.entityId}
                   onChange={(e) => setSettlementForm({ ...settlementForm, entityId: e.target.value })}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
                 >
                   <option value="">{t('اختر المستفيد', 'Select Account')}</option>
                   {settlementForm.entityType === 'MERCHANT'
@@ -2408,7 +2503,7 @@ export function AdminPortalApp() {
                     value={settlementForm.totalGross}
                     onChange={(e) => setSettlementForm({ ...settlementForm, totalGross: e.target.value })}
                     placeholder={t(`الإجمالي (${currency})`, `Gross (${currency})`)}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                   <input
                     required
@@ -2416,10 +2511,10 @@ export function AdminPortalApp() {
                     value={settlementForm.totalCommission}
                     onChange={(e) => setSettlementForm({ ...settlementForm, totalCommission: e.target.value })}
                     placeholder={t(`العمولة (${currency})`, `Commission (${currency})`)}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                 </div>
-                <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+                <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer">
                   {t('اعتماد الصرف', 'Issue Settlement')}
                 </button>
               </form>
@@ -2432,7 +2527,7 @@ export function AdminPortalApp() {
                   setSuccessMsg(t('تمت معالجة الاسترداد', 'Refund processed'));
                   await loadAdminData();
                 }}
-                className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+                className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
               >
                 <h2 className="text-base font-bold">{t('استرداد مالي لطلب', 'Issue Order Refund')}</h2>
                 <div className="grid grid-cols-2 gap-2">
@@ -2442,7 +2537,7 @@ export function AdminPortalApp() {
                     value={refundForm.orderId}
                     onChange={(e) => setRefundForm({ ...refundForm, orderId: e.target.value })}
                     placeholder="Order ID"
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                   <input
                     required
@@ -2450,7 +2545,7 @@ export function AdminPortalApp() {
                     value={refundForm.amount}
                     onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })}
                     placeholder={t(`المبلغ (${currency})`, `Amount (${currency})`)}
-                    className="px-3 py-2 border border-stone-300 rounded-lg text-sm font-mono"
+                    className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm font-mono"
                   />
                 </div>
                 <input
@@ -2458,22 +2553,83 @@ export function AdminPortalApp() {
                   value={refundForm.reason}
                   onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })}
                   placeholder={t('سبب الاسترداد', 'Reason')}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-sm"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-sm"
                 />
-                <button type="submit" className="px-4 py-2 rounded-lg border border-red-300 text-red-700 text-xs font-bold cursor-pointer">
+                <button type="submit" className="px-4 py-2 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 text-xs font-bold cursor-pointer">
                   {t('تنفيذ الاسترداد', 'Process Refund')}
                 </button>
               </form>
             </div>
 
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-2 text-xs">
-              <h3 className="text-sm font-bold">{t('سجل التسويات والعمولات', 'Recent Settlements')}</h3>
+            <div className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-2 text-xs">
+              <h3 className="text-sm font-bold">{t('سجل التسويات وطلبات السحب', 'Settlements & Payout Requests')}</h3>
               {finance.settlements.map((s) => (
-                <div key={s.id} className="flex justify-between py-2 border-b border-stone-100">
-                  <span>
-                    {s.entityType} #{s.entityId} · {s.status}
-                  </span>
-                  <span className="font-mono font-bold">{formatMoney(s.netPayout, lang, currency)}</span>
+                <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-b border-stone-100 dark:border-[#2A313C]">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold">#{s.id} · {s.entityType} #{s.entityId}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        s.status === 'PAID'
+                          ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300'
+                          : s.status === 'REJECTED'
+                            ? 'bg-red-100 dark:bg-red-950/50 text-red-800 dark:text-red-300'
+                            : 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {s.status}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold">{formatMoney(s.netPayout, lang, currency)}</span>
+                    {s.status === 'PENDING' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={settlementActionId === s.id}
+                          onClick={async () => {
+                            setSettlementActionId(s.id);
+                            try {
+                              await apiRequest(`/api/admin/finance/settlements/${s.id}`, {
+                                method: 'PATCH',
+                                body: { status: 'PAID' },
+                              });
+                              pushToast('success', t(`تم اعتماد وصرف التسوية #${s.id}`, `Settlement #${s.id} marked PAID`));
+                              await loadAdminData(false);
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            } finally {
+                              setSettlementActionId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {t('اعتماد وصرف', 'Approve & Pay')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={settlementActionId === s.id}
+                          onClick={async () => {
+                            setSettlementActionId(s.id);
+                            try {
+                              await apiRequest(`/api/admin/finance/settlements/${s.id}`, {
+                                method: 'PATCH',
+                                body: { status: 'REJECTED' },
+                              });
+                              pushToast('info', t(`تم رفض طلب التسوية #${s.id}`, `Settlement #${s.id} rejected`));
+                              await loadAdminData(false);
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            } finally {
+                              setSettlementActionId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {t('رفض', 'Reject')}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -2482,7 +2638,7 @@ export function AdminPortalApp() {
 
         {/* COUPONS */}
         {tab === 'coupons' && (
-          <div className="max-w-2xl p-5 bg-white rounded-xl border border-stone-200 space-y-4">
+          <div className="max-w-2xl p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-4">
             <h2 className="text-base font-bold">{t('كوبونات المنصة العامة', 'Platform-wide Coupons')}</h2>
             <form
               onSubmit={async (e) => {
@@ -2498,12 +2654,12 @@ export function AdminPortalApp() {
                 value={newCoupon.code}
                 onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value })}
                 placeholder="YEMEN20"
-                className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono uppercase"
+                className="flex-1 px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono uppercase"
               />
               <select
                 value={newCoupon.discountType}
                 onChange={(e) => setNewCoupon({ ...newCoupon, discountType: e.target.value })}
-                className="px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
               >
                 <option value="PERCENT">%</option>
                 <option value="FIXED">{currency}</option>
@@ -2513,15 +2669,15 @@ export function AdminPortalApp() {
                 type="number"
                 value={newCoupon.discountValue}
                 onChange={(e) => setNewCoupon({ ...newCoupon, discountValue: e.target.value })}
-                className="w-24 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono"
+                className="w-24 px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono"
               />
-              <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] text-white text-xs font-bold cursor-pointer">
+              <button type="submit" className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-white dark:text-[#101216] text-xs font-bold cursor-pointer">
                 {t('إضافة', 'Add')}
               </button>
             </form>
             <div className="space-y-2 text-xs">
               {adminCoupons.map((c) => (
-                <div key={c.id} className="p-2.5 rounded bg-stone-50 flex justify-between">
+                <div key={c.id} className="p-2.5 rounded bg-stone-50 dark:bg-[#101216] flex justify-between">
                   <span className="font-mono font-bold">{c.code}</span>
                   <span>
                     {c.discountValue} {c.discountType === 'PERCENT' ? '%' : currency} · Used {c.usedCount}
@@ -2542,24 +2698,24 @@ export function AdminPortalApp() {
               </span>
             </div>
             {compensationClaims.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-600">
+              <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-600 dark:text-stone-400">
                 {t('لا توجد طلبات تعويض حالياً.', 'No compensation claims submitted yet.')}
               </div>
             ) : (
               compensationClaims.map((cl) => (
-                <div key={cl.id} className="p-5 bg-white rounded-xl border border-stone-200 space-y-3 text-xs">
+                <div key={cl.id} className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 text-xs">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <div className="font-bold text-sm text-[#141519]">
+                      <div className="font-bold text-sm text-[#141519] dark:text-[#FAF9F7]">
                         #{cl.id} · {cl.orderNumber || `#${cl.orderId}`}
                       </div>
-                      <div className="text-stone-500 mt-0.5">
+                      <div className="text-stone-500 dark:text-stone-400 mt-0.5">
                         {cl.customerName || cl.customerEmail} · {cl.customerEmail}
                         {cl.customerPhone ? ` · ${cl.customerPhone}` : ''}
                       </div>
-                      <div className="text-stone-600 mt-1">
+                      <div className="text-stone-600 dark:text-stone-300 mt-1">
                         {t('مدة التأخر:', 'Late by:')} <strong>{cl.lateMinutes}</strong> {t('دقيقة', 'min')} ·{' '}
-                        {t('المبلغ المطلوب:', 'Requested:')} <strong className="text-[#A67812]">{formatMoney(cl.requestedAmount, lang, cl.currencyCode)}</strong>
+                        {t('المبلغ المطلوب:', 'Requested:')} <strong className="text-[#A67812] dark:text-[#D4AF37]">{formatMoney(cl.requestedAmount, lang, cl.currencyCode)}</strong>
                       </div>
                     </div>
                     <span
@@ -2579,12 +2735,12 @@ export function AdminPortalApp() {
                     </span>
                   </div>
                   {cl.reason && (
-                    <div className="bg-stone-50 p-3 rounded-lg text-stone-700 border border-stone-100">
+                    <div className="bg-stone-50 dark:bg-[#101216] p-3 rounded-lg text-stone-700 dark:text-stone-200 border border-stone-100 dark:border-[#2A313C]">
                       <strong>{t('سبب الطلب:', 'Reason:')}</strong> {cl.reason}
                     </div>
                   )}
                   {cl.adminNote && cl.status !== 'PENDING' && (
-                    <div className="bg-emerald-50 p-3 rounded-lg text-emerald-900 border border-emerald-200">
+                    <div className="bg-emerald-50 dark:bg-emerald-950/30 p-3 rounded-lg text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800">
                       <strong>{t('قرار الإدارة:', 'Admin Decision:')}</strong> {cl.adminNote}
                     </div>
                   )}
@@ -2594,7 +2750,7 @@ export function AdminPortalApp() {
                         value={compNotes[cl.id] ?? ''}
                         onChange={(e) => setCompNotes((prev) => ({ ...prev, [cl.id]: e.target.value }))}
                         placeholder={t('ملاحظة الإدارة للعميل (اختياري)...', 'Optional admin note for customer...')}
-                        className="flex-1 px-3 py-2 border border-stone-300 rounded-lg"
+                        className="flex-1 px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                       />
                       <button
                         type="button"
@@ -2636,7 +2792,7 @@ export function AdminPortalApp() {
                             setCompSubmittingId(null);
                           }
                         }}
-                        className="px-4 py-2 rounded-lg border border-red-300 text-red-700 font-bold cursor-pointer disabled:opacity-50"
+                        className="px-4 py-2 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 font-bold cursor-pointer disabled:opacity-50"
                       >
                         {t('رفض', 'Reject')}
                       </button>
@@ -2653,7 +2809,7 @@ export function AdminPortalApp() {
           <div className="space-y-4">
             <h1 className="text-xl font-bold">{t('تذاكر الدعم الفني والشكاوى والردود', 'Dedicated Support Tickets & Replies')}</h1>
             {tickets.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+              <div className="p-6 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-500 dark:text-stone-400">
                 {t('لا توجد تذاكر دعم مفتوحة حالياً.', 'No support tickets yet.')}
               </div>
             ) : (
@@ -2665,7 +2821,7 @@ export function AdminPortalApp() {
                 const candidatePhoto = rawPhoto || (match?.[1] && !match[1].includes('..') ? match[1] : null);
                 const photoUrl =
                   candidatePhoto && (/^\/api\/uploads\/[^/\s]+$/.test(candidatePhoto) || /^https?:\/\//i.test(candidatePhoto))
-                    ? candidatePhoto
+                    ? appendUploadTokenUrl(candidatePhoto, getInMemoryToken())
                     : null;
                 const cleanMessage = String(tk.message || '').replace(/\n?\[صورة مرفقة\]:\s*(\/api\/uploads\/[^\s]+|https?:\/\/[^\s]+)/g, '').trim();
                 return (
@@ -2673,7 +2829,7 @@ export function AdminPortalApp() {
                   <div className="flex flex-wrap justify-between gap-2">
                     <div>
                       <div className="font-bold text-sm">#{tk.id} · {tk.subject}</div>
-                      <div className="text-stone-500">
+                      <div className="text-stone-500 dark:text-stone-400">
                         {tk.contactName} ({tk.contactEmail}) · {tk.priority} · <strong>{tk.status}</strong>
                       </div>
                     </div>
@@ -2702,7 +2858,7 @@ export function AdminPortalApp() {
                     </div>
                   )}
                   {tk.adminReply && (
-                    <div className="text-emerald-900 bg-emerald-50 p-3 rounded-lg border border-emerald-200">
+                    <div className="text-emerald-900 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/30 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800">
                       <strong>{t('الرد الإداري:', 'Admin Reply:')}</strong> {tk.adminReply}
                     </div>
                   )}
@@ -2711,7 +2867,7 @@ export function AdminPortalApp() {
                       value={ticketReply[tk.id] ?? ''}
                       onChange={(e) => setTicketReply({ ...ticketReply, [tk.id]: e.target.value })}
                       placeholder={t('اكتب رد الإدارة للعميل أو التاجر...', 'Write official reply...')}
-                      className="flex-1 px-3 py-2 border border-stone-300 rounded-lg"
+                      className="flex-1 px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                     />
                     <button
                       type="button"
@@ -2725,7 +2881,7 @@ export function AdminPortalApp() {
                         setSuccessMsg(t('تم إرسال الرد وإغلاق التذكرة', 'Reply sent'));
                         await loadAdminData();
                       }}
-                      className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] font-bold cursor-pointer"
+                      className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold cursor-pointer"
                     >
                       {t('إرسال الرد وحل التذكرة', 'Reply & Resolve')}
                     </button>
@@ -2740,11 +2896,30 @@ export function AdminPortalApp() {
         {/* USERS & AUDIT LOGS */}
         {tab === 'users' && dashboard && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-3">
+            <div className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3">
               <h2 className="text-base font-bold">{t('الحسابات والصلاحيات', 'Accounts & RBAC')}</h2>
+              {lastResetResult && (
+                <div className="p-3 rounded-lg border border-[#D4AF37] bg-amber-50/70 dark:bg-amber-950/30 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-amber-950 dark:text-amber-200">
+                      {t('كلمة المرور المؤقتة لحساب', 'Temporary Password for')} ({lastResetResult.email})
+                    </div>
+                    <code className="inline-block mt-1 px-2 py-0.5 rounded bg-white dark:bg-[#101216] border border-amber-300 dark:border-amber-700 font-mono font-bold text-sm">
+                      {lastResetResult.tempPassword}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastResetResult(null)}
+                    className="px-2.5 py-1 rounded border border-stone-300 dark:border-[#2A313C] text-[11px] cursor-pointer"
+                  >
+                    {t('إغلاق', 'Dismiss')}
+                  </button>
+                </div>
+              )}
               <div className="space-y-2 text-xs">
                 {adminUsers.map((u) => (
-                  <div key={u.id} className="p-3 rounded-lg border border-stone-100 dark:border-[#2A313C] flex items-center justify-between gap-2">
+                  <div key={u.id} className="p-3 rounded-lg border border-stone-100 dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-bold flex flex-wrap items-center gap-1.5">
                         <span>{u.fullName}</span>
@@ -2759,29 +2934,56 @@ export function AdminPortalApp() {
                           </span>
                         ) : null}
                       </div>
-                      <div className="text-stone-500 truncate">
+                      <div className="text-stone-500 dark:text-stone-400 truncate">
                         {u.email} · {u.roleCode}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleUserActive(u.id, !u.isActive, u.fullName || u.email)}
-                      className={`shrink-0 px-3 py-1 rounded text-white font-bold cursor-pointer ${u.isActive ? 'bg-red-600 hover:bg-red-700' : 'bg-emerald-700 hover:bg-emerald-800'}`}
-                    >
-                      {u.isActive ? t('إيقاف مؤقت', 'Suspend') : t('تفعيل', 'Activate')}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={resetPwBusyId === u.id || (u.roleCode === 'SUPER_ADMIN' && user?.roleCode !== 'SUPER_ADMIN')}
+                        onClick={async () => {
+                          setResetPwBusyId(u.id);
+                          try {
+                            const res = await apiRequest<{ temporaryPassword?: string }>(`/api/admin/users/${u.id}/reset-password`, {
+                              method: 'POST',
+                              body: {},
+                            });
+                            if (res.temporaryPassword) {
+                              setLastResetResult({ userId: u.id, email: u.email, tempPassword: res.temporaryPassword });
+                            }
+                            pushToast('success', t(`تم تعيين كلمة مرور مؤقتة للحساب ${u.email}`, `Temporary password issued for ${u.email}`));
+                            await loadAdminData(false);
+                          } catch (err) {
+                            pushToast('error', (err as Error).message);
+                          } finally {
+                            setResetPwBusyId(null);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded border border-amber-400 dark:border-[#D4AF37]/60 text-amber-900 dark:text-[#D4AF37] font-bold cursor-pointer disabled:opacity-40"
+                      >
+                        {resetPwBusyId === u.id ? '...' : t('تعيين كلمة مرور', 'Reset Password')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleUserActive(u.id, !u.isActive, u.fullName || u.email)}
+                        className={`shrink-0 px-3 py-1 rounded text-white font-bold cursor-pointer ${u.isActive ? 'bg-red-600 hover:bg-red-700' : 'bg-emerald-700 hover:bg-emerald-800'}`}
+                      >
+                        {u.isActive ? t('إيقاف مؤقت', 'Suspend') : t('تفعيل', 'Activate')}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-3">
+            <div className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3">
               <h2 className="text-base font-bold">{t('سجل التدقيق الأمني والعمليات', 'Sensitive Audit Logs')}</h2>
               <div className="space-y-2 text-xs font-mono">
                 {dashboard.auditLogs.map((log) => (
-                  <div key={log.id} className="p-2.5 rounded bg-stone-50 border border-stone-100">
+                  <div key={log.id} className="p-2.5 rounded bg-stone-50 dark:bg-[#101216] border border-stone-100 dark:border-[#2A313C]">
                     <div className="font-bold">{log.action}</div>
-                    <div className="text-stone-500">
+                    <div className="text-stone-500 dark:text-stone-400">
                       {log.entityType} #{log.entityId} · {new Date(log.createdAt).toLocaleString()}
                     </div>
                   </div>

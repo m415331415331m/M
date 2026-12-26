@@ -25,6 +25,7 @@ import {
 import { requireAuth, requireRole, type AuthRequest } from '../middleware/auth.ts';
 import { sweepExpiredOffersAndCascade } from './dispatchService.ts';
 import { wsHub } from './wsHub.ts';
+import { resolveRuntimeEnvironment } from '../core/runtimeEnv.ts';
 
 export function registerSysAdminRoutes(router: express.Router) {
   const onlySysAdmin = [requireAuth, requireRole('SUPER_ADMIN')] as const;
@@ -75,6 +76,7 @@ export function registerSysAdminRoutes(router: express.Router) {
 
     const mem = process.memoryUsage();
     res.json({
+      environment: resolveRuntimeEnvironment(),
       server: {
         nodeVersion: process.version,
         platform: process.platform,

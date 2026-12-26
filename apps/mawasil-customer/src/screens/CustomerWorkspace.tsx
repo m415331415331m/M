@@ -24,6 +24,7 @@ import {
   apiRequest,
   enqueueOfflineAction,
   flushOfflineQueue,
+  getApiBaseUrl,
   getOfflineQueueCount,
   invalidateApiCache,
   pingServerHealth,
@@ -252,7 +253,7 @@ export function CustomerWorkspace({
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [addrFormVisible, setAddrFormVisible] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
-  const [profileForm, setProfileForm] = useState({ fullName: user?.fullName || '', phone: user?.phone || '' });
+  const [profileForm, setProfileForm] = useState({ fullName: user?.fullName || '', phone: user?.phone || '', avatarUrl: user?.avatarUrl || '' });
   const [ticketForm, setTicketForm] = useState<{ subject: string; message: string; category: string; orderId?: number | null }>({
     subject: '',
     message: '',
@@ -308,19 +309,26 @@ export function CustomerWorkspace({
   const loadCustomerData = useCallback(async (forceFresh = false) => {
     if (!user) {
       setAddresses([]);
+      setSelectedAddressId(null);
       setFavorites([]);
       setOrders([]);
       setOrdersNetworkError('');
       setWallet(null);
       setWalletTxs([]);
+      setLoyalty(null);
+      setSessionsList([]);
+      setBioAvail(null);
+      setActiveOrderModal(null);
       setTickets([]);
       setNotifications([]);
       return;
     }
     if (forceFresh) {
-      invalidateApiCache('/api/customer/');
-      invalidateApiCache('/api/notifications');
-      invalidateApiCache('/api/support/');
+      await Promise.all([
+        invalidateApiCache('/api/customer/'),
+        invalidateApiCache('/api/notifications'),
+        invalidateApiCache('/api/support/'),
+      ]);
     }
     const reqOpts = { swr: !forceFresh };
     let ordersFailedMsg = '';
@@ -641,7 +649,7 @@ export function CustomerWorkspace({
       setBannerSuccess(
         res.isFavorite ? t('تمت إضافة المتجر إلى المفضلة', 'Store added to Favorites') : t('تمت الإزالة من المفضلة', 'Removed from Favorites'),
       );
-      await loadCustomerData();
+      await loadCustomerData(true);
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -655,6 +663,10 @@ export function CustomerWorkspace({
     itemNote?: string,
   ) => {
     setBannerError('');
+    if (!product.isAvailable || Number(product.stockQty) <= 0) {
+      setBannerError(t(`المنتج "${product.nameAr}" غير متوفر حالياً أو نفد مخزونه.`, `"${product.nameEn}" is currently unavailable or out of stock.`));
+      return;
+    }
     const qty = Math.max(1, qtyToAdd);
     setCart((prev) => {
       if (prev.length > 0 && prev[0].store.id !== store.id) {
@@ -831,7 +843,7 @@ export function CustomerWorkspace({
     try {
       const res = await apiRequest<{ user: AuthUser }>('/api/auth/profile', {
         method: 'PATCH',
-        body: { fullName: profileForm.fullName.trim(), phone: profileForm.phone.trim() },
+        body: { fullName: profileForm.fullName.trim(), phone: profileForm.phone.trim(), avatarUrl: profileForm.avatarUrl.trim() },
       });
       onAuthenticated(res.user);
       setEditingProfile(false);
@@ -995,7 +1007,7 @@ export function CustomerWorkspace({
       setBannerSuccess(
         t(`تم تأكيد الطلب #${res.order.orderNumber} بنجاح!`, `Order #${res.order.orderNumber} confirmed!`),
       );
-      await loadCustomerData();
+      await loadCustomerData(true);
       setTab('orders');
     } catch (err) {
       if (err instanceof ApiError && (err.code === 'OFFLINE' || err.code === 'TIMEOUT')) {
@@ -1041,7 +1053,7 @@ export function CustomerWorkspace({
       await apiRequest(`/api/customer/orders/${orderId}/cancel`, { method: 'POST' });
       setBannerSuccess(t('تم إلغاء الطلب واسترداد المبلغ إذا كان مدفوعاً من المحفظة.', 'Order cancelled cleanly.'));
       setActiveOrderModal(null);
-      await loadCustomerData();
+      await loadCustomerData(true);
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -1062,7 +1074,7 @@ export function CustomerWorkspace({
             `Compensation claim (${formatYER(res.compensationAmount, lang)}) submitted for admin review.`,
           ),
       );
-      await loadCustomerData();
+      await loadCustomerData(true);
       setActiveOrderModal((prev) =>
         prev && prev.id === orderId && prev.onTimeGuarantee
           ? { ...prev, onTimeGuarantee: { ...prev.onTimeGuarantee, claimStatus: 'PENDING' } }
@@ -1120,7 +1132,7 @@ export function CustomerWorkspace({
       }
       setTicketForm({ subject: '', message: '', category: 'GENERAL', orderId: null });
       setBannerSuccess(t('تم إرسال تذكرة الدعم الفني بنجاح وسيرد الفريق المختص قريباً.', 'Support ticket submitted successfully.'));
-      await loadCustomerData();
+      await loadCustomerData(true);
       return true;
     } catch (err) {
       setBannerError((err as Error).message || t('تعذر إرسال التذكرة، تحقق من الاتصال بالإنترنت.', 'Failed to submit ticket. Please check your connection.'));
@@ -2230,14 +2242,22 @@ export function CustomerWorkspace({
               <View style={styles.listGap}>
                 <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
                   <View style={styles.orderHeader}>
-                    <View>
-                      <Text style={[styles.cardTitle, { color: c.ink }]}>{user.fullName}</Text>
-                      <Text style={[styles.mutedText, { color: c.muted }]}>{user.email}</Text>
-                      {user.phone ? <Text style={[styles.mutedText, { color: c.muted }]}>{user.phone}</Text> : null}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                      {user.avatarUrl ? (
+                        <Image
+                          source={{ uri: user.avatarUrl.startsWith('/') ? `${getApiBaseUrl()}${user.avatarUrl}` : user.avatarUrl }}
+                          style={{ width: 46, height: 46, borderRadius: 23, borderWidth: 1, borderColor: c.gold }}
+                        />
+                      ) : null}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.cardTitle, { color: c.ink }]}>{user.fullName}</Text>
+                        <Text style={[styles.mutedText, { color: c.muted }]}>{user.email}</Text>
+                        {user.phone ? <Text style={[styles.mutedText, { color: c.muted }]}>{user.phone}</Text> : null}
+                      </View>
                     </View>
                     <Pressable
                       onPress={() => {
-                        setProfileForm({ fullName: user.fullName, phone: user.phone || '' });
+                        setProfileForm({ fullName: user.fullName, phone: user.phone || '', avatarUrl: user.avatarUrl || '' });
                         setEditingProfile((v) => !v);
                       }}
                     >
@@ -2258,6 +2278,14 @@ export function CustomerWorkspace({
                         onChangeText={(v) => setProfileForm({ ...profileForm, phone: v })}
                         placeholder={t('رقم الجوال', 'Phone')}
                         placeholderTextColor="#8E94A0"
+                        style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
+                      />
+                      <TextInput
+                        value={profileForm.avatarUrl}
+                        onChangeText={(v) => setProfileForm({ ...profileForm, avatarUrl: v })}
+                        placeholder={t('رابط الصورة الشخصية (https:// أو /api/uploads/...)', 'Avatar URL (https:// or /api/uploads/...)')}
+                        placeholderTextColor="#8E94A0"
+                        autoCapitalize="none"
                         style={[styles.input, { backgroundColor: c.inputBg, borderColor: c.borderStrong, color: c.ink }]}
                       />
                       <Pressable onPress={saveProfileEdits} style={[styles.primaryBtn, { backgroundColor: c.gold }]}>

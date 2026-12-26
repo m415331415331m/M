@@ -195,7 +195,19 @@ export default function DesktopApp() {
         throw new Error(t('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً', 'Session expired, please sign in again'));
       }
       const json = (await res.json().catch(() => ({}))) as T & { error?: string; errorAr?: string };
-      if (!res.ok) throw new Error((isAr ? json.errorAr || json.error : json.error || json.errorAr) || `HTTP ${res.status}`);
+      if (!res.ok) {
+        const fallbackMsg =
+          res.status >= 500
+            ? t('حدث خلل مؤقت في الخادم، يرجى المحاولة بعد لحظات.', 'Temporary server issue. Please try again shortly.')
+            : res.status === 429
+              ? t('تم تجاوز عدد المحاولات المسموح، يرجى الانتظار قليلاً.', 'Too many requests. Please wait a moment.')
+              : res.status === 403
+                ? t('ليست لديك صلاحية لتنفيذ هذا الإجراء.', 'You do not have permission for this action.')
+                : res.status === 404
+                  ? t('العنصر المطلوب غير موجود أو تم حذفه.', 'Requested item was not found.')
+                  : t('تعذر إتمام الطلب، يرجى التحقق من البيانات والمحاولة مجدداً.', 'Request could not be completed. Please try again.');
+        throw new Error((isAr ? json.errorAr || json.error : json.error || json.errorAr) || fallbackMsg);
+      }
       return json;
     },
     [clearSessionState, isAr, serverUrl, t, token],

@@ -6,6 +6,8 @@ import {
   apiRequest,
   getCachedUser,
   getStoredToken,
+  invalidateApiCache,
+  setActiveCacheUserId,
   setCachedUser,
   setOnUnauthorizedHandler,
   setStoredToken,
@@ -53,6 +55,7 @@ export default function App() {
           if (savedTheme === 'dark' || savedTheme === 'light') setThemeMode(savedTheme);
           if (savedLang === 'ar' || savedLang === 'en') setLang(savedLang);
           if (cached && cached.roleCode === 'CUSTOMER' && token) {
+            setActiveCacheUserId(cached.id);
             setUser(cached);
           }
           // Render main UI immediately without blocking on remote network latency
@@ -107,6 +110,7 @@ export default function App() {
   };
 
   const handleAuthenticated = (u: AuthUser, resetLanding = false) => {
+    setActiveCacheUserId(u.id);
     setUser(u);
     setGuestMode(false);
     if (resetLanding) {
@@ -120,6 +124,8 @@ export default function App() {
     } catch {
       // ignore offline logout
     }
+    setActiveCacheUserId(null);
+    await invalidateApiCache();
     await setStoredToken(null);
     await setCachedUser(null);
     setUser(null);

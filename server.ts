@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiRouter } from './src/server/routes.ts';
 import { createCompressionMiddleware } from './src/server/compression.ts';
+import { ensurePerformanceIndexes } from './src/db/index.ts';
 import { rateLimit } from './src/server/rateLimit.ts';
 import { wsHub } from './src/server/wsHub.ts';
 import { sweepExpiredOffersAndCascade, sweepOrderDelayAlarms } from './src/server/dispatchService.ts';
@@ -29,6 +30,9 @@ async function startServer() {
   });
   await ensureUploadsSchema().catch((err) => {
     console.warn('Uploads schema ensure deferred:', err?.message || err);
+  });
+  await ensurePerformanceIndexes().catch((err) => {
+    console.warn('Performance indexes ensure deferred:', err?.message || err);
   });
 
   app.set('trust proxy', 1);
@@ -85,7 +89,7 @@ async function startServer() {
   app.use('/api/auth/register', authWriteLimiter);
   app.use('/api/auth/forgot-password', authWriteLimiter);
   app.use('/api/auth/biometric/reset-password', authWriteLimiter);
-  app.use('/api', rateLimit(300, 60_000, 'api'), createApiRouter());
+  app.use('/api', rateLimit(900, 60_000, 'api'), createApiRouter());
 
   // Global Express JSON error handler (prevents HTML stack traces or hung responses on malformed JSON / unexpected errors)
   app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {

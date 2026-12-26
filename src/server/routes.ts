@@ -60,8 +60,10 @@ import {
 import { ensureSeeded } from './seed.ts';
 import { wsHub } from './wsHub.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
+import { extractPhoneDigitsVariants, isValidPhoneInput, normalizeDigits, normalizePhone } from '../core/identity.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
 import { groupMerchantDocuments } from '../core/verificationWorkflow.ts';
+import { resolveRuntimeEnvironment } from '../core/runtimeEnv.ts';
 import {
   calculateOrderPricing,
   computeDriverDailyMission,
@@ -81,7 +83,7 @@ import {
 import { registerSysAdminRoutes } from './routesSysAdmin.ts';
 import { registerUploadsAndExtraAuthRoutes, canUserAccessOrder } from './routesUploadsAndAuthExtra.ts';
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
-import { registerInAppCallRoutes, resolveOrderCallParticipants, type ResolvedCallParticipant } from './routesInAppCalls.ts';
+import { registerInAppCallRoutes, type ResolvedCallParticipant } from './routesInAppCalls.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
 import {
   dispatchDomainNotification,
@@ -329,6 +331,7 @@ export function createApiRouter() {
       await db.execute(sql`SELECT 1`);
       res.json({
         status: 'ok',
+        environment: resolveRuntimeEnvironment(),
         service: 'wesal-central-api',
         brand: 'وِصَال | WESAL',
         database: 'connected',
@@ -473,7 +476,8 @@ export function createApiRouter() {
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const fullName = String(body.fullName || '').trim();
-    const phone = String(body.phone || '').trim();
+    const rawPhone = String(body.phone || '').trim();
+    const phone = rawPhone ? normalizePhone(rawPhone) : '';
     const requestedRole = String(body.role || 'CUSTOMER').toUpperCase();
     const preferredLang = body.preferredLang === 'en' ? 'en' : 'ar';
 
@@ -481,6 +485,14 @@ export function createApiRouter() {
       res.status(400).json({
         error: 'Full name, valid email, and password (min 6 chars) are required',
         errorAr: 'يرجى إدخال الاسم والبريد الإلكتروني وكلمة مرور من 6 أحرف على الأقل',
+      });
+      return;
+    }
+
+    if (rawPhone && !isValidPhoneInput(rawPhone)) {
+      res.status(400).json({
+        error: 'Please enter a valid phone number',
+        errorAr: 'يرجى إدخال رقم جوال صحيح',
       });
       return;
     }
@@ -502,6 +514,32 @@ export function createApiRouter() {
         errorAr: 'هذا البريد الإلكتروني مسجل مسبقاً',
       });
       return;
+    }
+
+    if (phone) {
+      const { rawDigits, localDigits } = extractPhoneDigitsVariants(rawPhone);
+      if (localDigits.length >= 7) {
+        const phoneOwners = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(
+              eq(users.isActive, true),
+              sql`(
+                regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
+                OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localDigits}
+              )`,
+            ),
+          )
+          .limit(1);
+        if (phoneOwners.length > 0) {
+          res.status(409).json({
+            error: 'Phone number already registered',
+            errorAr: 'رقم الجوال مسجل مسبقاً بحساب آخر، يرجى تسجيل الدخول أو استخدام رقم آخر',
+          });
+          return;
+        }
+      }
     }
 
     const [roleRow] = await db.select().from(roles).where(eq(roles.code, requestedRole)).limit(1);
@@ -617,6 +655,24 @@ export function createApiRouter() {
           })
           .returning();
         await tx.insert(wallets).values({ userId: newUser.id, currencyCode: defaults.currencyCode, balance: '0.00' });
+        const driverDocInputs = [
+          { docType: 'NATIONAL_ID', rawUrl: String((body as { nationalIdDocUrl?: string }).nationalIdDocUrl || '').trim() },
+          { docType: 'DRIVER_LICENSE', rawUrl: String((body as { licenseDocUrl?: string }).licenseDocUrl || '').trim() },
+          { docType: 'VEHICLE_REG', rawUrl: String((body as { vehicleDocUrl?: string }).vehicleDocUrl || '').trim() },
+        ];
+        for (const item of driverDocInputs) {
+          const isSafeDoc = item.rawUrl.startsWith('/api/uploads/') || /^https?:\/\/.+/.test(item.rawUrl);
+          if (isSafeDoc && !item.rawUrl.includes('..')) {
+            await tx.insert(documents).values({
+              ownerUserId: newUser.id,
+              entityType: 'DRIVER',
+              entityId: driver.id,
+              docType: item.docType,
+              fileUrl: item.rawUrl.slice(0, 1000),
+              status: 'PENDING',
+            });
+          }
+        }
       }
 
       return { newUser, merchant, store, driver };
@@ -737,6 +793,7 @@ export function createApiRouter() {
         phone: createdResult.newUser.phone ?? '',
         roleCode: requestedRole,
         preferredLang: createdResult.newUser.preferredLang,
+        avatarUrl: createdResult.newUser.avatarUrl ?? '',
       },
       merchant: createdResult.merchant,
       store: createdResult.store,
@@ -811,8 +868,8 @@ export function createApiRouter() {
       }
 
       const isEmailInput = identifierLower.includes('@');
-      const rawDigits = rawIdentifier.replace(/[^0-9]/g, '');
-      const localPhoneDigits = rawDigits.replace(/^(00967|967|0)/, '');
+      const normalizedIdentifier = isEmailInput ? identifierLower : normalizeDigits(rawIdentifier);
+      const { rawDigits, localDigits: localPhoneDigits } = extractPhoneDigitsVariants(normalizedIdentifier);
       const rows = await db
         .select({
           user: users,
@@ -831,10 +888,10 @@ export function createApiRouter() {
                 )`
               : eq(users.email, identifierLower),
         )
-        .limit(1);
+        .limit(10);
 
-      const record = rows[0];
-      if (!record || !record.user.isActive) {
+      const activeRows = rows.filter((r) => r.user.isActive);
+      if (activeRows.length === 0) {
         await db
           .insert(loginAttempts)
           .values({ email: identifierLower, ipAddress, success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' })
@@ -846,67 +903,75 @@ export function createApiRouter() {
         return;
       }
 
-      const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
       const envAdminPasscode = process.env['ADMIN_BOOT_PASSCODE']?.trim();
-      let passwordValid = false;
-
-      if (record.user.passwordHash) {
-        passwordValid = await verifyPassword(password, record.user.passwordHash);
+      const verifiedMatches: Array<{ user: typeof users.$inferSelect; roleCode: string }> = [];
+      for (const candidate of activeRows) {
+        const cRoleCode = candidate.roleCode === 'COURIER' ? 'DRIVER' : candidate.roleCode;
+        let ok = false;
+        if (candidate.user.passwordHash) {
+          ok = await verifyPassword(password, candidate.user.passwordHash);
+        }
+        if (!ok && (cRoleCode === 'SUPER_ADMIN' || cRoleCode === 'ADMIN') && envAdminPasscode) {
+          ok = password === envAdminPasscode;
+        }
+        if (ok) {
+          verifiedMatches.push({ user: candidate.user, roleCode: cRoleCode });
+        }
       }
-      if (!passwordValid && (roleCode === 'SUPER_ADMIN' || roleCode === 'ADMIN') && envAdminPasscode) {
-        passwordValid = password === envAdminPasscode;
-      }
 
-      if (!passwordValid) {
+      if (verifiedMatches.length === 0) {
+        const firstUserId = activeRows[0]?.user.id;
         await db
           .insert(loginAttempts)
           .values({ email: identifierLower, ipAddress, success: false, reason: 'INVALID_PASSWORD' })
           .catch(() => {});
 
-        try {
-          const [lastSuccessForAlert] = await db
-            .select({ createdAt: loginAttempts.createdAt })
-            .from(loginAttempts)
-            .where(
-              and(
-                eq(loginAttempts.email, identifierLower),
-                eq(loginAttempts.success, true),
-                sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
-              ),
-            )
-            .orderBy(desc(loginAttempts.createdAt))
-            .limit(1);
+        if (activeRows.length === 1 && firstUserId) {
+          try {
+            const [lastSuccessForAlert] = await db
+              .select({ createdAt: loginAttempts.createdAt })
+              .from(loginAttempts)
+              .where(
+                and(
+                  eq(loginAttempts.email, identifierLower),
+                  eq(loginAttempts.success, true),
+                  sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+                ),
+              )
+              .orderBy(desc(loginAttempts.createdAt))
+              .limit(1);
 
-          const alertConds = [
-            eq(loginAttempts.email, identifierLower),
-            eq(loginAttempts.success, false),
-            sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
-          ];
-          if (lastSuccessForAlert?.createdAt) {
-            alertConds.push(gt(loginAttempts.createdAt, lastSuccessForAlert.createdAt));
-          }
-          const [failCountRow] = await db
-            .select({ cnt: sql<number>`count(*)::int` })
-            .from(loginAttempts)
-            .where(and(...alertConds));
+            const alertConds = [
+              eq(loginAttempts.email, identifierLower),
+              eq(loginAttempts.success, false),
+              sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+            ];
+            if (lastSuccessForAlert?.createdAt) {
+              alertConds.push(gt(loginAttempts.createdAt, lastSuccessForAlert.createdAt));
+            }
+            const [failCountRow] = await db
+              .select({ cnt: sql<number>`count(*)::int` })
+              .from(loginAttempts)
+              .where(and(...alertConds));
 
-          if ((failCountRow?.cnt ?? 0) >= 5) {
-            await dispatchDomainNotification({
-              eventType: 'SECURITY_LOGIN_ALERT',
-              recipients: [{ userId: record.user.id }],
-              titleAr: 'تنبيه أمني: محاولات دخول فاشلة متكررة',
-              titleEn: 'Security Alert: Repeated Failed Sign-In Attempts',
-              bodyAr: `رصد النظام ${failCountRow?.cnt ?? 5} محاولات دخول فاشلة لحسابك خلال آخر 15 دقيقة من العنوان ${ipAddress || 'غير معروف'}.`,
-              bodyEn: `Detected ${failCountRow?.cnt ?? 5} failed sign-in attempts on your account in the last 15 minutes.`,
-              entityType: 'SECURITY',
-              entityId: record.user.id,
-              targetRoute: '/security',
-              idempotencyKey: `SEC_LOGIN_FAIL:${record.user.id}:${Math.floor(Date.now() / (15 * 60_000))}`,
-              actorRole: 'SYSTEM',
-            });
+            if ((failCountRow?.cnt ?? 0) >= 5) {
+              await dispatchDomainNotification({
+                eventType: 'SECURITY_LOGIN_ALERT',
+                recipients: [{ userId: firstUserId }],
+                titleAr: 'تنبيه أمني: محاولات دخول فاشلة متكررة',
+                titleEn: 'Security Alert: Repeated Failed Sign-In Attempts',
+                bodyAr: `رصد النظام ${failCountRow?.cnt ?? 5} محاولات دخول فاشلة لحسابك خلال آخر 15 دقيقة من العنوان ${ipAddress || 'غير معروف'}.`,
+                bodyEn: `Detected ${failCountRow?.cnt ?? 5} failed sign-in attempts on your account in the last 15 minutes.`,
+                entityType: 'SECURITY',
+                entityId: firstUserId,
+                targetRoute: '/security',
+                idempotencyKey: `SEC_LOGIN_FAIL:${firstUserId}:${Math.floor(Date.now() / (15 * 60_000))}`,
+                actorRole: 'SYSTEM',
+              });
+            }
+          } catch {
+            // Do not mask 401 response if alert dispatch fails
           }
-        } catch {
-          // Do not mask 401 response if alert dispatch fails
         }
 
         res.status(401).json({
@@ -915,6 +980,21 @@ export function createApiRouter() {
         });
         return;
       }
+
+      if (verifiedMatches.length > 1) {
+        await db
+          .insert(loginAttempts)
+          .values({ email: identifierLower, ipAddress, success: false, reason: 'AMBIGUOUS_PHONE_LOGIN' })
+          .catch(() => {});
+        res.status(409).json({
+          error: 'This phone number matches multiple legacy accounts. Please sign in with your email address.',
+          errorAr: 'رقم الجوال مرتبط بأكثر من حساب قديم؛ يرجى تسجيل الدخول بالبريد الإلكتروني لتحديد حسابك بدقة.',
+        });
+        return;
+      }
+
+      const record = verifiedMatches[0];
+      const roleCode = record.roleCode;
 
       // Portal isolation check runs strictly AFTER password verification and never reveals the account's actual role
       if (!isExpectedPortalAllowed(expectedPortal, roleCode)) {
@@ -968,6 +1048,7 @@ export function createApiRouter() {
           phone: record.user.phone ?? '',
           roleCode,
           preferredLang: record.user.preferredLang,
+          avatarUrl: record.user.avatarUrl ?? '',
         },
       });
     } catch (err) {
@@ -995,46 +1076,84 @@ export function createApiRouter() {
     try {
       const decoded = await adminAuth.verifyIdToken(idToken);
       const email = (decoded.email || '').trim().toLowerCase();
-      if (!email) {
-        res.status(400).json({ error: 'Verified account must have an email' });
-        return;
-      }
 
-      const [existing] = await db
+      let [existing] = await db
         .select({ user: users, roleCode: roles.code })
         .from(users)
         .innerJoin(roles, eq(users.roleId, roles.id))
-        .where(eq(users.email, email))
+        .where(eq(users.uid, decoded.uid))
         .limit(1);
+
+      if (!existing && email) {
+        [existing] = await db
+          .select({ user: users, roleCode: roles.code })
+          .from(users)
+          .innerJoin(roles, eq(users.roleId, roles.id))
+          .where(eq(users.email, email))
+          .limit(1);
+      }
 
       let userRecord = existing?.user;
       let roleCode = existing?.roleCode === 'COURIER' ? 'DRIVER' : existing?.roleCode;
 
       if (!userRecord) {
+        if (!email) {
+          res.status(400).json({ error: 'Verified account must have an email', errorAr: 'يجب أن يحتوي الحساب على بريد إلكتروني موثق' });
+          return;
+        }
         const targetRoleCode = email === 'saeed.mamri2017@gmail.com' ? 'SUPER_ADMIN' : 'CUSTOMER';
         const [roleRow] = await db.select().from(roles).where(eq(roles.code, targetRoleCode)).limit(1);
-        const [inserted] = await db
-          .insert(users)
-          .values({
-            uid: decoded.uid,
-            email,
-            fullName: decoded.name || email.split('@')[0] || 'مستخدم وِصَال',
-            phone: decoded.phone_number || '',
-            roleId: roleRow.id,
-            preferredLang: 'ar',
-            avatarUrl: decoded.picture || '',
-            isActive: true,
-          })
-          .returning();
+        const defaults = await getPlatformDeliveryDefaults();
+        const rawFbPhone = String(decoded.phone_number || '').trim();
+        let safePhone = rawFbPhone ? normalizePhone(rawFbPhone) : '';
+        if (safePhone) {
+          const { localDigits } = extractPhoneDigitsVariants(safePhone);
+          if (localDigits.length >= 7) {
+            const owners = await db
+              .select({ id: users.id })
+              .from(users)
+              .where(
+                and(
+                  eq(users.isActive, true),
+                  sql`regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localDigits}`,
+                ),
+              )
+              .limit(1);
+            if (owners.length > 0) safePhone = '';
+          }
+        }
+
+        const inserted = await db.transaction(async (tx) => {
+          const [createdUser] = await tx
+            .insert(users)
+            .values({
+              uid: decoded.uid,
+              email,
+              fullName: decoded.name || email.split('@')[0] || 'مستخدم وِصَال',
+              phone: safePhone,
+              roleId: roleRow.id,
+              preferredLang: 'ar',
+              avatarUrl: decoded.picture || '',
+              isActive: true,
+            })
+            .returning();
+          if (targetRoleCode === 'CUSTOMER') {
+            await tx.insert(customers).values({ userId: createdUser.id, loyaltyPoints: 0 });
+            await tx.insert(wallets).values({ userId: createdUser.id, currencyCode: defaults.currencyCode, balance: '0.00' });
+          }
+          return createdUser;
+        });
 
         userRecord = inserted;
         roleCode = targetRoleCode;
-
-        if (targetRoleCode === 'CUSTOMER') {
-          await db.insert(customers).values({ userId: inserted.id, loyaltyPoints: 0 });
+      } else {
+        if (!userRecord.isActive) {
+          res.status(401).json({ error: 'Account is suspended', errorAr: 'الحساب موقوف' });
+          return;
         }
-      } else if (!userRecord.uid) {
-        await db.update(users).set({ uid: decoded.uid }).where(eq(users.id, userRecord.id));
+        if (!userRecord.uid) {
+          await db.update(users).set({ uid: decoded.uid }).where(eq(users.id, userRecord.id));
+        }
       }
 
       const expectedPortalRaw = (req.body as { expectedPortal?: unknown })?.expectedPortal;
@@ -1075,6 +1194,7 @@ export function createApiRouter() {
           phone: userRecord.phone ?? '',
           roleCode: roleCode || 'CUSTOMER',
           preferredLang: userRecord.preferredLang,
+          avatarUrl: userRecord.avatarUrl ?? '',
         },
       });
     } catch (err) {
@@ -1118,10 +1238,20 @@ export function createApiRouter() {
       driver = drv ?? null;
     }
 
-    const unreadNotifs = await db
-      .select({ cnt: sql<number>`count(*)::int` })
-      .from(notifications)
-      .where(and(eq(notifications.userId, authUser.id), eq(notifications.isRead, false)));
+    const [unreadNotifs, walletRow] = await Promise.all([
+      db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(notifications)
+        .where(and(eq(notifications.userId, authUser.id), eq(notifications.isRead, false))),
+      authUser.roleCode === 'CUSTOMER' || authUser.roleCode === 'DRIVER'
+        ? ensureWalletForUser(authUser.id)
+        : db
+            .select()
+            .from(wallets)
+            .where(eq(wallets.userId, authUser.id))
+            .limit(1)
+            .then((rows) => rows[0] ?? null),
+    ]);
 
     return {
       authenticated: true,
@@ -1131,6 +1261,7 @@ export function createApiRouter() {
       merchant,
       stores: merchantStores,
       driver,
+      wallet: walletRow,
       unreadNotifications: unreadNotifs[0]?.cnt ?? 0,
     };
   }
@@ -1149,10 +1280,63 @@ export function createApiRouter() {
 
   router.patch('/auth/profile', requireAuth, async (req: AuthRequest, res) => {
     const authUser = req.authUser!;
-    const body = req.body as { fullName?: string; phone?: string; preferredLang?: string };
+    const body = req.body as { fullName?: string; phone?: string; preferredLang?: string; avatarUrl?: string };
     const updates: Partial<typeof users.$inferInsert> = { updatedAt: new Date() };
-    if (body.fullName && body.fullName.trim()) updates.fullName = body.fullName.trim();
-    if (typeof body.phone === 'string') updates.phone = body.phone.trim();
+    if (body.fullName && body.fullName.trim()) updates.fullName = body.fullName.trim().slice(0, 120);
+    if (typeof body.phone === 'string') {
+      const rawPhone = body.phone.trim();
+      if (!rawPhone) {
+        updates.phone = '';
+      } else {
+        if (!isValidPhoneInput(rawPhone)) {
+          res.status(400).json({ error: 'Please enter a valid phone number', errorAr: 'يرجى إدخال رقم جوال صحيح' });
+          return;
+        }
+        const normalizedPhone = normalizePhone(rawPhone);
+        const { rawDigits, localDigits } = extractPhoneDigitsVariants(normalizedPhone);
+        if (localDigits.length >= 7) {
+          const owners = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(
+              and(
+                eq(users.isActive, true),
+                ne(users.id, authUser.id),
+                sql`(
+                  regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
+                  OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localDigits}
+                )`,
+              ),
+            )
+            .limit(1);
+          if (owners.length > 0) {
+            res.status(409).json({
+              error: 'Phone number is already used by another account',
+              errorAr: 'رقم الجوال مستخدم بالفعل في حساب آخر',
+            });
+            return;
+          }
+        }
+        updates.phone = normalizedPhone;
+      }
+    }
+    if (typeof body.avatarUrl === 'string') {
+      const trimmedAvatar = body.avatarUrl.trim();
+      if (!trimmedAvatar) {
+        updates.avatarUrl = '';
+      } else if (
+        trimmedAvatar.length <= 500 &&
+        (trimmedAvatar.startsWith('/api/uploads/') || /^https?:\/\/[^\s]+$/i.test(trimmedAvatar))
+      ) {
+        updates.avatarUrl = trimmedAvatar;
+      } else {
+        res.status(400).json({
+          error: 'Invalid avatar URL. Upload an image or provide a valid http(s) URL.',
+          errorAr: 'رابط الصورة غير صالح. ارفع صورة أو أدخل رابطاً صحيحاً.',
+        });
+        return;
+      }
+    }
     if (body.preferredLang === 'ar' || body.preferredLang === 'en') updates.preferredLang = body.preferredLang;
 
     const [updated] = await db
@@ -1161,16 +1345,30 @@ export function createApiRouter() {
       .where(eq(users.id, authUser.id))
       .returning();
 
-    res.json({
-      user: {
-        id: updated.id,
-        email: updated.email,
+    const userPayload = {
+      id: updated.id,
+      email: updated.email,
+      fullName: updated.fullName,
+      phone: updated.phone ?? '',
+      roleCode: authUser.roleCode,
+      preferredLang: updated.preferredLang,
+      avatarUrl: updated.avatarUrl ?? '',
+    };
+
+    wsHub.broadcast(
+      'user:updated',
+      {
+        userId: updated.id,
         fullName: updated.fullName,
         phone: updated.phone ?? '',
-        roleCode: authUser.roleCode,
         preferredLang: updated.preferredLang,
+        avatarUrl: updated.avatarUrl ?? '',
+        isActive: updated.isActive,
       },
-    });
+      { userIds: [updated.id] },
+    );
+
+    res.json({ user: userPayload });
   });
 
   // ---------------------------------------------------------------------------
@@ -1341,6 +1539,10 @@ export function createApiRouter() {
       return;
     }
     const [merchant] = await db.select().from(merchants).where(eq(merchants.id, store.merchantId)).limit(1);
+    if (!merchant || merchant.verificationStatus !== 'APPROVED' || !store.isOpen || !merchant.isOpen || store.isTemporarilyClosed) {
+      res.status(400).json({ error: 'Store is currently closed or unavailable', errorAr: 'المتجر مغلق حالياً أو غير متاح' });
+      return;
+    }
 
     const productIds = body.items.map((i) => Number(i.productId)).filter((id) => Number.isInteger(id) && id > 0);
     if (productIds.length === 0) {
@@ -1356,11 +1558,14 @@ export function createApiRouter() {
     const pricedItems: Array<{ unitPrice: number; quantity: number; optionsDeltaSum: number }> = [];
     for (const item of body.items) {
       const prod = dbProducts.find((p) => p.id === item.productId);
-      if (!prod || !prod.isAvailable) {
-        res.status(400).json({ error: `Unavailable product ${item.productId}` });
+      const qty = Math.max(1, Math.min(50, Math.floor(Number(item.quantity) || 1)));
+      if (!prod || !prod.isAvailable || prod.stockQty < qty) {
+        res.status(400).json({
+          error: `Product ${item.productId} is unavailable or out of stock`,
+          errorAr: prod ? `المنتج "${prod.nameAr}" غير متوفر أو نفد مخزونه` : 'أحد المنتجات غير متوفر حالياً',
+        });
         return;
       }
-      const qty = Math.max(1, Math.min(50, Math.floor(Number(item.quantity) || 1)));
       const opts = (prod.optionsJson ?? []).filter((o) => (item.selectedOptionIds ?? []).includes(o.id));
       const optDelta = opts.reduce((s, o) => s + Number(o.priceDelta || 0), 0);
       pricedItems.push({ unitPrice: Number(prod.price), quantity: qty, optionsDeltaSum: optDelta });
@@ -2093,110 +2298,162 @@ export function createApiRouter() {
     }
 
     let orderWalletEvent: { userId: number; walletId: number; balance: string; delta: number } | null = null;
-    const createdOrder = await db.transaction(async (tx) => {
-      if (paymentMethod === 'WALLET') {
-        const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE user_id = ${authUser.id} FOR UPDATE`);
-        const wRow = locked.rows?.[0] as { id: number; balance: string } | undefined;
-        const currentBal = Number(wRow?.balance ?? 0);
-        if (!wRow || currentBal < pricing.totalAmount) {
-          throw new Error('INSUFFICIENT_WALLET');
+    let txResult: { order: typeof orders.$inferSelect; deduplicated: boolean };
+    try {
+      txResult = await db.transaction(async (tx) => {
+        if (idempotencyKey) {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtext(${`order_idem:${customer.id}:${idempotencyKey}`}))`,
+          );
+          const [dupOrder] = await tx
+            .select()
+            .from(orders)
+            .where(and(eq(orders.customerId, customer.id), eq(orders.idempotencyKey, idempotencyKey)))
+            .limit(1);
+          if (dupOrder) {
+            return { order: dupOrder, deduplicated: true };
+          }
         }
-        const nextBal = Number((currentBal - pricing.totalAmount).toFixed(2)).toFixed(2);
-        await tx
-          .update(wallets)
-          .set({ balance: nextBal, updatedAt: new Date() })
-          .where(eq(wallets.id, wRow.id));
+        if (paymentMethod === 'WALLET') {
+          const locked = await tx.execute(sql`SELECT id, balance FROM wallets WHERE user_id = ${authUser.id} FOR UPDATE`);
+          const wRow = locked.rows?.[0] as { id: number; balance: string } | undefined;
+          const currentBal = Number(wRow?.balance ?? 0);
+          if (!wRow || currentBal < pricing.totalAmount) {
+            throw new Error('INSUFFICIENT_WALLET');
+          }
+          const nextBal = Number((currentBal - pricing.totalAmount).toFixed(2)).toFixed(2);
+          await tx
+            .update(wallets)
+            .set({ balance: nextBal, updatedAt: new Date() })
+            .where(eq(wallets.id, wRow.id));
 
-        await tx.insert(walletTransactions).values({
-          walletId: wRow.id,
-          type: 'DEBIT',
-          amount: pricing.totalAmount.toFixed(2),
-          referenceType: 'ORDER',
-          referenceId: orderNumber,
-          note: `دفع طلب رقم ${orderNumber}`,
-        });
-        orderWalletEvent = { userId: authUser.id, walletId: wRow.id, balance: nextBal, delta: -pricing.totalAmount };
-      }
+          await tx.insert(walletTransactions).values({
+            walletId: wRow.id,
+            type: 'DEBIT',
+            amount: pricing.totalAmount.toFixed(2),
+            referenceType: 'ORDER',
+            referenceId: orderNumber,
+            note: `دفع طلب رقم ${orderNumber}`,
+          });
+          orderWalletEvent = { userId: authUser.id, walletId: wRow.id, balance: nextBal, delta: -pricing.totalAmount };
+        }
 
-      const [insertedOrder] = await tx
-        .insert(orders)
-        .values({
-          orderNumber,
-          idempotencyKey,
-          customerId: customer.id,
-          merchantId: merchant.id,
-          storeId: store.id,
-          addressId: resolvedAddressId,
-          status: 'PENDING',
-          paymentMethod,
-          paymentStatus: paymentMethod === 'WALLET' ? 'PAID' : 'UNPAID',
-          currencyCode,
-          subtotal: pricing.subtotal.toFixed(2),
-          deliveryFee: pricing.deliveryFee.toFixed(2),
-          discountAmount: pricing.discountAmount.toFixed(2),
-          totalAmount: pricing.totalAmount.toFixed(2),
-          commissionAmount: pricing.commissionAmount.toFixed(2),
-          merchantNetAmount: pricing.merchantNetAmount.toFixed(2),
-          driverEarning: pricing.courierEarning.toFixed(2),
-          couponCode: pricing.couponApplied && couponRule ? couponRule.code : '',
-          notes: persistedNotes,
-          deliveryAddressText,
-          deliveryLat,
-          deliveryLng,
-          deliveryOtpCode,
-        })
-        .returning();
+        // Atomic conditional stock decrement per item inside transaction to prevent overselling under concurrent requests
+        for (const item of orderItemInputs) {
+          const [decremented] = await tx
+            .update(products)
+            .set({ stockQty: sql`${products.stockQty} - ${item.quantity}` })
+            .where(
+              and(
+                eq(products.id, item.productId),
+                eq(products.storeId, store.id),
+                eq(products.isAvailable, true),
+                sql`${products.stockQty} >= ${item.quantity}`,
+              ),
+            )
+            .returning({ id: products.id, stockQty: products.stockQty });
+          if (!decremented) {
+            throw new Error(`OUT_OF_STOCK:${item.productNameAr}`);
+          }
+        }
 
-      await tx.insert(orderItems).values(
-        orderItemInputs.map((item) => ({
+        const [insertedOrder] = await tx
+          .insert(orders)
+          .values({
+            orderNumber,
+            idempotencyKey,
+            customerId: customer.id,
+            merchantId: merchant.id,
+            storeId: store.id,
+            addressId: resolvedAddressId,
+            status: 'PENDING',
+            paymentMethod,
+            paymentStatus: paymentMethod === 'WALLET' ? 'PAID' : 'UNPAID',
+            currencyCode,
+            subtotal: pricing.subtotal.toFixed(2),
+            deliveryFee: pricing.deliveryFee.toFixed(2),
+            discountAmount: pricing.discountAmount.toFixed(2),
+            totalAmount: pricing.totalAmount.toFixed(2),
+            commissionAmount: pricing.commissionAmount.toFixed(2),
+            merchantNetAmount: pricing.merchantNetAmount.toFixed(2),
+            driverEarning: pricing.courierEarning.toFixed(2),
+            couponCode: pricing.couponApplied && couponRule ? couponRule.code : '',
+            notes: persistedNotes,
+            deliveryAddressText,
+            deliveryLat,
+            deliveryLng,
+            deliveryOtpCode,
+          })
+          .returning();
+
+        await tx.insert(orderItems).values(
+          orderItemInputs.map((item) => ({
+            orderId: insertedOrder.id,
+            ...item,
+          })),
+        );
+
+        if (couponIdToIncrement && pricing.couponApplied) {
+          await tx
+            .update(coupons)
+            .set({ usedCount: sql`${coupons.usedCount} + 1` })
+            .where(eq(coupons.id, couponIdToIncrement));
+        }
+
+        await tx.insert(statusHistory).values({
           orderId: insertedOrder.id,
-          ...item,
-        })),
-      );
+          fromStatus: 'NONE',
+          toStatus: 'PENDING',
+          changedByUserId: authUser.id,
+          changedByRole: authUser.roleCode,
+          note: 'Order submitted by customer',
+        });
 
-      for (const item of orderItemInputs) {
-        await tx
-          .update(products)
-          .set({ stockQty: sql`${products.stockQty} - ${item.quantity}` })
-          .where(eq(products.id, item.productId));
+        await tx.insert(payments).values({
+          orderId: insertedOrder.id,
+          method: paymentMethod,
+          amount: pricing.totalAmount.toFixed(2),
+          currency: currencyCode,
+          status: paymentMethod === 'WALLET' ? 'CAPTURED' : 'PENDING',
+          verifiedAt: paymentMethod === 'WALLET' ? new Date() : null,
+        });
+
+        await tx.insert(commissions).values({
+          orderId: insertedOrder.id,
+          merchantId: merchant.id,
+          grossAmount: pricing.subtotal.toFixed(2),
+          rateBps: merchant.commissionRateBps,
+          commissionAmount: pricing.commissionAmount.toFixed(2),
+          netMerchantAmount: pricing.merchantNetAmount.toFixed(2),
+        });
+
+        return { order: insertedOrder, deduplicated: false };
+      });
+    } catch (txErr) {
+      const msg = txErr instanceof Error ? txErr.message : '';
+      if (msg === 'INSUFFICIENT_WALLET') {
+        res.status(400).json({
+          error: 'Insufficient wallet balance',
+          errorAr: 'رصيد المحفظة غير كافٍ لإتمام هذا الطلب',
+        });
+        return;
       }
-
-      if (couponIdToIncrement && pricing.couponApplied) {
-        await tx
-          .update(coupons)
-          .set({ usedCount: sql`${coupons.usedCount} + 1` })
-          .where(eq(coupons.id, couponIdToIncrement));
+      if (msg.startsWith('OUT_OF_STOCK:')) {
+        const prodTitle = msg.slice('OUT_OF_STOCK:'.length);
+        res.status(400).json({
+          error: `Product out of stock or unavailable: ${prodTitle}`,
+          errorAr: `الكمية المطلوبة غير متوفرة حالياً للمنتج: ${prodTitle}`,
+        });
+        return;
       }
+      throw txErr;
+    }
 
-      await tx.insert(statusHistory).values({
-        orderId: insertedOrder.id,
-        fromStatus: 'NONE',
-        toStatus: 'PENDING',
-        changedByUserId: authUser.id,
-        changedByRole: authUser.roleCode,
-        note: 'Order submitted by customer',
-      });
-
-      await tx.insert(payments).values({
-        orderId: insertedOrder.id,
-        method: paymentMethod,
-        amount: pricing.totalAmount.toFixed(2),
-        currency: currencyCode,
-        status: paymentMethod === 'WALLET' ? 'CAPTURED' : 'PENDING',
-        verifiedAt: paymentMethod === 'WALLET' ? new Date() : null,
-      });
-
-      await tx.insert(commissions).values({
-        orderId: insertedOrder.id,
-        merchantId: merchant.id,
-        grossAmount: pricing.subtotal.toFixed(2),
-        rateBps: merchant.commissionRateBps,
-        commissionAmount: pricing.commissionAmount.toFixed(2),
-        netMerchantAmount: pricing.merchantNetAmount.toFixed(2),
-      });
-
-      return insertedOrder;
-    });
+    if (txResult.deduplicated) {
+      res.status(200).json({ order: txResult.order, deduplicated: true });
+      return;
+    }
+    const createdOrder = txResult.order;
 
     wsHub.broadcast(
       'order:created',
@@ -2780,13 +3037,97 @@ export function createApiRouter() {
             ? await db.select().from(orders).where(inArray(orders.orderNumber, Array.from(candidateNums)))
             : await db.select().from(orders).where(inArray(orders.id, Array.from(directOrderIds)));
 
-      for (const ord of matchedOrders) {
-        const allowed = await canUserAccessOrder(req.authUser!, ord);
-        if (!allowed) continue;
-        const callParticipants = await resolveOrderCallParticipants(ord, req.authUser!.id);
-        const info = { orderId: ord.id, orderNumber: ord.orderNumber, callParticipants };
-        orderByNum.set(ord.orderNumber.toUpperCase(), info);
-        orderById.set(ord.id, info);
+      if (matchedOrders.length > 0) {
+        const custIds = Array.from(new Set(matchedOrders.map((o) => o.customerId).filter((id): id is number => Boolean(id))));
+        const drvIds = Array.from(new Set(matchedOrders.map((o) => o.driverId).filter((id): id is number => Boolean(id))));
+        const merchIds = Array.from(new Set(matchedOrders.map((o) => o.merchantId).filter((id): id is number => Boolean(id))));
+        const strIds = Array.from(new Set(matchedOrders.map((o) => o.storeId).filter((id): id is number => Boolean(id))));
+
+        const [custRows, drvRows, merchRows, staffRows] = await Promise.all([
+          custIds.length > 0 ? db.select().from(customers).where(inArray(customers.id, custIds)) : Promise.resolve([]),
+          drvIds.length > 0 ? db.select().from(drivers).where(inArray(drivers.id, drvIds)) : Promise.resolve([]),
+          merchIds.length > 0 ? db.select().from(merchants).where(inArray(merchants.id, merchIds)) : Promise.resolve([]),
+          strIds.length > 0
+            ? db
+                .select()
+                .from(storeStaff)
+                .where(and(inArray(storeStaff.storeId, strIds), eq(storeStaff.isActive, true)))
+            : Promise.resolve([]),
+        ]);
+
+        const participantUserIds: number[] = Array.from(
+          new Set(
+            [
+              ...custRows.map((c) => c.userId),
+              ...drvRows.map((d) => d.userId),
+              ...merchRows.map((m) => m.ownerUserId),
+              ...staffRows.map((s) => s.userId),
+            ].filter((id): id is number => typeof id === 'number' && id > 0),
+          ),
+        );
+        const participantUsers =
+          participantUserIds.length > 0
+            ? await db.select({ id: users.id, fullName: users.fullName, isActive: users.isActive }).from(users).where(inArray(users.id, participantUserIds))
+            : [];
+
+        const custMap = new Map(custRows.map((c) => [c.id, c]));
+        const drvMap = new Map(drvRows.map((d) => [d.id, d]));
+        const merchMap = new Map(merchRows.map((m) => [m.id, m]));
+        const userMap = new Map(participantUsers.map((u) => [u.id, u]));
+        const staffByStore = new Map<number, number[]>();
+        for (const s of staffRows) {
+          const arr = staffByStore.get(s.storeId) ?? [];
+          arr.push(s.userId);
+          staffByStore.set(s.storeId, arr);
+        }
+
+        const callerRole = req.authUser!.roleCode;
+        const callerId = req.authUser!.id;
+        for (const ord of matchedOrders) {
+          const cust = ord.customerId ? custMap.get(ord.customerId) : undefined;
+          const drv = ord.driverId ? drvMap.get(ord.driverId) : undefined;
+          const merch = ord.merchantId ? merchMap.get(ord.merchantId) : undefined;
+          const storeStaffIds = ord.storeId ? staffByStore.get(ord.storeId) ?? [] : [];
+
+          let allowed = callerRole === 'ADMIN' || callerRole === 'SUPER_ADMIN';
+          if (!allowed && callerRole === 'CUSTOMER') allowed = Boolean(cust && cust.userId === callerId);
+          else if (!allowed && callerRole === 'DRIVER') allowed = Boolean(drv && drv.userId === callerId);
+          else if (!allowed && (callerRole === 'MERCHANT' || callerRole === 'MERCHANT_STAFF')) {
+            allowed = Boolean((merch && merch.ownerUserId === callerId) || storeStaffIds.includes(callerId));
+          }
+          if (!allowed) continue;
+
+          const callParticipants: ResolvedCallParticipant[] = [];
+          const seenUids = new Set<number>();
+          const pushParticipant = (
+            uid: number | null | undefined,
+            roleCode: string,
+            fallbackName: string,
+            labelAr: string,
+            labelEn: string,
+          ) => {
+            if (!uid || uid === callerId || seenUids.has(uid)) return;
+            const uRow = userMap.get(uid);
+            if (uRow && !uRow.isActive) return;
+            seenUids.add(uid);
+            callParticipants.push({
+              userId: uid,
+              roleCode,
+              name: uRow?.fullName || fallbackName,
+              labelAr,
+              labelEn,
+              online: wsHub.isUserConnected(uid),
+            });
+          };
+          if (cust) pushParticipant(cust.userId, 'CUSTOMER', 'العميل', 'العميل', 'Customer');
+          if (drv) pushParticipant(drv.userId, 'DRIVER', 'المندوب', 'المندوب', 'Courier');
+          if (merch?.ownerUserId) pushParticipant(merch.ownerUserId, 'MERCHANT', merch.nameAr || merch.nameEn || 'المتجر', 'المتجر', 'Store');
+          for (const stUid of storeStaffIds) pushParticipant(stUid, 'MERCHANT_STAFF', merch?.nameAr || 'طاقم المتجر', 'طاقم المتجر', 'Store Staff');
+
+          const info = { orderId: ord.id, orderNumber: ord.orderNumber, callParticipants };
+          orderByNum.set(ord.orderNumber.toUpperCase(), info);
+          orderById.set(ord.id, info);
+        }
       }
     }
 
@@ -5359,8 +5700,17 @@ export function createApiRouter() {
         }
       }
 
-      const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs, recentDocs, productAgg] = await Promise.all([
-        db.select().from(orders).orderBy(desc(orders.createdAt)),
+      const [orderStatsRows, allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs, recentDocs, productAgg] = await Promise.all([
+        db
+          .select({
+            totalOrders: sql<number>`count(*)::int`,
+            activeOrders: sql<number>`count(*) filter (where ${orders.status} not in ('DELIVERED', 'CANCELLED', 'REJECTED'))::int`,
+            deliveredOrders: sql<number>`count(*) filter (where ${orders.status} = 'DELIVERED')::int`,
+            totalRevenue: sql<string>`coalesce(sum(case when ${orders.status} = 'DELIVERED' then ${orders.totalAmount} else 0 end), 0)`,
+            totalCommission: sql<string>`coalesce(sum(case when ${orders.status} = 'DELIVERED' then ${orders.commissionAmount} else 0 end), 0)`,
+          })
+          .from(orders),
+        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(50),
         db.select().from(stores),
         db.select().from(merchants).orderBy(desc(merchants.id)),
         db
@@ -5429,17 +5779,22 @@ export function createApiRouter() {
         };
       });
 
-      const delivered = allOrders.filter((o) => o.status === 'DELIVERED');
-      const totalRevenue = delivered.reduce((s, o) => s + Number(o.totalAmount), 0);
-      const totalCommission = delivered.reduce((s, o) => s + Number(o.commissionAmount), 0);
-      const activeOrders = allOrders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status));
+      const orderStats = orderStatsRows[0] ?? {
+        totalOrders: 0,
+        activeOrders: 0,
+        deliveredOrders: 0,
+        totalRevenue: '0',
+        totalCommission: '0',
+      };
+      const totalRevenue = Number(orderStats.totalRevenue || 0);
+      const totalCommission = Number(orderStats.totalCommission || 0);
 
       const livePresence = wsHub.getPresenceSummary();
       res.json({
         kpis: {
-          totalOrders: allOrders.length,
-          activeOrders: activeOrders.length,
-          deliveredOrders: delivered.length,
+          totalOrders: orderStats.totalOrders,
+          activeOrders: orderStats.activeOrders,
+          deliveredOrders: orderStats.deliveredOrders,
           totalRevenue: Number(totalRevenue.toFixed(2)),
           totalCommission: Number(totalCommission.toFixed(2)),
           totalStores: allStores.length,

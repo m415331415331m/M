@@ -162,3 +162,23 @@ export function writeSwrCache<T>(key: string, data: T): void {
     // Ignore storage quota errors cleanly
   }
 }
+
+export function clearSwrCache(prefix?: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const fullPrefix = `wesal_swr_v1:${prefix ?? ''}`;
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(fullPrefix)) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors cleanly
+  }
+}
+

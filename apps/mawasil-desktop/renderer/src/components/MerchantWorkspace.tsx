@@ -63,7 +63,16 @@ export function MerchantWorkspace({
   const [activity, setActivity] = useState<Array<Record<string, any>>>([]);
   const [docs, setDocs] = useState<Array<{ id: number; docType: string; status: string; reviewNote?: string; createdAt: string }>>([]);
   const [previewDoc, setPreviewDoc] = useState<{ id: number; docType: string; status: string } | null>(null);
-  const [finance, setFinance] = useState<{ grossRevenue: number; commissionPaid: number; netRevenue: number; ordersCount: number } | null>(null);
+  const [finance, setFinance] = useState<{
+    grossRevenue: number;
+    commissionPaid: number;
+    netRevenue: number;
+    ordersCount: number;
+    availableBalance: number;
+    settlements: Array<{ id: number; netPayout?: string; status: string; createdAt: string }>;
+  } | null>(null);
+  const [payoutForm, setPayoutForm] = useState({ amount: '', method: 'BANK_TRANSFER', accountInfo: '' });
+  const [payoutBusy, setPayoutBusy] = useState(false);
   const [notifications, setNotifications] = useState<Array<{
     id: number;
     titleAr: string;
@@ -148,7 +157,11 @@ export function MerchantWorkspace({
         apiCall<{ coupons: typeof coupons }>(`/api/merchant/coupons${storeQuery}`).catch(() => ({ coupons: [] })),
         apiCall<{ logs: typeof activity }>(`/api/merchant/activity${storeQuery}`).catch(() => ({ logs: [] })),
         apiCall<{ documents: typeof docs }>('/api/merchant/documents').catch(() => ({ documents: [] })),
-        apiCall<NonNullable<typeof finance>>(`/api/merchant/finance${storeQuery}`).catch(() => null),
+        apiCall<{
+          orders?: Array<Record<string, any>>;
+          settlements?: Array<{ id: number; netPayout?: string; status: string; createdAt: string }>;
+          availableBalance?: number;
+        }>(`/api/merchant/finance${storeQuery}`).catch(() => null),
         apiCall<{ notifications: typeof notifications }>('/api/notifications').catch(() => ({ notifications: [] })),
         apiCall<{ preferences?: Record<string, boolean> }>('/api/notifications/preferences').catch(() => ({ preferences: undefined })),
       ]);
@@ -167,7 +180,21 @@ export function MerchantWorkspace({
       setActivity(actRes.logs ?? []);
       setDocs(docRes.documents ?? []);
       setNotifications(notifRes.notifications ?? []);
-      if (finRes) setFinance(finRes);
+      if (finRes) {
+        const finOrders = Array.isArray(finRes.orders) ? finRes.orders : [];
+        const delivered = finOrders.filter((o) => o.status === 'DELIVERED');
+        const grossRevenue = delivered.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+        const commissionPaid = delivered.reduce((sum, o) => sum + Number(o.commissionAmount || 0), 0);
+        const netRevenue = delivered.reduce((sum, o) => sum + Number(o.merchantNetAmount || 0), 0);
+        setFinance({
+          ordersCount: delivered.length,
+          grossRevenue,
+          commissionPaid,
+          netRevenue,
+          availableBalance: Number(finRes.availableBalance ?? 0),
+          settlements: Array.isArray(finRes.settlements) ? finRes.settlements : [],
+        });
+      }
 
       if (myStoreRes.store) {
         if (!selectedStoreId) setSelectedStoreId(myStoreRes.store.id);
@@ -941,12 +968,101 @@ export function MerchantWorkspace({
               </button>
             </div>
             {finance && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('الطلبات المسلمة', 'Delivered Orders')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance.ordersCount}</div></div>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('إجمالي المبيعات', 'Gross Sales')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.grossRevenue, lang, currency)}</div></div>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('عمولة المنصة', 'Platform Commission')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.commissionPaid, lang, currency)}</div></div>
-                <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('صافي المستحقات', 'Net Revenue')}</div><div style={{ fontSize: 22, fontWeight: 700, color: theme.accent }}>{formatMoneyDesktop(finance.netRevenue, lang, currency)}</div></div>
-              </div>
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
+                  <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('الطلبات المسلمة', 'Delivered Orders')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{finance.ordersCount}</div></div>
+                  <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('إجمالي المبيعات', 'Gross Sales')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.grossRevenue, lang, currency)}</div></div>
+                  <div style={cardStyle}><div style={{ fontSize: 11, color: theme.textMuted }}>{t('عمولة المنصة', 'Platform Commission')}</div><div style={{ fontSize: 22, fontWeight: 700 }}>{formatMoneyDesktop(finance.commissionPaid, lang, currency)}</div></div>
+                  <div style={cardStyle}>
+                    <div style={{ fontSize: 11, color: theme.textMuted }}>{t('المتاح للسحب الآن', 'Available for Payout')}</div>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: theme.accent }}>{formatMoneyDesktop(finance.availableBalance, lang, currency)}</div>
+                    <div style={{ fontSize: 10, color: theme.textMuted }}>{t('الإجمالي المكتسب:', 'Total Net:')} {formatMoneyDesktop(finance.netRevenue, lang, currency)}</div>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (payoutBusy) return;
+                    const amount = Number(payoutForm.amount);
+                    if (!Number.isFinite(amount) || amount <= 0) {
+                      onError(t('يرجى إدخال مبلغ سحب صحيح', 'Please enter a valid positive payout amount'));
+                      return;
+                    }
+                    setPayoutBusy(true);
+                    try {
+                      await apiCall('/api/merchant/payout-request', 'POST', {
+                        storeId: storeInfo?.id,
+                        amount,
+                        method: payoutForm.method,
+                        accountInfo: payoutForm.accountInfo,
+                      });
+                      setPayoutForm({ amount: '', method: 'BANK_TRANSFER', accountInfo: '' });
+                      await loadMerchantData();
+                      onStatus(t('تم إرسال طلب صرف المستحقات للإدارة بنجاح', 'Merchant payout request submitted to Admin'));
+                    } catch (err) {
+                      onError((err as Error).message);
+                    } finally {
+                      setPayoutBusy(false);
+                    }
+                  }}
+                  style={{ ...cardStyle, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, alignItems: 'end' }}
+                >
+                  <div>
+                    <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t(`مبلغ السحب (${currency})`, `Payout Amount (${currency})`)}</div>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={payoutForm.amount}
+                      onChange={(e) => setPayoutForm((p) => ({ ...p, amount: e.target.value }))}
+                      placeholder={String(finance.availableBalance || 1000)}
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: `1px solid ${theme.border}`, background: theme.bg, color: theme.text, fontSize: 12 }}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t('طريقة التحويل', 'Transfer Method')}</div>
+                    <select
+                      value={payoutForm.method}
+                      onChange={(e) => setPayoutForm((p) => ({ ...p, method: e.target.value }))}
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: `1px solid ${theme.border}`, background: theme.bg, color: theme.text, fontSize: 12 }}
+                    >
+                      <option value="BANK_TRANSFER">{t('تحويل بنكي / الكريمي', 'Bank / Kuraimi Transfer')}</option>
+                      <option value="WALLET_TRANSFER">{t('حوالة محفظة إلكترونية', 'E-Wallet Transfer')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t('رقم الحساب / ملاحظة', 'Account / Reference')}</div>
+                    <input
+                      value={payoutForm.accountInfo}
+                      onChange={(e) => setPayoutForm((p) => ({ ...p, accountInfo: e.target.value }))}
+                      placeholder={t('رقم الحساب أو الجوال', 'Account number')}
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: `1px solid ${theme.border}`, background: theme.bg, color: theme.text, fontSize: 12 }}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={payoutBusy || finance.availableBalance <= 0}
+                    style={{ padding: '9px 14px', borderRadius: 6, background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', cursor: 'pointer', fontSize: 12, opacity: payoutBusy || finance.availableBalance <= 0 ? 0.5 : 1 }}
+                  >
+                    {payoutBusy ? t('جاري الإرسال...', 'Submitting...') : t('طلب سحب المستحقات', 'Request Payout')}
+                  </button>
+                </form>
+
+                {finance.settlements.length > 0 && (
+                  <div style={cardStyle}>
+                    <h4 style={{ marginTop: 0, marginBottom: 8 }}>{t('سجل التسويات وطلبات السحب', 'Settlements & Payout Requests')}</h4>
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      {finance.settlements.map((st) => (
+                        <div key={st.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, padding: '6px 0', borderBottom: `1px solid ${theme.border}` }}>
+                          <span>#{st.id} · {new Date(st.createdAt).toLocaleDateString()}</span>
+                          <span style={{ fontWeight: 700 }}>{formatMoneyDesktop(st.netPayout ?? 0, lang, currency)} · {st.status}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

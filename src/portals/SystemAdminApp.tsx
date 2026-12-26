@@ -78,6 +78,7 @@ export function SystemAdminApp() {
   }, []);
 
   const [overview, setOverview] = useState<{
+    environment?: 'DEVELOPMENT' | 'STAGING' | 'PRODUCTION';
     server: { nodeVersion: string; platform: string; uptimeSeconds: number; rssMb: number; heapUsedMb: number; heapTotalMb: number; loadAvg: number[]; wsClients: number };
     database: { connected: boolean; latencyMs: number; tables: { users: number; stores: number; orders: number; drivers: number } };
     security: { activeSessions: number; failedLogins24h: number };
@@ -110,20 +111,20 @@ export function SystemAdminApp() {
   const [maintForm, setMaintForm] = useState({ enabled: false, messageAr: '', messageEn: '' });
   const [providerForm, setProviderForm] = useState({ smsProviderName: '', smsSenderId: '', mapsProviderName: 'OpenStreetMap + Leaflet', paymentProviderName: 'COD + Internal Wallet', smtpFrom: '' });
   const [versionsForm, setVersionsForm] = useState({
-    customerVersion: '2.2.0',
-    customerBuild: '4',
+    customerVersion: '2.4.0',
+    customerBuild: '5',
     customerApkUrl: '',
-    customerIosVersion: '2.2.0',
-    customerIosBuild: '4',
+    customerIosVersion: '2.4.0',
+    customerIosBuild: '5',
     customerIosUrl: '',
-    driverVersion: '2.2.0',
-    driverBuild: '4',
+    driverVersion: '2.4.0',
+    driverBuild: '5',
     driverApkUrl: '',
-    driverIosVersion: '2.2.0',
-    driverIosBuild: '4',
+    driverIosVersion: '2.4.0',
+    driverIosBuild: '5',
     driverIosUrl: '',
-    desktopVersion: '2.2.0',
-    desktopBuild: '4',
+    desktopVersion: '2.4.0',
+    desktopBuild: '5',
     desktopUrl: '',
   });
   const [verifyBackupText, setVerifyBackupText] = useState('');
@@ -214,20 +215,20 @@ export function SystemAdminApp() {
       const drvIosVer = ov.appVersions?.driverIos || ov.appVersions?.mobileIos;
       const deskVer = ov.appVersions?.desktopWindows || (ov.appVersions as Record<string, { version?: string; build?: number; installerUrl?: string; downloadUrl?: string }> | undefined)?.windowsDesktop;
       setVersionsForm({
-        customerVersion: custAndVer?.version || '2.2.0',
-        customerBuild: String(custAndVer?.buildCode ?? 4),
+        customerVersion: custAndVer?.version || '2.4.0',
+        customerBuild: String(custAndVer?.buildCode ?? 5),
         customerApkUrl: custAndVer?.downloadUrl || custAndVer?.apkUrl || '',
-        customerIosVersion: custIosVer?.version || '2.2.0',
-        customerIosBuild: String(custIosVer?.buildNumber ?? 4),
+        customerIosVersion: custIosVer?.version || '2.4.0',
+        customerIosBuild: String(custIosVer?.buildNumber ?? 5),
         customerIosUrl: custIosVer?.downloadUrl || custIosVer?.ipaUrl || '',
-        driverVersion: drvAndVer?.version || '2.2.0',
-        driverBuild: String(drvAndVer?.buildCode ?? 4),
+        driverVersion: drvAndVer?.version || '2.4.0',
+        driverBuild: String(drvAndVer?.buildCode ?? 5),
         driverApkUrl: drvAndVer?.downloadUrl || drvAndVer?.apkUrl || '',
-        driverIosVersion: drvIosVer?.version || '2.2.0',
-        driverIosBuild: String(drvIosVer?.buildNumber ?? 4),
+        driverIosVersion: drvIosVer?.version || '2.4.0',
+        driverIosBuild: String(drvIosVer?.buildNumber ?? 5),
         driverIosUrl: drvIosVer?.downloadUrl || drvIosVer?.ipaUrl || '',
-        desktopVersion: deskVer?.version || '2.2.0',
-        desktopBuild: String(deskVer?.build || 4),
+        desktopVersion: deskVer?.version || '2.4.0',
+        desktopBuild: String(deskVer?.build || 5),
         desktopUrl: deskVer?.downloadUrl || deskVer?.installerUrl || '',
       });
     } catch (err) {
@@ -424,6 +425,10 @@ export function SystemAdminApp() {
               await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
               setInMemoryToken(null);
               setUser(null);
+              setOverview(null);
+              setSessionsList([]);
+              setLoginAttempts([]);
+              setErrorsList([]);
             }}
             className="w-full py-2 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center gap-2 cursor-pointer"
           >
@@ -461,13 +466,25 @@ export function SystemAdminApp() {
 
         {(errorMsg || successMsg) && (
           <div className="space-y-2">
-            {errorMsg && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
-            {successMsg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{successMsg}</div>}
+            {errorMsg && <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-300 text-xs">{errorMsg}</div>}
+            {successMsg && <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs">{successMsg}</div>}
           </div>
         )}
 
         {tab === 'health' && overview && (
           <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs">
+              <div className="font-bold">{t('بيئة التشغيل النشطة حالياً', 'Active Runtime Environment')}</div>
+              <span
+                className={`px-2.5 py-1 rounded-md font-mono font-bold ${
+                  overview.environment === 'PRODUCTION'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-300'
+                }`}
+              >
+                {overview.environment || 'DEVELOPMENT'}
+              </span>
+            </div>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C]">
                 <div className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
@@ -531,15 +548,15 @@ export function SystemAdminApp() {
                 value={maintForm.messageAr}
                 onChange={(e) => setMaintForm({ ...maintForm, messageAr: e.target.value })}
                 placeholder={t('رسالة الصيانة بالعربية', 'Maintenance message AR')}
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
               />
               <input
                 value={maintForm.messageEn}
                 onChange={(e) => setMaintForm({ ...maintForm, messageEn: e.target.value })}
                 placeholder={t('رسالة الصيانة بالإنجليزية', 'Maintenance message EN')}
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
               />
-              <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+              <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer">
                 {t('تطبيق حالة الصيانة', 'Save Maintenance State')}
               </button>
             </form>
@@ -550,10 +567,10 @@ export function SystemAdminApp() {
           <div className="space-y-3">
             <h2 className="text-lg font-bold">{t('الجلسات المسجلة والمفتوحة', 'Active & Historical Sessions')}</h2>
             {sessionsList.map((s) => (
-              <div key={s.id} className="p-4 bg-white rounded-xl border border-stone-200 flex items-center justify-between text-xs">
+              <div key={s.id} className="p-4 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] flex items-center justify-between text-xs">
                 <div>
                   <div className="font-bold">{s.fullName} ({s.email})</div>
-                  <div className="text-stone-500">
+                  <div className="text-stone-500 dark:text-stone-400">
                     {s.portal} · IP: {s.ipAddress} · {new Date(s.createdAt).toLocaleString()} ·{' '}
                     {s.revokedAt ? t('ملغاة', 'REVOKED') : t('نشطة', 'ACTIVE')}
                   </div>
@@ -566,7 +583,7 @@ export function SystemAdminApp() {
                       setSuccessMsg(t('تم إنهاء الجلسة', 'Session revoked'));
                       await loadSysAdmin();
                     }}
-                    className="px-3 py-1.5 rounded border border-red-300 text-red-700 font-semibold cursor-pointer"
+                    className="px-3 py-1.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 font-semibold cursor-pointer"
                   >
                     {t('سحب الجلسة', 'Revoke')}
                   </button>
@@ -580,11 +597,11 @@ export function SystemAdminApp() {
           <div className="space-y-3">
             <h2 className="text-lg font-bold">{t('سجل محاولات الدخول والحماية من التخمين', 'Login Attempts & Brute-Force Monitor')}</h2>
             {loginAttempts.map((a) => (
-              <div key={a.id} className="p-3 bg-white rounded-xl border border-stone-200 flex justify-between text-xs">
+              <div key={a.id} className="p-3 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] flex justify-between text-xs">
                 <span>
                   <strong>{a.email}</strong> · {a.ipAddress} · {a.reason}
                 </span>
-                <span className={a.success ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                <span className={a.success ? 'text-emerald-700 dark:text-emerald-400 font-bold' : 'text-red-700 dark:text-red-400 font-bold'}>
                   {a.success ? 'SUCCESS' : 'FAILED'} · {new Date(a.createdAt).toLocaleString()}
                 </span>
               </div>
@@ -602,19 +619,19 @@ export function SystemAdminApp() {
                   await apiRequest('/api/sysadmin/errors/clear', { method: 'POST' });
                   await loadSysAdmin();
                 }}
-                className="px-3 py-1.5 rounded border border-stone-300 bg-white text-xs font-semibold cursor-pointer"
+                className="px-3 py-1.5 rounded border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
               >
                 {t('مسح السجل', 'Clear Error Logs')}
               </button>
             </div>
             {errorsList.length === 0 ? (
-              <div className="p-6 bg-white rounded-xl border border-stone-200 text-xs text-stone-500">
+              <div className="p-6 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] text-xs text-stone-500 dark:text-stone-400">
                 {t('لا توجد أخطاء مسجلة.', 'Zero unhandled server errors logged.')}
               </div>
             ) : (
               errorsList.map((e) => (
-                <div key={e.id} className="p-3 bg-white rounded-xl border border-red-200 text-xs font-mono">
-                  <div className="font-bold text-red-700">{e.method} {e.route} [{e.statusCode}]</div>
+                <div key={e.id} className="p-3 bg-white dark:bg-[#1C2128] rounded-xl border border-red-200 dark:border-red-900/60 text-xs font-mono">
+                  <div className="font-bold text-red-700 dark:text-red-400">{e.method} {e.route} [{e.statusCode}]</div>
                   <div>{e.message}</div>
                 </div>
               ))
@@ -624,13 +641,13 @@ export function SystemAdminApp() {
 
         {tab === 'backups' && overview && (
           <div className="space-y-6">
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-3">
+            <div className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3">
               <h2 className="text-base font-bold">{t('المهام المجدولة والتنفيذ الفوري', 'Scheduled Jobs Runner')}</h2>
               {overview.jobs.map((job) => (
-                <div key={job.id} className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between text-xs">
+                <div key={job.id} className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] flex items-center justify-between text-xs">
                   <div>
                     <div className="font-mono font-bold">{job.jobName}</div>
-                    <div className="text-stone-500">
+                    <div className="text-stone-500 dark:text-stone-400">
                       Status: {job.status} · Last Run: {job.lastRunAt ? new Date(job.lastRunAt).toLocaleString() : 'Never'}
                     </div>
                   </div>
@@ -641,7 +658,7 @@ export function SystemAdminApp() {
                       setSuccessMsg(t(`تم تشغيل المهمة ${job.jobName}`, `Job ${job.jobName} executed`));
                       await loadSysAdmin();
                     }}
-                    className="px-3 py-1.5 rounded bg-[#0D0E11] text-[#D4AF37] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    className="px-3 py-1.5 rounded bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Play className="w-3 h-3" />
                     <span>{t('تشغيل الآن', 'Run Now')}</span>
@@ -650,7 +667,7 @@ export function SystemAdminApp() {
               ))}
             </div>
 
-            <div className="p-5 bg-white rounded-xl border border-stone-200 space-y-4">
+            <div className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-4">
               <div className="flex flex-wrap justify-between items-center gap-3">
                 <h2 className="text-base font-bold">{t('إنشاء وتحميل والتحقق من النسخ الاحتياطي', 'PostgreSQL Snapshot Backups')}</h2>
                 <button
@@ -663,29 +680,29 @@ export function SystemAdminApp() {
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = `mawasil-backup-${res.backup.id}.json`;
+                    a.download = `wesal-backup-${res.backup.id}.json`;
                     a.click();
                     URL.revokeObjectURL(url);
                     setSuccessMsg(`Backup #${res.backup.id} SHA-256: ${res.backup.checksum.slice(0, 16)}...`);
                     await loadSysAdmin();
                   }}
-                  className="px-4 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer"
                 >
                   {t('إنشاء وتحميل نسخة احتياطية JSON', 'Create & Download JSON Backup')}
                 </button>
               </div>
               {overview.backups.map((b) => (
-                <div key={b.id} className="p-3 rounded-lg bg-stone-50 text-xs font-mono flex justify-between">
+                <div key={b.id} className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] text-xs font-mono flex justify-between">
                   <span>Backup #{b.id} · {b.summaryJson?.sizeBytes ?? 0} bytes</span>
                   <span>SHA256: {b.checksum.slice(0, 20)}...</span>
                 </div>
               ))}
-              <div className="space-y-2 pt-2 border-t border-stone-100">
+              <div className="space-y-2 pt-2 border-t border-stone-100 dark:border-[#2A313C]">
                 <textarea
                   value={verifyBackupText}
                   onChange={(e) => setVerifyBackupText(e.target.value)}
                   placeholder={t('الصق ملف النسخة الاحتياطية JSON للتحقق من سلامتها (SHA-256)...', 'Paste backup JSON to verify integrity...')}
-                  className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono h-24"
+                  className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs font-mono h-24"
                 />
                 <button
                   type="button"
@@ -701,7 +718,7 @@ export function SystemAdminApp() {
                       setErrorMsg((err as Error).message);
                     }
                   }}
-                  className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-lg border border-stone-300 dark:border-[#2A313C] text-xs font-bold cursor-pointer"
                 >
                   {t('فحص سلامة النسخة', 'Verify Snapshot')}
                 </button>
@@ -719,10 +736,10 @@ export function SystemAdminApp() {
                 setSuccessMsg(t('تم حفظ إعدادات مزودي الخدمة', 'Providers updated'));
                 await loadSysAdmin();
               }}
-              className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+              className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
             >
               <h2 className="text-base font-bold">{t('حالة وإعدادات المزودين (دون كشف المفاتيح السرية)', 'External Service Providers')}</h2>
-              <div className="grid grid-cols-2 gap-2 text-xs bg-stone-50 p-3 rounded-lg">
+              <div className="grid grid-cols-2 gap-2 text-xs bg-stone-50 dark:bg-[#101216] p-3 rounded-lg">
                 <div>SMS OTP Key: <strong>{providers.smsOtp.configured ? 'Configured' : 'Missing'}</strong></div>
                 <div>SMTP Host: <strong>{providers.emailSmtp.configured ? 'Configured' : 'Missing'}</strong></div>
                 <div>Maps Tiles: <strong>OpenStreetMap + Leaflet</strong></div>
@@ -732,21 +749,21 @@ export function SystemAdminApp() {
                 value={providerForm.smsProviderName}
                 onChange={(e) => setProviderForm({ ...providerForm, smsProviderName: e.target.value })}
                 placeholder="SMS Provider Name"
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
               />
               <input
                 value={providerForm.smsSenderId}
                 onChange={(e) => setProviderForm({ ...providerForm, smsSenderId: e.target.value })}
                 placeholder="SMS Sender ID"
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
               />
               <input
                 value={providerForm.smtpFrom}
                 onChange={(e) => setProviderForm({ ...providerForm, smtpFrom: e.target.value })}
                 placeholder="SMTP From Address"
-                className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
+                className="w-full px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg text-xs"
               />
-              <button type="submit" className="px-5 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+              <button type="submit" className="px-5 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer">
                 {t('حفظ المزودين', 'Save Providers')}
               </button>
             </form>
@@ -762,35 +779,35 @@ export function SystemAdminApp() {
                       customerAndroid: {
                         version: versionsForm.customerVersion,
                         buildCode: Number(versionsForm.customerBuild),
-                        packageId: 'com.mawasil.customer',
+                        packageId: 'com.wesal.customer',
                         apkUrl: versionsForm.customerApkUrl,
                         downloadUrl: versionsForm.customerApkUrl,
                       },
                       customerIos: {
                         version: versionsForm.customerIosVersion,
                         buildNumber: Number(versionsForm.customerIosBuild),
-                        bundleIdentifier: 'com.mawasil.customer',
+                        bundleIdentifier: 'com.wesal.customer',
                         ipaUrl: versionsForm.customerIosUrl,
                         downloadUrl: versionsForm.customerIosUrl,
                       },
                       driverAndroid: {
                         version: versionsForm.driverVersion,
                         buildCode: Number(versionsForm.driverBuild),
-                        packageId: 'com.mawasil.driver',
+                        packageId: 'com.wesal.driver',
                         apkUrl: versionsForm.driverApkUrl,
                         downloadUrl: versionsForm.driverApkUrl,
                       },
                       driverIos: {
                         version: versionsForm.driverIosVersion,
                         buildNumber: Number(versionsForm.driverIosBuild),
-                        bundleIdentifier: 'com.mawasil.driver',
+                        bundleIdentifier: 'com.wesal.driver',
                         ipaUrl: versionsForm.driverIosUrl,
                         downloadUrl: versionsForm.driverIosUrl,
                       },
                       desktopWindows: {
                         version: versionsForm.desktopVersion,
                         build: Number(versionsForm.desktopBuild),
-                        packageId: 'com.mawasil.desktop',
+                        packageId: 'com.wesal.desktop',
                         installerUrl: versionsForm.desktopUrl,
                         downloadUrl: versionsForm.desktopUrl,
                       },
@@ -801,7 +818,7 @@ export function SystemAdminApp() {
                   setErrorMsg((err as Error).message);
                 }
               }}
-              className="p-5 bg-white rounded-xl border border-stone-200 space-y-3"
+              className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
             >
               <h2 className="text-base font-bold">{t('إصدارات التطبيقات وروابط التحميل (/downloads)', 'Application Versions & Download Links')}</h2>
               <div className="grid grid-cols-2 gap-2 text-xs">
@@ -809,19 +826,19 @@ export function SystemAdminApp() {
                   value={versionsForm.customerVersion}
                   onChange={(e) => setVersionsForm({ ...versionsForm, customerVersion: e.target.value })}
                   placeholder="Customer Android Version"
-                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg font-mono"
                 />
                 <input
                   value={versionsForm.customerApkUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, customerApkUrl: e.target.value })}
                   placeholder="Customer Android APK URL (GitHub auto)"
-                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                 />
                 <input
                   value={versionsForm.customerIosVersion}
                   onChange={(e) => setVersionsForm({ ...versionsForm, customerIosVersion: e.target.value })}
                   placeholder="Customer iOS Version"
-                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg font-mono"
                 />
                 <input
                   value={versionsForm.customerIosUrl}

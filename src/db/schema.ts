@@ -161,7 +161,11 @@ export const merchants = pgTable(
     ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('4.80'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('merchants_type_idx').on(table.type)],
+  (table) => [
+    index('merchants_type_idx').on(table.type),
+    index('merchants_owner_user_idx').on(table.ownerUserId),
+    index('merchants_status_idx').on(table.verificationStatus),
+  ],
 );
 
 export const stores = pgTable(
@@ -331,25 +335,32 @@ export const inventory = pgTable(
 );
 
 // 6. Drivers, Driver Locations, Legacy Couriers, Documents
-export const drivers = pgTable('drivers', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id')
-    .notNull()
-    .unique()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  zoneId: integer('zone_id').references(() => deliveryZones.id),
-  vehicleType: text('vehicle_type').notNull().default('MOTORCYCLE'),
-  plateNumber: text('plate_number').notNull().default(''),
-  nationalId: text('national_id').notNull().default(''),
-  verificationStatus: text('verification_status').notNull().default('PENDING'),
-  isOnline: boolean('is_online').notNull().default(false),
-  currentLat: doublePrecision('current_lat'),
-  currentLng: doublePrecision('current_lng'),
-  lastLocationAt: timestamp('last_location_at'),
-  ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('0.00'),
-  totalDeliveries: integer('total_deliveries').notNull().default(0),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const drivers = pgTable(
+  'drivers',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    zoneId: integer('zone_id').references(() => deliveryZones.id),
+    vehicleType: text('vehicle_type').notNull().default('MOTORCYCLE'),
+    plateNumber: text('plate_number').notNull().default(''),
+    nationalId: text('national_id').notNull().default(''),
+    verificationStatus: text('verification_status').notNull().default('PENDING'),
+    isOnline: boolean('is_online').notNull().default(false),
+    currentLat: doublePrecision('current_lat'),
+    currentLng: doublePrecision('current_lng'),
+    lastLocationAt: timestamp('last_location_at'),
+    ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('0.00'),
+    totalDeliveries: integer('total_deliveries').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('drivers_status_online_idx').on(table.verificationStatus, table.isOnline),
+    index('drivers_zone_idx').on(table.zoneId),
+  ],
+);
 
 export const driverLocations = pgTable(
   'driver_locations',
@@ -420,7 +431,10 @@ export const documents = pgTable(
     reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('documents_entity_idx').on(table.entityType, table.entityId)],
+  (table) => [
+    index('documents_entity_idx').on(table.entityType, table.entityId),
+    index('documents_owner_user_idx').on(table.ownerUserId),
+  ],
 );
 
 // 7. Carts, Orders, Order Items, Status History, Deliveries, Driver Assignments
@@ -487,6 +501,7 @@ export const orders = pgTable(
     index('orders_store_idx').on(table.storeId),
     index('orders_driver_idx').on(table.driverId),
     index('orders_status_idx').on(table.status),
+    index('orders_created_idx').on(table.createdAt),
     index('orders_idempotency_idx').on(table.customerId, table.idempotencyKey),
   ],
 );
@@ -761,24 +776,31 @@ export const notifications = pgTable(
   ],
 );
 
-export const supportTickets = pgTable('support_tickets', {
-  id: serial('id').primaryKey(),
-  profileId: integer('profile_id').references(() => profiles.id, { onDelete: 'set null' }),
-  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
-  contactName: text('contact_name').notNull().default(''),
-  contactEmail: text('contact_email').notNull().default(''),
-  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
-  category: text('category').notNull().default('GENERAL'),
-  subject: text('subject').notNull(),
-  message: text('message').notNull(),
-  adminReply: text('admin_reply').default(''),
-  repliedAt: timestamp('replied_at'),
-  repliedByUserId: integer('replied_by_user_id').references(() => users.id),
-  priority: text('priority').notNull().default('NORMAL'),
-  status: text('status').notNull().default('OPEN'),
-  assignedTo: integer('assigned_to').references(() => profiles.id),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const supportTickets = pgTable(
+  'support_tickets',
+  {
+    id: serial('id').primaryKey(),
+    profileId: integer('profile_id').references(() => profiles.id, { onDelete: 'set null' }),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    contactName: text('contact_name').notNull().default(''),
+    contactEmail: text('contact_email').notNull().default(''),
+    orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    category: text('category').notNull().default('GENERAL'),
+    subject: text('subject').notNull(),
+    message: text('message').notNull(),
+    adminReply: text('admin_reply').default(''),
+    repliedAt: timestamp('replied_at'),
+    repliedByUserId: integer('replied_by_user_id').references(() => users.id),
+    priority: text('priority').notNull().default('NORMAL'),
+    status: text('status').notNull().default('OPEN'),
+    assignedTo: integer('assigned_to').references(() => profiles.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('support_tickets_user_idx').on(table.userId),
+    index('support_tickets_order_idx').on(table.orderId),
+  ],
+);
 
 export const auditLogs = pgTable(
   'audit_logs',

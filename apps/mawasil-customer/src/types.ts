@@ -7,6 +7,7 @@ export interface AuthUser {
   phone: string;
   roleCode: UserRoleCode;
   preferredLang: 'ar' | 'en';
+  avatarUrl?: string;
 }
 
 export interface DeliveryZone {

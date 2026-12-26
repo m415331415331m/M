@@ -1,6 +1,7 @@
 import {
   buildNetworkProfile,
   canRetryRequest,
+  clearSwrCache,
   computeRetryDelayMs,
   isRetryableHttpStatus,
   readSwrCache,
@@ -15,6 +16,7 @@ import {
   readPersistedPortalToken,
   resolvePortalScope,
 } from '../core/portalStatePersistence';
+import { formatFriendlyHttpError } from '../core/runtimeEnv';
 
 function getBrowserStores() {
   if (typeof window === 'undefined') {
@@ -56,6 +58,10 @@ export class ApiHttpError extends Error {
 export function setInMemoryToken(token: string | null): void {
   const changed = inMemoryBearerToken !== token;
   inMemoryBearerToken = token;
+  if (changed) {
+    inFlightGets.clear();
+    clearSwrCache();
+  }
   const { scope, sessionStore, localStore } = getBrowserStores();
   persistPortalToken(scope, token, sessionStore, localStore);
   if (changed && wsListeners.size > 0 && typeof window !== 'undefined') {
@@ -201,8 +207,16 @@ export async function apiRequest<T>(
         const data = (await response.json().catch(() => ({}))) as T & { error?: string; errorAr?: string };
         if (!response.ok) {
           if (attempt < maxRetries && isRetryableHttpStatus(response.status)) {
-            await sleep(computeRetryDelayMs(attempt));
-            continue;
+            if (response.status === 429) {
+              const retryAfterSec = Number(response.headers.get('Retry-After') || 0);
+              if (Number.isFinite(retryAfterSec) && retryAfterSec <= 2 && retryAfterSec > 0) {
+                await sleep(Math.max(retryAfterSec * 1000, computeRetryDelayMs(attempt)));
+                continue;
+              }
+            } else {
+              await sleep(computeRetryDelayMs(attempt));
+              continue;
+            }
           }
           if (
             response.status === 401 &&
@@ -213,7 +227,12 @@ export async function apiRequest<T>(
           ) {
             setInMemoryToken(null);
           }
-          throw new ApiHttpError(data.errorAr || data.error || `HTTP ${response.status}`, response.status);
+          const docLang =
+            typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en' : 'ar';
+          throw new ApiHttpError(
+            formatFriendlyHttpError(response.status, data.errorAr, data.error, docLang),
+            response.status,
+          );
         }
         if (method === 'GET' && options.swrCacheKey) {
           writeSwrCache(options.swrCacheKey, data);

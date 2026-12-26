@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
@@ -51,3 +52,27 @@ export const createPool = () => {
 
 const pool = createPool();
 export const db = drizzle(pool, { schema });
+
+let ensureIndexesPromise: Promise<void> | null = null;
+
+export async function ensurePerformanceIndexes(): Promise<void> {
+  if (!ensureIndexesPromise) {
+    ensureIndexesPromise = (async () => {
+      const ddlStatements = [
+        `CREATE INDEX IF NOT EXISTS merchants_owner_user_idx ON merchants (owner_user_id);`,
+        `CREATE INDEX IF NOT EXISTS merchants_status_idx ON merchants (verification_status);`,
+        `CREATE INDEX IF NOT EXISTS drivers_status_online_idx ON drivers (verification_status, is_online);`,
+        `CREATE INDEX IF NOT EXISTS drivers_zone_idx ON drivers (zone_id);`,
+        `CREATE INDEX IF NOT EXISTS documents_owner_user_idx ON documents (owner_user_id);`,
+        `CREATE INDEX IF NOT EXISTS orders_created_idx ON orders (created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS support_tickets_user_idx ON support_tickets (user_id);`,
+        `CREATE INDEX IF NOT EXISTS support_tickets_order_idx ON support_tickets (order_id);`,
+      ];
+      for (const stmt of ddlStatements) {
+        await db.execute(sql.raw(stmt)).catch(() => {});
+      }
+    })();
+  }
+  return ensureIndexesPromise;
+}
+

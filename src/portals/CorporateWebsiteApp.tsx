@@ -370,13 +370,13 @@ export function CorporateWebsiteApp() {
                     cta: t('مركز المساعدة', 'Help Center'),
                   },
                 ].map((card) => (
-                  <div key={card.title} className="p-6 bg-white rounded-xl border border-stone-200 flex flex-col justify-between space-y-4">
+                  <div key={card.title} className="p-6 bg-white dark:bg-[#16181D] rounded-xl border border-stone-200 dark:border-stone-800 flex flex-col justify-between space-y-4">
                     <div className="space-y-3">
                       <card.icon className="w-6 h-6 text-[#C59B27]" />
-                      <h3 className="text-lg font-bold text-[#0D0E11]">{card.title}</h3>
-                      <p className="text-sm text-stone-600 leading-relaxed">{card.desc}</p>
+                      <h3 className="text-lg font-bold text-[#0D0E11] dark:text-stone-100">{card.title}</h3>
+                      <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">{card.desc}</p>
                     </div>
-                    <a href={card.href} className="text-xs font-bold text-[#0D0E11] underline underline-offset-4 hover:text-[#C59B27]">
+                    <a href={card.href} className="text-xs font-bold text-[#0D0E11] dark:text-[#E6C65A] underline underline-offset-4 hover:text-[#C59B27]">
                       {card.cta}
                     </a>
                   </div>
@@ -385,31 +385,31 @@ export function CorporateWebsiteApp() {
             </section>
 
             {/* Active Delivery Zones from Database */}
-            <section className="p-8 bg-white rounded-2xl border border-stone-200 space-y-6">
+            <section className="p-8 bg-white dark:bg-[#16181D] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-xl font-bold text-[#0D0E11]">{t('نطاقات التغطية المفعّلة', 'Active Service Coverage Zones')}</h2>
-                  <p className="text-xs text-stone-500 mt-1">
+                  <h2 className="text-xl font-bold text-[#0D0E11] dark:text-stone-100">{t('نطاقات التغطية المفعّلة', 'Active Service Coverage Zones')}</h2>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
                     {t('تُحدَّث النطاقات ورسوم التوصيل مركزياً من لوحة الإدارة بدون قيم ثابتة.', 'Zones and delivery tariffs are dynamically configured from the central Admin Console.')}
                   </p>
                 </div>
-                <span className="font-mono text-xs px-3 py-1 rounded-lg bg-stone-100 text-stone-700">
+                <span className="font-mono text-xs px-3 py-1 rounded-lg bg-stone-100 dark:bg-[#1F232B] text-stone-700 dark:text-stone-200">
                   {t('العملة:', 'Currency:')} {activeCurrency}
                 </span>
               </div>
               {zones.length === 0 ? (
-                <p className="text-sm text-stone-500">{t('لم يتم تفعيل نطاقات تغطية بعد.', 'No active coverage zones configured yet.')}</p>
+                <p className="text-sm text-stone-500 dark:text-stone-400">{t('لم يتم تفعيل نطاقات تغطية بعد.', 'No active coverage zones configured yet.')}</p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {zones.map((z) => (
-                    <div key={z.id} className="p-4 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between">
+                    <div key={z.id} className="p-4 rounded-xl bg-stone-50 dark:bg-[#1F232B] border border-stone-200 dark:border-stone-700 flex items-center justify-between">
                       <div>
-                        <div className="font-bold text-sm text-[#0D0E11]">{isAr ? z.nameAr : z.nameEn}</div>
-                        <div className="text-xs text-stone-500">{z.city} · {z.country}</div>
+                        <div className="font-bold text-sm text-[#0D0E11] dark:text-stone-100">{isAr ? z.nameAr : z.nameEn}</div>
+                        <div className="text-xs text-stone-500 dark:text-stone-400">{z.city} · {z.country}</div>
                       </div>
-                      <div className="text-end font-mono text-xs tabular-nums text-stone-700">
+                      <div className="text-end font-mono text-xs tabular-nums text-stone-700 dark:text-stone-300">
                         <div>{Number(z.baseFee).toFixed(0)} {z.currencyCode}</div>
-                        <div className="text-[11px] text-stone-500">{z.radiusKm} km</div>
+                        <div className="text-[11px] text-stone-500 dark:text-stone-400">{z.radiusKm} km</div>
                       </div>
                     </div>
                   ))}
@@ -569,9 +569,9 @@ export function CorporateWebsiteApp() {
                         aEn: 'When enabled, the customer sees a 4-digit handover code on order tracking that the driver enters upon delivery.',
                       },
                     ].map((faq) => (
-                      <div key={faq.qEn} className="p-4 rounded-xl bg-stone-50 border border-stone-200 space-y-1">
-                        <div className="font-bold text-sm text-[#0D0E11]">{isAr ? faq.qAr : faq.qEn}</div>
-                        <p className="text-xs text-stone-600 leading-relaxed">{isAr ? faq.aAr : faq.aEn}</p>
+                      <div key={faq.qEn} className="p-4 rounded-xl bg-stone-50 dark:bg-[#1F232B] border border-stone-200 dark:border-stone-700 space-y-1">
+                        <div className="font-bold text-sm text-[#0D0E11] dark:text-stone-100">{isAr ? faq.qAr : faq.qEn}</div>
+                        <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">{isAr ? faq.aAr : faq.aEn}</p>
                       </div>
                     ))}
                   </div>
@@ -579,10 +579,10 @@ export function CorporateWebsiteApp() {
               </div>
 
               {/* Official Contact Metadata Card (strictly real configured values only) */}
-              <div className="p-6 bg-white rounded-2xl border border-stone-200 space-y-3">
-                <h2 className="text-base font-bold text-[#0D0E11]">{t('بيانات التواصل المؤسسي المعتمدة', 'Configured Corporate Contact Details')}</h2>
+              <div className="p-6 bg-white dark:bg-[#16181D] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-3">
+                <h2 className="text-base font-bold text-[#0D0E11] dark:text-stone-100">{t('بيانات التواصل المؤسسي المعتمدة', 'Configured Corporate Contact Details')}</h2>
                 {company.officialEmail || company.supportEmail || company.officialPhone || company.supportPhone || company.hqAddressAr || company.registrationNumber || company.crNumber ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-stone-700">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-stone-700 dark:text-stone-300">
                     {(company.officialEmail || company.supportEmail) && (
                       <div className="flex items-center gap-2">
                         <Mail className="w-4 h-4 text-[#C59B27]" />
@@ -602,13 +602,13 @@ export function CorporateWebsiteApp() {
                       </div>
                     )}
                     {(company.registrationNumber || company.crNumber) && (
-                      <div className="sm:col-span-2 font-mono text-stone-500">
+                      <div className="sm:col-span-2 font-mono text-stone-500 dark:text-stone-400">
                         {t('السجل التجاري:', 'CR Number:')} {company.registrationNumber || company.crNumber}
                       </div>
                     )}
                   </div>
                 ) : (
-                  <p className="text-xs text-stone-500">
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
                     {t(
                       'لم يُضف المشرف بيانات المقر والهاتف الرسمي في إعدادات الشركة بعد. يمكنك إرسال استفسارك مباشرة عبر النموذج المقابل وسيُحفظ في تذاكر الإدارة.',
                       'Official HQ address and phone details have not been entered in Admin Company Profile settings yet. Submit an inquiry via the form to reach our operations desk directly.',
@@ -621,9 +621,9 @@ export function CorporateWebsiteApp() {
             {/* Real Ticket / Inquiry Form */}
             <form
               onSubmit={(e) => handleInquirySubmit(e, route.toUpperCase())}
-              className="lg:col-span-5 p-6 bg-white rounded-2xl border border-stone-200 space-y-4"
+              className="lg:col-span-5 p-6 bg-white dark:bg-[#16181D] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4"
             >
-              <h2 className="text-lg font-bold text-[#0D0E11]">
+              <h2 className="text-lg font-bold text-[#0D0E11] dark:text-stone-100">
                 {route === 'partner' && t('نموذج طلب شراكة تجارية', 'Merchant Partnership Inquiry')}
                 {route === 'drive' && t('نموذج طلب الانضمام كمندوب', 'Driver Fleet Inquiry')}
                 {route === 'careers' && t('إرسال طلب توظيف', 'Submit Career Application')}
@@ -631,10 +631,10 @@ export function CorporateWebsiteApp() {
               </h2>
 
               {inquiryError && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{inquiryError}</div>
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-300 text-xs">{inquiryError}</div>
               )}
               {inquirySuccess && (
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{inquirySuccess}</div>
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs">{inquirySuccess}</div>
               )}
 
               <input
@@ -642,7 +642,7 @@ export function CorporateWebsiteApp() {
                 value={inquiryForm.contactName}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, contactName: e.target.value })}
                 placeholder={t('الاسم الكامل / اسم المنشأة', 'Full Name / Business Name')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-stone-900 dark:text-stone-100 text-sm"
               />
               <input
                 type="email"
@@ -650,14 +650,14 @@ export function CorporateWebsiteApp() {
                 value={inquiryForm.contactEmail}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, contactEmail: e.target.value })}
                 placeholder={t('البريد الإلكتروني للتواصل', 'Contact Email')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-stone-900 dark:text-stone-100 text-sm"
               />
               <input
                 required
                 value={inquiryForm.subject}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, subject: e.target.value })}
                 placeholder={t('عنوان الطلب أو الموضوع', 'Subject')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-stone-900 dark:text-stone-100 text-sm"
               />
               <textarea
                 required
@@ -665,12 +665,12 @@ export function CorporateWebsiteApp() {
                 value={inquiryForm.message}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, message: e.target.value })}
                 placeholder={t('اكتب تفاصيل الطلب أو الخبرة أو المدينة...', 'Write your inquiry details, city, or experience...')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-stone-900 dark:text-stone-100 text-sm"
               />
               <button
                 type="submit"
                 disabled={inquiryBusy}
-                className="w-full py-3 rounded-xl bg-[#0D0E11] text-[#D4AF37] font-bold text-sm hover:bg-[#1E2027] disabled:opacity-50 cursor-pointer"
+                className="w-full py-3 rounded-xl bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold text-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {inquiryBusy ? t('جاري الإرسال...', 'Sending...') : t('إرسال إلى مكتب العمليات', 'Submit to Operations Desk')}
               </button>

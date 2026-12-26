@@ -48,12 +48,34 @@ let memoryToken: string | null = null;
 let SecureStoreModule: typeof import('expo-secure-store') | null = null;
 const inFlightGets = new Map<string, Promise<unknown>>();
 const memoryGetCache = new Map<string, { data: unknown; timestamp: number }>();
+let activeCacheUserId: number | null = null;
 let cacheGeneration = 0;
 let pendingInvalidation: Promise<void> = Promise.resolve();
 let onUnauthorizedHandler: (() => void) | null = null;
 const tokenListeners = new Set<(token: string | null) => void>();
 let currentConnectionState: RealtimeConnectionState = 'connecting';
 const connectionStateListeners = new Set<(state: RealtimeConnectionState) => void>();
+
+function isUserPrivatePath(path: string): boolean {
+  return (
+    path.startsWith('/api/driver/') ||
+    path.startsWith('/api/notifications') ||
+    path.startsWith('/api/support/') ||
+    path.startsWith('/api/auth/sessions')
+  );
+}
+
+function getScopedCacheKey(path: string, uidSnapshot = activeCacheUserId): string {
+  if (!isUserPrivatePath(path)) return path;
+  return `u:${uidSnapshot ?? 'anon'}:${path}`;
+}
+
+export function setActiveCacheUserId(uid: number | null): void {
+  if (activeCacheUserId !== uid) {
+    activeCacheUserId = uid;
+    inFlightGets.clear();
+  }
+}
 
 function setConnectionState(next: RealtimeConnectionState) {
   if (currentConnectionState === next) return;
@@ -101,16 +123,24 @@ export function invalidateApiCache(prefix?: string): Promise<void> {
   cacheGeneration += 1;
   if (!prefix) {
     memoryGetCache.clear();
+    inFlightGets.clear();
   } else {
     for (const key of Array.from(memoryGetCache.keys())) {
-      if (key.startsWith(prefix)) memoryGetCache.delete(key);
+      if (key.startsWith(prefix) || key.includes(`:${prefix}`)) memoryGetCache.delete(key);
+    }
+    for (const key of Array.from(inFlightGets.keys())) {
+      if (key.startsWith(prefix)) inFlightGets.delete(key);
     }
   }
   const runCleanup = async () => {
     try {
       const keys = await AsyncStorage.getAllKeys();
-      const targetPrefix = prefix ? `${GET_CACHE_PREFIX}${prefix}` : GET_CACHE_PREFIX;
-      const toRemove = keys.filter((k) => k.startsWith(targetPrefix));
+      const toRemove = keys.filter((k) => {
+        if (!k.startsWith(GET_CACHE_PREFIX)) return false;
+        if (!prefix) return true;
+        const inner = k.slice(GET_CACHE_PREFIX.length);
+        return inner.startsWith(prefix) || inner.includes(`:${prefix}`);
+      });
       if (toRemove.length > 0) {
         await AsyncStorage.multiRemove(toRemove);
       }
@@ -123,17 +153,19 @@ export function invalidateApiCache(prefix?: string): Promise<void> {
 }
 
 export async function readCachedGet<T>(path: string): Promise<T | null> {
+  if (isUserPrivatePath(path) && !activeCacheUserId) return null;
+  const scopedKey = getScopedCacheKey(path);
   const capturedGen = cacheGeneration;
   await pendingInvalidation;
   if (capturedGen !== cacheGeneration) return null;
-  const mem = memoryGetCache.get(path);
+  const mem = memoryGetCache.get(scopedKey);
   if (mem) return mem.data as T;
   try {
-    const raw = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${path}`);
+    const raw = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${scopedKey}`);
     if (!raw || capturedGen !== cacheGeneration) return null;
     const parsed = JSON.parse(raw) as T;
     if (capturedGen !== cacheGeneration) return null;
-    memoryGetCache.set(path, { data: parsed, timestamp: Date.now() - SWR_FRESH_MS });
+    memoryGetCache.set(scopedKey, { data: parsed, timestamp: Date.now() - SWR_FRESH_MS });
     return parsed;
   } catch {
     return null;
@@ -198,7 +230,16 @@ export async function getStoredToken(): Promise<string | null> {
 export async function setStoredToken(token: string | null): Promise<void> {
   const prev = memoryToken;
   memoryToken = token;
-  if (!token) memoryGetCache.clear();
+  if (!token) {
+    activeCacheUserId = null;
+    inFlightGets.clear();
+    await invalidateApiCache('/api/driver/');
+    await invalidateApiCache('/api/notifications');
+    await invalidateApiCache('/api/support/');
+    await invalidateApiCache('/api/auth/sessions');
+  } else if (prev !== token) {
+    inFlightGets.clear();
+  }
   try {
     const store = await getSecureStore();
     if (store) {
@@ -230,8 +271,17 @@ export async function setStoredToken(token: string | null): Promise<void> {
 export async function setCachedUser(userJson: string | null): Promise<void> {
   try {
     if (userJson) {
+      try {
+        const parsed = JSON.parse(userJson) as { id?: unknown };
+        if (typeof parsed?.id === 'number') {
+          setActiveCacheUserId(parsed.id);
+        }
+      } catch {
+        // ignore parse check
+      }
       await AsyncStorage.setItem(USER_CACHE_KEY, userJson);
     } else {
+      setActiveCacheUserId(null);
       await AsyncStorage.removeItem(USER_CACHE_KEY);
       await AsyncStorage.removeItem(LEGACY_USER_CACHE_KEY);
     }
@@ -399,6 +449,8 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const method = (options.method ?? 'GET').toUpperCase();
   const isCacheableGet = method === 'GET' && !path.startsWith('/api/auth/session');
+  const reqUidSnapshot = activeCacheUserId;
+  const scopedKey = getScopedCacheKey(path, reqUidSnapshot);
 
   const execNetwork = async (): Promise<T> => {
     const reqGen = cacheGeneration;
@@ -490,12 +542,12 @@ export async function apiRequest<T>(
         }
 
         if (method === 'GET') {
-          if (reqGen === cacheGeneration) {
-            memoryGetCache.set(path, { data, timestamp: Date.now() });
+          if (reqGen === cacheGeneration && reqUidSnapshot === activeCacheUserId) {
+            memoryGetCache.set(scopedKey, { data, timestamp: Date.now() });
             pendingInvalidation
               .then(() => {
-                if (reqGen === cacheGeneration) {
-                  return AsyncStorage.setItem(`${GET_CACHE_PREFIX}${path}`, JSON.stringify(data));
+                if (reqGen === cacheGeneration && reqUidSnapshot === activeCacheUserId) {
+                  return AsyncStorage.setItem(`${GET_CACHE_PREFIX}${scopedKey}`, JSON.stringify(data));
                 }
               })
               .catch(() => {});
@@ -533,17 +585,19 @@ export async function apiRequest<T>(
     }
 
     if (method === 'GET' && options.useCacheOnOffline !== false && options.swr !== false) {
-      const mem = memoryGetCache.get(path);
-      if (mem) return mem.data as T;
-      try {
-        const cached = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${path}`);
-        if (cached) {
-          const parsed = JSON.parse(cached) as T;
-          memoryGetCache.set(path, { data: parsed, timestamp: Date.now() });
-          return parsed;
+      if (!isUserPrivatePath(path) || reqUidSnapshot) {
+        const mem = memoryGetCache.get(scopedKey);
+        if (mem) return mem.data as T;
+        try {
+          const cached = await AsyncStorage.getItem(`${GET_CACHE_PREFIX}${scopedKey}`);
+          if (cached) {
+            const parsed = JSON.parse(cached) as T;
+            memoryGetCache.set(scopedKey, { data: parsed, timestamp: Date.now() });
+            return parsed;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
     }
 
@@ -552,24 +606,24 @@ export async function apiRequest<T>(
 
   if (method === 'GET') {
     if (isCacheableGet && options.swr !== false) {
-      const mem = memoryGetCache.get(path);
+      const mem = memoryGetCache.get(scopedKey);
       if (mem) {
-        if (Date.now() - mem.timestamp > SWR_FRESH_MS && !inFlightGets.has(path)) {
-          const bg = execNetwork().finally(() => inFlightGets.delete(path));
-          inFlightGets.set(path, bg);
+        if (Date.now() - mem.timestamp > SWR_FRESH_MS && !inFlightGets.has(scopedKey)) {
+          const bg = execNetwork().finally(() => inFlightGets.delete(scopedKey));
+          inFlightGets.set(scopedKey, bg);
           bg.catch(() => {});
         }
         return mem.data as T;
       }
     }
 
-    const existing = inFlightGets.get(path);
+    const existing = inFlightGets.get(scopedKey);
     if (existing) {
       return existing as Promise<T>;
     }
 
-    const p = execNetwork().finally(() => inFlightGets.delete(path));
-    inFlightGets.set(path, p);
+    const p = execNetwork().finally(() => inFlightGets.delete(scopedKey));
+    inFlightGets.set(scopedKey, p);
     return p;
   }
 

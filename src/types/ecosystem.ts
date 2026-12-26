@@ -5,6 +5,7 @@ export interface AuthUserDto {
   phone: string;
   roleCode: 'CUSTOMER' | 'DRIVER' | 'MERCHANT' | 'MERCHANT_STAFF' | 'ADMIN' | 'SUPER_ADMIN';
   preferredLang: 'ar' | 'en';
+  avatarUrl?: string;
 }
 
 export interface SiteConfigDto {

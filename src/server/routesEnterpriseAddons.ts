@@ -705,15 +705,29 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   router.get('/merchant/finance', ...merchantGuard, async (req: AuthRequest, res) => {
     const scope = await resolveMerchantStores(req.authUser!, req.query.storeId ? Number(req.query.storeId) : null);
     if (scope.forbidden || !scope.store) {
-      res.json({ orders: [], settlements: [], commissions: [] });
+      res.json({ orders: [], settlements: [], commissions: [], availableBalance: 0 });
       return;
     }
-    const [storeOrders, storeSettlements] = await Promise.all([
+    const [storeOrders, storeSettlements, deliveredAgg] = await Promise.all([
       db.select().from(orders).where(eq(orders.storeId, scope.store.id)).orderBy(desc(orders.createdAt)).limit(300),
       scope.merchant
         ? db.select().from(settlements).where(eq(settlements.merchantId, scope.merchant.id)).orderBy(desc(settlements.createdAt))
         : Promise.resolve([]),
+      scope.merchant
+        ? db
+            .select({
+              totalNet: sql<string>`COALESCE(SUM(${orders.merchantNetAmount}), 0)`,
+            })
+            .from(orders)
+            .where(and(eq(orders.merchantId, scope.merchant.id), eq(orders.status, 'DELIVERED')))
+        : Promise.resolve([{ totalNet: '0' }]),
     ]);
+
+    const totalNet = Number(deliveredAgg[0]?.totalNet ?? 0);
+    const claimedOrPaid = storeSettlements
+      .filter((s) => s.status === 'PENDING' || s.status === 'PAID')
+      .reduce((sum, s) => sum + Number(s.netPayout || 0), 0);
+    const availableBalance = Math.max(0, Number((totalNet - claimedOrPaid).toFixed(2)));
 
     if (req.query.format === 'csv') {
       const headers = ['OrderNumber', 'Date', 'Status', 'PaymentMethod', 'Currency', 'Subtotal', 'Commission', 'MerchantNet', 'Total'];
@@ -729,7 +743,106 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return;
     }
 
-    res.json({ orders: storeOrders, settlements: storeSettlements });
+    res.json({ orders: storeOrders, settlements: storeSettlements, availableBalance });
+  });
+
+  router.post('/merchant/payout-request', ...merchantGuard, async (req: AuthRequest, res) => {
+    const scope = await resolveMerchantStores(req.authUser!, req.body?.storeId ? Number(req.body.storeId) : null);
+    if (scope.forbidden || !scope.merchant || !scope.store) {
+      res.status(404).json({ error: 'Merchant profile not found', errorAr: 'ملف المتجر غير موجود' });
+      return;
+    }
+    const body = req.body as { amount?: number; method?: string; accountInfo?: string };
+    const amount = Number(body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Valid positive payout amount is required', errorAr: 'يرجى إدخال مبلغ سحب صحيح' });
+      return;
+    }
+    const method = String(body?.method || 'BANK_TRANSFER').trim().slice(0, 60);
+    const accountInfo = String(body?.accountInfo || '').trim().slice(0, 120);
+
+    const txResult = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM merchants WHERE id = ${scope.merchant!.id} FOR UPDATE`);
+      const [deliveredAgg] = await tx
+        .select({ totalNet: sql<string>`COALESCE(SUM(${orders.merchantNetAmount}), 0)` })
+        .from(orders)
+        .where(and(eq(orders.merchantId, scope.merchant!.id), eq(orders.status, 'DELIVERED')));
+      const existingSettlements = await tx
+        .select({ netPayout: settlements.netPayout, status: settlements.status })
+        .from(settlements)
+        .where(and(eq(settlements.merchantId, scope.merchant!.id), eq(settlements.entityType, 'MERCHANT')));
+      const totalNet = Number(deliveredAgg?.totalNet ?? 0);
+      const claimedOrPaid = existingSettlements
+        .filter((s) => s.status === 'PENDING' || s.status === 'PAID')
+        .reduce((sum, s) => sum + Number(s.netPayout || 0), 0);
+      const available = Math.max(0, Number((totalNet - claimedOrPaid).toFixed(2)));
+      if (amount > available) {
+        return { error: 'INSUFFICIENT' as const, available };
+      }
+
+      const [created] = await tx
+        .insert(settlements)
+        .values({
+          merchantId: scope.merchant!.id,
+          entityType: 'MERCHANT',
+          entityId: scope.merchant!.id,
+          periodStart: new Date(Date.now() - 7 * 86400000),
+          periodEnd: new Date(),
+          totalGross: amount.toFixed(2),
+          totalCommission: '0.00',
+          netPayout: amount.toFixed(2),
+          status: 'PENDING',
+        })
+        .returning();
+
+      await tx.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        action: 'MERCHANT_PAYOUT_REQUESTED',
+        entityType: 'SETTLEMENT',
+        entityId: String(created.id),
+        metadataJson: { merchantId: scope.merchant!.id, storeId: scope.store!.id, amount, method, accountInfo },
+        ipAddress: req.ip ?? '',
+      });
+
+      return { error: null, created, availableAfter: Number((available - amount).toFixed(2)) };
+    });
+
+    if (txResult.error === 'INSUFFICIENT') {
+      res.status(400).json({
+        error: `Requested amount exceeds available net balance (${txResult.available})`,
+        errorAr: `المبلغ المطلوب يتجاوز صافي المستحقات المتاح للسحب (${txResult.available})`,
+        availableBalance: txResult.available,
+      });
+      return;
+    }
+
+    const adminRecipients = await resolveAdminRecipients();
+    if (adminRecipients.length > 0) {
+      await dispatchDomainNotification({
+        eventType: 'PAYOUT_REQUESTED',
+        recipients: adminRecipients,
+        titleAr: `طلب تسوية جديد من المتجر: ${scope.merchant.nameAr}`,
+        titleEn: `New Merchant Payout Request: ${scope.merchant.nameEn}`,
+        bodyAr: `طلب تحويل مستحقات بمبلغ ${amount.toFixed(0)} عبر ${method}`,
+        bodyEn: `Merchant payout request for ${amount.toFixed(0)} via ${method}`,
+        entityType: 'FINANCE',
+        entityId: txResult.created.id,
+        targetRoute: '/finance',
+        idempotencyKey: `MERCHANT_PAYOUT_REQUESTED:${txResult.created.id}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+    }
+
+    wsHub.broadcast(
+      'settlement:requested',
+      { settlementId: txResult.created.id, entityType: 'MERCHANT', entityId: scope.merchant.id, amount },
+      { userIds: adminRecipients.map((u) => u.userId) },
+    );
+
+    res.status(201).json({
+      settlement: txResult.created,
+      availableBalance: txResult.availableAfter,
+    });
   });
 
   // 4. DRIVER EXTENDED PORTAL (KYC Documents, Offline Batch GPS, Wallet, Ratings)
@@ -936,7 +1049,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   const adminGuard = [requireAuth, requireRole('ADMIN', 'SUPER_ADMIN')] as const;
 
   router.get('/admin/live-ops', ...adminGuard, async (_req, res) => {
-    const [activeOrders, onlineDrivers, approvedStores, zones] = await Promise.all([
+    const [activeOrders, approvedDriverRows, approvedStores, zones] = await Promise.all([
       db
         .select()
         .from(orders)
@@ -950,20 +1063,34 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         })
         .from(drivers)
         .innerJoin(users, eq(drivers.userId, users.id))
-        .where(eq(drivers.isOnline, true)),
+        .where(eq(drivers.verificationStatus, 'APPROVED')),
       db.select().from(stores),
       db.select().from(deliveryZones).where(eq(deliveryZones.isActive, true)),
     ]);
 
     const livePresence = wsHub.getPresenceSummary();
-    res.json({
-      activeOrders,
-      onlineDrivers: onlineDrivers.map((d) => ({
+    const nowMs = Date.now();
+    const mappedApprovedDrivers = approvedDriverRows.map((d) => {
+      const hasCoords = d.driver.currentLat !== null && d.driver.currentLng !== null;
+      const lastLocMs = d.driver.lastLocationAt ? new Date(d.driver.lastLocationAt).getTime() : null;
+      const locationAgeMinutes = lastLocMs !== null && Number.isFinite(lastLocMs) ? Math.max(0, Math.round((nowMs - lastLocMs) / 60000)) : null;
+      const gpsFresh = Boolean(hasCoords && locationAgeMinutes !== null && locationAgeMinutes <= 15);
+      const locationStatus = !hasCoords ? 'UNAVAILABLE' : gpsFresh ? 'LIVE' : 'STALE';
+      return {
         ...d.driver,
         fullName: d.fullName,
         phone: d.phone,
         wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
-      })),
+        locationAgeMinutes,
+        gpsFresh,
+        locationStatus,
+      };
+    });
+
+    res.json({
+      activeOrders,
+      onlineDrivers: mappedApprovedDrivers.filter((d) => d.isOnline),
+      approvedDrivers: mappedApprovedDrivers,
       stores: approvedStores,
       zones,
       livePresence,

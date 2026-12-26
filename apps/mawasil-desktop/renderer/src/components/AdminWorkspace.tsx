@@ -80,6 +80,8 @@ export function AdminWorkspace({
       // ignore
     }
   }, [tab]);
+  const [resetPwBusyId, setResetPwBusyId] = useState<number | null>(null);
+  const [resetPwResult, setResetPwResult] = useState<{ userId: number; email: string; tempPassword: string } | null>(null);
   const [driverFilter, setDriverFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'NEEDS_MORE_INFO' | 'SUSPENDED' | 'REJECTED'>('ALL');
   const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
   const [dashboard, setDashboard] = useState<Record<string, any> | null>(null);
@@ -978,19 +980,59 @@ export function AdminWorkspace({
             })}
 
             <h3 style={{ margin: 0 }}>{t('حسابات المستخدمين والأدوار', 'Platform User Accounts')} ({usersList.length})</h3>
-            {usersList.map((u) => (
-              <div key={u.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                <span><strong>#{u.id} {u.fullName}</strong> ({u.email}) · {u.roleCode} · {u.isActive ? t('نشط', 'Active') : t('معطل', 'Suspended')}</span>
+            {resetPwResult && (
+              <div style={{ ...cardStyle, borderColor: '#D4AF37', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, fontSize: 12 }}>
+                <div>
+                  <strong>{t('كلمة المرور المؤقتة للحساب', 'Temporary Password for')} {resetPwResult.email}:</strong>{' '}
+                  <code style={{ padding: '2px 8px', borderRadius: 4, background: theme.bg, color: theme.accent, fontWeight: 800 }}>
+                    {resetPwResult.tempPassword}
+                  </code>
+                </div>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await apiCall(`/api/admin/users/${u.id}`, 'PATCH', { isActive: !u.isActive });
-                    await loadAdmin();
-                  }}
-                  style={{ padding: '5px 10px', background: u.isActive ? '#7F1D1D' : '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                  onClick={() => setResetPwResult(null)}
+                  style={{ padding: '4px 8px', borderRadius: 4, border: `1px solid ${theme.border}`, background: 'transparent', color: theme.textMuted, cursor: 'pointer', fontSize: 11 }}
                 >
-                  {u.isActive ? t('تعطيل', 'Suspend') : t('تفعيل', 'Activate')}
+                  {t('إغلاق', 'Dismiss')}
                 </button>
+              </div>
+            )}
+            {usersList.map((u) => (
+              <div key={u.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, gap: 8 }}>
+                <span><strong>#{u.id} {u.fullName}</strong> ({u.email}) · {u.roleCode} · {u.isActive ? t('نشط', 'Active') : t('معطل', 'Suspended')}</span>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    disabled={resetPwBusyId === u.id}
+                    onClick={async () => {
+                      setResetPwBusyId(u.id);
+                      try {
+                        const res = await apiCall<{ temporaryPassword?: string }>(`/api/admin/users/${u.id}/reset-password`, 'POST', {});
+                        if (res.temporaryPassword) {
+                          setResetPwResult({ userId: u.id, email: u.email, tempPassword: res.temporaryPassword });
+                        }
+                        onStatus(t(`تم تعيين كلمة مرور مؤقتة للحساب #${u.id}`, `Temporary password issued for #${u.id}`));
+                      } catch (err) {
+                        onError((err as Error).message);
+                      } finally {
+                        setResetPwBusyId(null);
+                      }
+                    }}
+                    style={{ padding: '5px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+                  >
+                    {resetPwBusyId === u.id ? '...' : t('تعيين كلمة مرور', 'Reset Password')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiCall(`/api/admin/users/${u.id}`, 'PATCH', { isActive: !u.isActive });
+                      await loadAdmin();
+                    }}
+                    style={{ padding: '5px 10px', background: u.isActive ? '#7F1D1D' : '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                  >
+                    {u.isActive ? t('تعطيل', 'Suspend') : t('تفعيل', 'Activate')}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

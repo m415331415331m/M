@@ -26,6 +26,7 @@ import {
 } from '../db/schema.ts';
 import {
   requireAuth,
+  requireRole,
   resolveAuthUserFromToken,
   type AuthRequest,
   type AuthenticatedUser,
@@ -48,6 +49,8 @@ import {
 } from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
 import { isSafeMediaMimeType, isSafePublicFetchUrl } from '../core/securityValidators.ts';
+import { extractPhoneDigitsVariants, isValidPhoneInput, normalizePhone } from '../core/identity.ts';
+import { canAccessPrivateUpload, isPublicUploadEntityType, isValidUploadFilename } from '../core/uploadAccess.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
 let ensureUploadsPromise: Promise<void> | null = null;
@@ -83,8 +86,15 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-async function resolveUploadBinary(filename: string): Promise<{ data: Buffer; mimeType: string; originalName: string } | null> {
-  if (!/^[a-f0-9-]+\.(png|jpg|jpeg|webp|pdf)$/i.test(filename)) return null;
+async function resolveUploadBinary(filename: string): Promise<{
+  data: Buffer;
+  mimeType: string;
+  originalName: string;
+  ownerUserId: number | null;
+  entityType: string;
+  entityId: number | null;
+} | null> {
+  if (!isValidUploadFilename(filename)) return null;
   const targetPath = path.resolve(UPLOAD_ROOT, filename);
   if (!targetPath.startsWith(UPLOAD_ROOT + path.sep)) return null;
 
@@ -95,6 +105,9 @@ async function resolveUploadBinary(filename: string): Promise<{ data: Buffer; mi
       data: diskData,
       mimeType: record?.mimeType || 'application/octet-stream',
       originalName: record?.originalName || filename,
+      ownerUserId: record?.ownerUserId ?? null,
+      entityType: String(record?.entityType || 'GENERAL'),
+      entityId: record?.entityId ?? null,
     };
   } catch {
     if (record?.dataBase64) {
@@ -106,6 +119,9 @@ async function resolveUploadBinary(filename: string): Promise<{ data: Buffer; mi
           data: recovered,
           mimeType: record.mimeType || 'application/octet-stream',
           originalName: record.originalName || filename,
+          ownerUserId: record.ownerUserId ?? null,
+          entityType: String(record.entityType || 'GENERAL'),
+          entityId: record.entityId ?? null,
         };
       }
     }
@@ -686,20 +702,37 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
   });
 
   router.post('/auth/reset-password', async (req, res) => {
-    const body = req.body as { email?: string; token?: string; newPassword?: string };
-    const email = String(body.email || '').trim().toLowerCase();
+    const body = req.body as { identifier?: string; email?: string; token?: string; newPassword?: string };
+    const rawIdentifier = String(body.identifier || body.email || '').trim();
     const token = String(body.token || '').trim();
     const newPassword = String(body.newPassword || '');
 
-    if (!email || !token || newPassword.length < 6) {
+    if (!rawIdentifier || !token || newPassword.length < 6) {
       res.status(400).json({
-        error: 'Email, reset token, and password (min 6 chars) are required',
-        errorAr: 'البريد والرمز وكلمة المرور الجديدة (6 أحرف على الأقل) مطلوبة',
+        error: 'Identifier (email or phone), reset token, and password (min 6 chars) are required',
+        errorAr: 'البريد أو رقم الهاتف والرمز وكلمة المرور الجديدة (6 أحرف على الأقل) مطلوبة',
       });
       return;
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const isEmail = rawIdentifier.includes('@');
+    let user: typeof users.$inferSelect | undefined;
+    if (isEmail) {
+      const [u] = await db.select().from(users).where(eq(users.email, rawIdentifier.toLowerCase())).limit(1);
+      user = u;
+    } else if (isValidPhoneInput(rawIdentifier)) {
+      const { variants } = extractPhoneDigitsVariants(rawIdentifier);
+      if (variants.length > 0) {
+        const [u] = await db.select().from(users).where(inArray(users.phone, variants)).limit(1);
+        user = u;
+      }
+      if (!user) {
+        const normalizedPhone = normalizePhone(rawIdentifier);
+        const [u] = await db.select().from(users).where(eq(users.phone, normalizedPhone)).limit(1);
+        user = u;
+      }
+    }
+
     if (!user) {
       res.status(400).json({ error: 'Invalid or expired reset token', errorAr: 'الرمز غير صحيح أو منتهي الصلاحية' });
       return;
@@ -727,6 +760,102 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
 
     res.json({ ok: true, messageAr: 'تم تحديث كلمة المرور بنجاح', messageEn: 'Password updated successfully' });
   });
+
+  router.post(
+    '/admin/users/:id/reset-password',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const targetUserId = Number(req.params.id);
+      if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+        res.status(400).json({ error: 'Invalid user ID', errorAr: 'معرف المستخدم غير صالح' });
+        return;
+      }
+
+      const [targetRow] = await db
+        .select({ user: users, roleCode: roles.code })
+        .from(users)
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(eq(users.id, targetUserId))
+        .limit(1);
+
+      if (!targetRow) {
+        res.status(404).json({ error: 'User not found', errorAr: 'المستخدم غير موجود' });
+        return;
+      }
+
+      if (targetRow.roleCode === 'SUPER_ADMIN' && req.authUser!.roleCode !== 'SUPER_ADMIN') {
+        res.status(403).json({
+          error: 'Only Super Admin can reset a Super Admin password',
+          errorAr: 'فقط مدير النظام الأعلى يمكنه إعادة تعيين كلمة مرور مدير النظام الأعلى',
+        });
+        return;
+      }
+
+      const body = req.body as { newPassword?: string; reason?: string };
+      const requestedPassword = String(body?.newPassword || '').trim();
+      if (requestedPassword && requestedPassword.length < 8) {
+        res.status(400).json({
+          error: 'Password must be at least 8 characters',
+          errorAr: 'يجب أن تكون كلمة المرور 8 أحرف على الأقل',
+        });
+        return;
+      }
+
+      const temporaryPassword =
+        requestedPassword || `Wesal@${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const pwHash = await hashPassword(temporaryPassword);
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(users)
+          .set({ passwordHash: pwHash, updatedAt: new Date() })
+          .where(eq(users.id, targetUserId));
+        await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.userId, targetUserId));
+        await tx.insert(auditLogs).values({
+          actorUserId: req.authUser!.id,
+          action: 'ADMIN_USER_PASSWORD_RESET',
+          entityType: 'USER',
+          entityId: String(targetUserId),
+          metadataJson: {
+            targetEmail: targetRow.user.email,
+            targetRole: targetRow.roleCode,
+            reason: String(body?.reason || '').trim().slice(0, 240),
+            generatedTemporary: !requestedPassword,
+          },
+          ipAddress: req.ip ?? '',
+        });
+      });
+
+      wsHub.broadcast(
+        'session:revoked',
+        { userId: targetUserId, reason: 'PASSWORD_RESET_BY_ADMIN' },
+        { userIds: [targetUserId] },
+      );
+
+      await dispatchDomainNotification({
+        eventType: 'SECURITY_PASSWORD_RESET',
+        recipients: [{ userId: targetUserId, roleCode: targetRow.roleCode }],
+        titleAr: 'تمت إعادة تعيين كلمة المرور من قِبل الإدارة',
+        titleEn: 'Password Reset by Administration',
+        bodyAr: 'تم تعيين كلمة مرور جديدة لحسابك وإنهاء جميع الجلسات السابقة لأغراض الأمان.',
+        bodyEn: 'Your account password was reset by administration and prior sessions were revoked.',
+        entityType: 'USER',
+        entityId: targetUserId,
+        targetRoute: '/security',
+        idempotencyKey: `ADMIN_PW_RESET:${targetUserId}:${Date.now()}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+
+      res.json({
+        ok: true,
+        userId: targetUserId,
+        temporaryPassword: requestedPassword ? undefined : temporaryPassword,
+        messageAr: 'تم تحديث كلمة مرور الحساب وإنهاء جميع الجلسات النشطة بنجاح.',
+        messageEn: 'Account password updated and all active sessions revoked.',
+      });
+    },
+  );
 
   // 3. Phone OTP Request & Verification (honest SMS provider check, no silent fake pass)
   router.post('/auth/otp/request', requireAuth, async (req: AuthRequest, res) => {
@@ -771,16 +900,20 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
 
   router.post('/auth/otp/verify', requireAuth, async (req: AuthRequest, res) => {
     const body = req.body as { phone?: string; code?: string };
-    const phone = String(body.phone || '').trim();
+    const rawPhone = String(body.phone || '').trim();
     const code = String(body.code || '').trim();
-    if (!phone || !code) {
-      res.status(400).json({ error: 'Phone and verification code are required' });
+    if (!rawPhone || !code || !isValidPhoneInput(rawPhone)) {
+      res.status(400).json({ error: 'Valid phone and verification code are required', errorAr: 'رقم الجوال ورمز التحقق مطلوبان' });
       return;
     }
+    const normalizedPhone = normalizePhone(rawPhone);
+    const { localDigits } = extractPhoneDigitsVariants(rawPhone);
+    const candidatePhones = Array.from(new Set([rawPhone, normalizedPhone]));
+
     const [otpRow] = await db
       .select()
       .from(otpVerifications)
-      .where(and(eq(otpVerifications.phone, phone), eq(otpVerifications.codeHash, hashOneTimeToken(code))))
+      .where(and(inArray(otpVerifications.phone, candidatePhones), eq(otpVerifications.codeHash, hashOneTimeToken(code))))
       .orderBy(desc(otpVerifications.createdAt))
       .limit(1);
 
@@ -789,9 +922,29 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       return;
     }
 
+    if (localDigits.length >= 7) {
+      const owners = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.isActive, true),
+            sql`regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localDigits}`,
+          ),
+        )
+        .limit(5);
+      if (owners.some((o) => o.id !== req.authUser!.id)) {
+        res.status(409).json({
+          error: 'Phone number is already linked to another account',
+          errorAr: 'رقم الجوال مرتبط بالفعل بحساب آخر',
+        });
+        return;
+      }
+    }
+
     await db.update(otpVerifications).set({ verifiedAt: new Date() }).where(eq(otpVerifications.id, otpRow.id));
-    await db.update(users).set({ phone, updatedAt: new Date() }).where(eq(users.id, req.authUser!.id));
-    res.json({ ok: true, verified: true });
+    await db.update(users).set({ phone: normalizedPhone || rawPhone, updatedAt: new Date() }).where(eq(users.id, req.authUser!.id));
+    res.json({ ok: true, verified: true, phone: normalizedPhone || rawPhone });
   });
 
   // 4. Push notification token registration
@@ -896,7 +1049,7 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
 
   router.get('/uploads/:filename', async (req, res) => {
     const filename = String(req.params.filename || '').trim();
-    if (!/^[a-f0-9-]+\.(png|jpg|jpeg|webp|pdf)$/i.test(filename)) {
+    if (!isValidUploadFilename(filename)) {
       res.status(400).json({ error: 'Invalid file identifier' });
       return;
     }
@@ -905,11 +1058,51 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       res.status(404).json({ error: 'File not found', errorAr: 'الملف غير موجود على الخادم' });
       return;
     }
+
+    const isPublic = isPublicUploadEntityType(resolved.entityType);
+    if (!isPublic) {
+      const authHeader = req.headers.authorization;
+      const bearerToken =
+        authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null;
+      const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : null;
+      const cookieToken = extractCookieFromHeader(req.headers.cookie);
+      const token = bearerToken || queryToken || cookieToken;
+      const auth = token ? await resolveAuthUserFromToken(token) : null;
+      if (!auth) {
+        res.status(401).json({ error: 'Unauthorized', errorAr: 'يرجى تسجيل الدخول لعرض هذا الملف' });
+        return;
+      }
+
+      let orderParticipantAllowed = false;
+      const upperType = resolved.entityType.toUpperCase();
+      if (
+        resolved.entityId &&
+        resolved.entityId > 0 &&
+        ['ORDER', 'ORDER_ISSUE', 'DELIVERY', 'DELIVERY_PROOF', 'PICKUP'].includes(upperType)
+      ) {
+        const [ord] = await db.select().from(orders).where(eq(orders.id, resolved.entityId)).limit(1);
+        if (ord) {
+          orderParticipantAllowed = await canUserAccessOrder(auth.user, ord);
+        }
+      }
+
+      const allowed = canAccessPrivateUpload({
+        roleCode: auth.user.roleCode,
+        userId: auth.user.id,
+        ownerUserId: resolved.ownerUserId,
+        orderParticipantAllowed,
+      });
+      if (!allowed) {
+        res.status(403).json({ error: 'Forbidden', errorAr: 'غير مصرح لك بالوصول إلى هذا الملف' });
+        return;
+      }
+    }
+
     res.setHeader('Content-Type', resolved.mimeType);
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(resolved.originalName)}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', isPublic ? 'public, max-age=86400' : 'private, no-store');
     res.send(resolved.data);
   });
 
@@ -1004,6 +1197,7 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
     }
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Cache-Control', 'no-store');
     res.send(`<!doctype html>
