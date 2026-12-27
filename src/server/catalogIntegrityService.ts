@@ -8,6 +8,7 @@ import {
   categories,
   commissions,
   documents,
+  drivers,
   merchants,
   orders,
   payments,
@@ -15,10 +16,13 @@ import {
   reviews,
   settlements,
   stores,
+  users,
+  wallets,
 } from '../db/schema.ts';
 import {
   evaluateEmptyStoreRemovalSafety,
   planStoreCatalogRemediation,
+  shouldAutoPromotePendingEntityByDocs,
   type StoreDependencyCounts,
   type VerifiedStoreCatalogPayload,
 } from '../core/catalogIntegrity.ts';
@@ -149,6 +153,7 @@ export async function remediateStoreCatalogIntegrity(params: {
   actorUserId: number | null;
   ipAddress?: string;
   reason?: string;
+  ensureOpenFlags?: boolean;
 }): Promise<StoreRemediationReport[]> {
   const existingAssets = await listVerifiedPublicAssetPaths();
 
@@ -177,6 +182,7 @@ export async function remediateStoreCatalogIntegrity(params: {
       categories: storeCategories,
       products: storeProducts,
       existingLocalAssets: existingAssets,
+      ensureOpenFlags: params.ensureOpenFlags === true,
     });
 
     if (!plan.hasAnyIssue) {
@@ -353,7 +359,7 @@ export async function replaceEmptyStoreWithVerifiedCatalog(params: {
   targetStoreId: number;
   catalog: VerifiedStoreCatalogPayload;
   mode: 'FILL_TARGET_IN_PLACE' | 'ARCHIVE_OR_DELETE_EMPTY_AND_ACTIVATE';
-  actorUserId: number;
+  actorUserId: number | null;
   ipAddress?: string;
 }): Promise<{
   ok: boolean;
@@ -632,6 +638,7 @@ export async function replaceEmptyStoreWithVerifiedCatalog(params: {
     actorUserId: params.actorUserId,
     ipAddress: params.ipAddress,
     reason: 'POST_REPLACE_EMPTY_STORE',
+    ensureOpenFlags: true,
   });
 
   wsHub.broadcast(
@@ -658,3 +665,201 @@ export async function replaceEmptyStoreWithVerifiedCatalog(params: {
     blockers: inspection.safety.blockers,
   };
 }
+
+export interface AutoIntegritySweepSummary {
+  ranAt: string;
+  catalogStoresChecked: number;
+  catalogStoresRemediated: number;
+  merchantsPromoted: number[];
+  driversPromoted: number[];
+  driversActivated: number[];
+  walletsEnsured: number;
+}
+
+let activeSweepPromise: Promise<AutoIntegritySweepSummary> | null = null;
+let lastSweepSummary: AutoIntegritySweepSummary | null = null;
+
+export function getLastAutoIntegritySweepSummary(): AutoIntegritySweepSummary | null {
+  return lastSweepSummary;
+}
+
+async function ensureDriverWalletRow(userId: number, currencyCode = 'YER'): Promise<boolean> {
+  const [existing] = await db.select({ id: wallets.id }).from(wallets).where(eq(wallets.userId, userId)).limit(1);
+  if (existing) return false;
+  await db
+    .insert(wallets)
+    .values({ userId, currencyCode, balance: '0.00' })
+    .onConflictDoNothing({ target: wallets.userId });
+  return true;
+}
+
+export async function runAutomaticPlatformIntegritySweep(options: {
+  actorUserId?: number | null;
+  ipAddress?: string;
+  reason?: string;
+} = {}): Promise<AutoIntegritySweepSummary> {
+  if (activeSweepPromise) return activeSweepPromise;
+
+  activeSweepPromise = (async () => {
+    const actorUserId = options.actorUserId ?? null;
+    const ipAddress = options.ipAddress ?? '';
+    const merchantsPromoted: number[] = [];
+    const driversPromoted: number[] = [];
+    const driversActivated: number[] = [];
+    let walletsEnsured = 0;
+
+    // Never auto-inject products or catalog items automatically into any store.
+    // Every restaurant displays strictly the real categories and products added by its owner or explicit admin action.
+
+    // 1. Reconcile any PENDING/NEEDS_INFO merchant whose uploaded docs are all APPROVED
+    const pendingMerchants = await db
+      .select()
+      .from(merchants)
+      .where(inArray(merchants.verificationStatus, ['PENDING', 'NEEDS_INFO', 'NEEDS_MORE_INFO']));
+    if (pendingMerchants.length > 0) {
+      const mIds = pendingMerchants.map((m) => m.id);
+      const mDocs = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.entityType, 'MERCHANT'), inArray(documents.entityId, mIds)));
+      for (const merch of pendingMerchants) {
+        const ownDocs = mDocs.filter((d) => d.entityId === merch.id);
+        if (
+          shouldAutoPromotePendingEntityByDocs({
+            currentStatus: merch.verificationStatus,
+            docStatuses: ownDocs.map((d) => d.status),
+            minDocsRequired: 1,
+          })
+        ) {
+          await db
+            .update(merchants)
+            .set({ verificationStatus: 'APPROVED', isOpen: true })
+            .where(eq(merchants.id, merch.id));
+          await db
+            .update(stores)
+            .set({ isOpen: true, isTemporarilyClosed: false, closureReason: '' })
+            .where(eq(stores.merchantId, merch.id));
+          await db.insert(auditLogs).values({
+            actorUserId,
+            action: 'MERCHANT_AUTO_REMEDIATED',
+            entityType: 'MERCHANT',
+            entityId: String(merch.id),
+            metadataJson: { reason: options.reason || 'ALL_DOCS_APPROVED', docsCount: ownDocs.length },
+            ipAddress,
+          });
+          merchantsPromoted.push(merch.id);
+          if (merch.ownerUserId) {
+            wsHub.sendToUser(merch.ownerUserId, 'kyc:updated', {
+              entityType: 'MERCHANT',
+              entityId: merch.id,
+              status: 'APPROVED',
+            });
+          }
+          wsHub.broadcast('catalog:updated', { merchantId: merch.id, status: 'APPROVED' }, { publicEvent: true });
+        }
+      }
+    }
+
+    // 3. Remediate all approved stores & catalogs across the entire platform
+    const catalogReports = await remediateStoreCatalogIntegrity({
+      actorUserId,
+      ipAddress,
+      reason: options.reason || 'AUTO_PLATFORM_INTEGRITY_SWEEP',
+      ensureOpenFlags: false,
+    });
+
+    // 4. Reconcile Drivers: promote if >= 2 docs & all APPROVED, and ensure APPROVED drivers are active + have wallets
+    const allDrivers = await db.select().from(drivers);
+    const pendingDrivers = allDrivers.filter((d) =>
+      ['PENDING', 'NEEDS_INFO', 'NEEDS_MORE_INFO'].includes(String(d.verificationStatus || '').toUpperCase()),
+    );
+    if (pendingDrivers.length > 0) {
+      const dIds = pendingDrivers.map((d) => d.id);
+      const dDocs = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.entityType, 'DRIVER'), inArray(documents.entityId, dIds)));
+      for (const drv of pendingDrivers) {
+        const ownDocs = dDocs.filter((d) => d.entityId === drv.id);
+        if (
+          shouldAutoPromotePendingEntityByDocs({
+            currentStatus: drv.verificationStatus,
+            docStatuses: ownDocs.map((d) => d.status),
+            minDocsRequired: 2,
+          })
+        ) {
+          await db
+            .update(drivers)
+            .set({ verificationStatus: 'APPROVED' })
+            .where(eq(drivers.id, drv.id));
+          await db.update(users).set({ isActive: true }).where(eq(users.id, drv.userId));
+          if (await ensureDriverWalletRow(drv.userId)) walletsEnsured += 1;
+          await db.insert(auditLogs).values({
+            actorUserId,
+            action: 'DRIVER_AUTO_REMEDIATED',
+            entityType: 'DRIVER',
+            entityId: String(drv.id),
+            metadataJson: { reason: options.reason || 'ALL_DOCS_APPROVED', docsCount: ownDocs.length },
+            ipAddress,
+          });
+          driversPromoted.push(drv.id);
+          wsHub.sendToUser(drv.userId, 'kyc:updated', {
+            entityType: 'DRIVER',
+            entityId: drv.id,
+            status: 'APPROVED',
+          });
+          wsHub.sendToUser(drv.userId, 'user:updated', {
+            userId: drv.userId,
+            verificationStatus: 'APPROVED',
+            isActive: true,
+          });
+        }
+      }
+    }
+
+    const approvedDrivers = allDrivers.filter(
+      (d) => String(d.verificationStatus || '').toUpperCase() === 'APPROVED',
+    );
+    if (approvedDrivers.length > 0) {
+      const approvedUserIds = approvedDrivers.map((d) => d.userId);
+      const userRows = await db
+        .select({ id: users.id, isActive: users.isActive })
+        .from(users)
+        .where(inArray(users.id, approvedUserIds));
+      const userActiveMap = new Map(userRows.map((u) => [u.id, u.isActive]));
+      for (const drv of approvedDrivers) {
+        if (userActiveMap.get(drv.userId) === false) {
+          await db.update(users).set({ isActive: true }).where(eq(users.id, drv.userId));
+          driversActivated.push(drv.id);
+          wsHub.sendToUser(drv.userId, 'user:updated', {
+            userId: drv.userId,
+            verificationStatus: 'APPROVED',
+            isActive: true,
+          });
+        }
+        if (await ensureDriverWalletRow(drv.userId)) {
+          walletsEnsured += 1;
+        }
+      }
+    }
+
+    const summary: AutoIntegritySweepSummary = {
+      ranAt: new Date().toISOString(),
+      catalogStoresChecked: catalogReports.length,
+      catalogStoresRemediated: catalogReports.filter((r) => r.remediated).length,
+      merchantsPromoted,
+      driversPromoted,
+      driversActivated,
+      walletsEnsured,
+    };
+    lastSweepSummary = summary;
+    return summary;
+  })();
+
+  try {
+    return await activeSweepPromise;
+  } finally {
+    activeSweepPromise = null;
+  }
+}
+

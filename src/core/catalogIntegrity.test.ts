@@ -104,6 +104,42 @@ test('planStoreCatalogRemediation preserves valid assets and healthy approved st
   assert.equal(plan.productsWithBrokenLocalAsset.length, 0);
 });
 
+test('planStoreCatalogRemediation respects merchant deliberate closed status when ensureOpenFlags is false', () => {
+  const plan = planStoreCatalogRemediation({
+    store: {
+      id: 102,
+      merchantId: 103,
+      type: 'restaurant',
+      isOpen: false,
+      isTemporarilyClosed: false,
+      imageUrl: '/assets/catalog/yemeni-cuisine.jpg',
+    },
+    merchant: {
+      id: 103,
+      verificationStatus: 'APPROVED',
+      isOpen: false,
+    },
+    categories: [{ id: 100, merchantId: 103, storeId: 102, isActive: true }],
+    products: [
+      {
+        id: 114,
+        merchantId: 103,
+        storeId: 102,
+        categoryId: 100,
+        imageUrl: null,
+        isAvailable: true,
+        stockQty: 20,
+      },
+    ],
+    existingLocalAssets: VALID_ASSETS,
+    ensureOpenFlags: false,
+  });
+
+  assert.equal(plan.activateMerchantOpenFlag, false);
+  assert.equal(plan.activateStoreOpenFlag, false);
+  assert.equal(plan.hasAnyIssue, false);
+});
+
 test('evaluateEmptyStoreRemovalSafety blocks deletion when any order, payment, review, or document exists', () => {
   const clean = evaluateEmptyStoreRemovalSafety({
     ordersCount: 0,
@@ -170,4 +206,59 @@ test('validateVerifiedStoreCatalogPayload validates verified Herfe catalog and r
   assert.equal(ok.valid, true);
   assert.equal(ok.payload?.products.length, 3);
   assert.equal(ok.payload?.store.slug, 'harfe-6ra8');
+});
+
+import { shouldAutoPromotePendingEntityByDocs } from './catalogIntegrity.ts';
+
+test('shouldAutoPromotePendingEntityByDocs promotes only when minimum docs exist and all are APPROVED', () => {
+  assert.equal(
+    shouldAutoPromotePendingEntityByDocs({
+      currentStatus: 'PENDING',
+      docStatuses: ['APPROVED', 'APPROVED'],
+      minDocsRequired: 2,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoPromotePendingEntityByDocs({
+      currentStatus: 'PENDING',
+      docStatuses: ['APPROVED'],
+      minDocsRequired: 2,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoPromotePendingEntityByDocs({
+      currentStatus: 'PENDING',
+      docStatuses: ['APPROVED', 'PENDING'],
+      minDocsRequired: 2,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoPromotePendingEntityByDocs({
+      currentStatus: 'APPROVED',
+      docStatuses: ['APPROVED', 'APPROVED'],
+      minDocsRequired: 2,
+    }),
+    false,
+  );
+});
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+test('regression guard: zero hardcoded auto-hydration and background sweep preserves manual store closure', () => {
+  const serviceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/server/catalogIntegrityService.ts'),
+    'utf8',
+  );
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'src/core/verifiedCatalogTemplates.ts')),
+    false,
+    'verifiedCatalogTemplates.ts must never be reintroduced',
+  );
+  assert.equal(serviceSrc.includes('shouldAutoHydrateVerifiedHerfyStore'), false);
+  assert.equal(serviceSrc.includes('verifiedCatalogTemplates'), false);
+  assert.match(serviceSrc, /AUTO_PLATFORM_INTEGRITY_SWEEP[\s\S]*ensureOpenFlags:\s*false/);
 });

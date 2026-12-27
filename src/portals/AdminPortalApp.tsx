@@ -281,6 +281,16 @@ export function AdminPortalApp() {
   const [merchantFilter, setMerchantFilter] = useState<MerchantFilterTab>('PENDING');
   const [docFilter, setDocFilter] = useState<DocumentFilterTab>('PENDING');
   const [crModalMerchant, setCrModalMerchant] = useState<AdminMerchantDetail | null>(null);
+  const [ownershipAudit, setOwnershipAudit] = useState<{
+    merchant: { id: number; nameAr: string; nameEn: string; crNumber: string; verificationStatus: string; isOpen: boolean; ownerUserId: number | null };
+    owner: { id: number; email: string; fullName: string; phone: string; isActive: boolean; roleCode: string } | null;
+    stores: Array<{ id: number; nameAr: string; slug: string; city: string; isOpen: boolean; isTemporarilyClosed: boolean; categoriesCount: number; productsCount: number; ordersCount: number }>;
+    documentsCount: number;
+    conflictFlags: string[];
+  } | null>(null);
+  const [relinkEmail, setRelinkEmail] = useState('');
+  const [relinkReason, setRelinkReason] = useState('');
+  const [relinkBusy, setRelinkBusy] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocumentItem | null>(null);
   const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
   const [merchantNoteMap, setMerchantNoteMap] = useState<Record<number, string>>({});
@@ -1819,6 +1829,22 @@ export function AdminPortalApp() {
                         </button>
                         <button
                           type="button"
+                          onClick={async () => {
+                            try {
+                              const data = await apiRequest<NonNullable<typeof ownershipAudit>>(`/api/admin/merchants/${m.id}/ownership-audit`);
+                              setOwnershipAudit(data);
+                              setRelinkEmail(data.owner?.email || '');
+                              setRelinkReason('');
+                            } catch (err) {
+                              pushToast('error', (err as Error).message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-300 font-semibold cursor-pointer hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                        >
+                          {t('فحص الملكية', 'Audit Owner')}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             if (m.documents && m.documents.length === 1) {
                               setPreviewDoc(m.documents[0]);
@@ -3250,6 +3276,103 @@ export function AdminPortalApp() {
           onClose={() => setPreviewDoc(null)}
           onReview={(docId, status, note) => handleReviewDocument(docId, status, note)}
         />
+        {ownershipAudit && (
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setOwnershipAudit(null)}>
+            <div
+              className="w-full max-w-2xl bg-white dark:bg-[#171B21] rounded-2xl border border-stone-200 dark:border-[#2A313C] p-5 space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold">
+                  {t(`فحص ملكية التاجر: ${ownershipAudit.merchant.nameAr} (#${ownershipAudit.merchant.id})`, `Merchant Ownership Audit: ${ownershipAudit.merchant.nameEn} (#${ownershipAudit.merchant.id})`)}
+                </h3>
+                <button type="button" onClick={() => setOwnershipAudit(null)} className="px-2.5 py-1 rounded border border-stone-300 dark:border-[#2A313C] cursor-pointer">
+                  {t('إغلاق', 'Close')}
+                </button>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3 p-3 rounded-xl bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C]">
+                <div>
+                  <div className="text-stone-500">{t('المالك المرتبط حالياً', 'Linked Owner')}</div>
+                  <div className="font-bold mt-1">{ownershipAudit.owner ? `${ownershipAudit.owner.fullName} (${ownershipAudit.owner.roleCode})` : t('غير مرتبط', 'Unlinked')}</div>
+                  <div dir="ltr" className="font-mono text-[11px]">{ownershipAudit.owner?.email || '-'}</div>
+                  <div dir="ltr" className="font-mono text-[11px] text-stone-500">{ownershipAudit.owner?.phone || '-'} · {ownershipAudit.owner?.isActive ? t('نشط', 'Active') : t('موقوف', 'Inactive')}</div>
+                </div>
+                <div>
+                  <div className="text-stone-500">{t('السجل والتعارضات', 'CR & Conflict Flags')}</div>
+                  <div className="font-mono font-bold mt-1">{ownershipAudit.merchant.crNumber || '-'} · {t(`مستندات: ${ownershipAudit.documentsCount}`, `Docs: ${ownershipAudit.documentsCount}`)}</div>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {ownershipAudit.conflictFlags.length === 0 ? (
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 font-bold">{t('لا توجد تعارضات', 'No conflicts')}</span>
+                    ) : (
+                      ownershipAudit.conflictFlags.map((flag) => (
+                        <span key={flag} className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-300 font-mono font-bold">
+                          {flag}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="font-bold">{t(`المتاجر المرتبطة (${ownershipAudit.stores.length})`, `Linked Stores (${ownershipAudit.stores.length})`)}</div>
+                {ownershipAudit.stores.map((st) => (
+                  <div key={st.id} className="p-2.5 rounded-lg border border-stone-200 dark:border-[#2A313C] flex flex-wrap justify-between gap-2">
+                    <span><strong>{st.nameAr}</strong> (#{st.id}) · {st.city} · <span className="font-mono">{st.slug}</span></span>
+                    <span className="text-stone-500">{t(`أقسام: ${st.categoriesCount} · وجبات: ${st.productsCount} · طلبات: ${st.ordersCount}`, `Cats: ${st.categoriesCount} · Items: ${st.productsCount} · Orders: ${st.ordersCount}`)}</span>
+                  </div>
+                ))}
+              </div>
+              {user?.roleCode === 'SUPER_ADMIN' && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setRelinkBusy(true);
+                    try {
+                      await apiRequest(`/api/admin/merchants/${ownershipAudit.merchant.id}/link-owner`, {
+                        method: 'POST',
+                        body: { ownerEmail: relinkEmail.trim(), reason: relinkReason.trim() },
+                      });
+                      pushToast('success', t('تم تحديث ربط المالك وتوثيقه في سجل التدقيق', 'Owner linked and audited'));
+                      const fresh = await apiRequest<NonNullable<typeof ownershipAudit>>(`/api/admin/merchants/${ownershipAudit.merchant.id}/ownership-audit`);
+                      setOwnershipAudit(fresh);
+                      setRelinkReason('');
+                      await loadAdminData(false);
+                    } catch (err) {
+                      pushToast('error', (err as Error).message);
+                    } finally {
+                      setRelinkBusy(false);
+                    }
+                  }}
+                  className="p-3 rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/50 dark:bg-sky-950/20 space-y-2"
+                >
+                  <div className="font-bold">{t('تعديل ربط المالك بالبريد الإلكتروني الدقيق فقط (SUPER_ADMIN)', 'Relink Owner by Exact Email Only (SUPER_ADMIN)')}</div>
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    <input
+                      required
+                      type="email"
+                      dir="ltr"
+                      value={relinkEmail}
+                      onChange={(e) => setRelinkEmail(e.target.value)}
+                      placeholder="owner@example.com"
+                      className="px-3 py-1.5 rounded border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216]"
+                    />
+                    <input
+                      required
+                      minLength={5}
+                      value={relinkReason}
+                      onChange={(e) => setRelinkReason(e.target.value)}
+                      placeholder={t('سبب التدقيق (5 أحرف على الأقل)', 'Audit reason (min 5 chars)')}
+                      className="px-3 py-1.5 rounded border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216]"
+                    />
+                  </div>
+                  <button type="submit" disabled={relinkBusy} className="px-4 py-1.5 rounded bg-sky-700 text-white font-bold cursor-pointer disabled:opacity-50">
+                    {relinkBusy ? t('جاري التحديث...', 'Updating...') : t('ربط المالك وتوثيقه', 'Relink & Audit')}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );

@@ -1309,6 +1309,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
             actorUserId: req.authUser!.id,
             ipAddress: req.ip ?? '',
             reason: 'DOCUMENT_APPROVAL_AUTO_VERIFY',
+            ensureOpenFlags: true,
           }).catch(() => {});
           entityUpdated = true;
           wsHub.broadcast(

@@ -2,79 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { VerifiedStoreCatalogPayload } from '../src/core/catalogIntegrity.ts';
 
-/**
- * Verified Herfy (هرفي) catalog extracted from cloud_sql_development_database store_id=97 (slug: harfe-6ra8).
- * Strictly contains store metadata, categories, and products — NEVER test orders, balances, or passwords.
- */
-export const VERIFIED_HERFY_CATALOG: VerifiedStoreCatalogPayload = {
-  store: {
-    nameAr: 'هرفي',
-    nameEn: 'Harfe',
-    slug: 'harfe-6ra8',
-    type: 'restaurant',
-    descriptionAr: 'مطعم هرفي — وجبات برست وبيتزا طازجة يومياً تُحضَّر عند الطلب مع توصيل سريع داخل صنعاء.',
-    descriptionEn: "Harfy Restaurant — Fresh broasted chicken and pizza prepared to order with fast delivery in Sana'a.",
-    imageUrl: '/assets/catalog/yemeni-cuisine.jpg',
-    addressText: 'حده',
-    city: 'صنعاء',
-    deliveryFee: 1000,
-    minOrderAmount: 1500,
-    prepTimeMins: 20,
-    lat: 15.3694,
-    lng: 44.191,
-  },
-  categories: [
-    {
-      nameAr: 'القائمة الرئيسية',
-      nameEn: 'Main Menu',
-      slug: 'main-menu-be37',
-      sortOrder: 1,
-      isActive: true,
-    },
-  ],
-  products: [
-    {
-      nameAr: 'برست',
-      nameEn: 'Brast',
-      descriptionAr: 'دجاج و شبس و صوص',
-      descriptionEn: 'Crispy broasted chicken served with fries and house sauce.',
-      price: 1400,
-      compareAtPrice: null,
-      imageUrl: '/assets/catalog/yemeni-cuisine.jpg',
-      stockQty: 20,
-      isAvailable: true,
-      categoryNameAr: 'القائمة الرئيسية',
-      sortOrder: 0,
-    },
-    {
-      nameAr: 'بيتزا',
-      nameEn: 'بيتزا',
-      descriptionAr: 'بيتزا طازجة مخبوزة يومياً بعجينة هشة وصلصة طماطم غنية وجبن موزاريلا ذائب.',
-      descriptionEn: 'Fresh daily baked pizza with soft crust, rich tomato sauce, and melted mozzarella.',
-      price: 2400,
-      compareAtPrice: null,
-      imageUrl: '/assets/catalog/yemeni-cuisine.jpg',
-      stockQty: 39,
-      isAvailable: true,
-      categoryNameAr: 'القائمة الرئيسية',
-      sortOrder: 0,
-    },
-    {
-      nameAr: 'فهيتا',
-      nameEn: 'فهيتا',
-      descriptionAr: 'فهيتا و مشروب بيبسي',
-      descriptionEn: '',
-      price: 1600,
-      compareAtPrice: null,
-      imageUrl: '/assets/catalog/yemeni-cuisine.jpg',
-      stockQty: 40,
-      isAvailable: true,
-      categoryNameAr: 'القائمة الرئيسية',
-      sortOrder: 0,
-    },
-  ],
-};
-
 function getArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
   if (idx === -1 || idx + 1 >= process.argv.length) return undefined;
@@ -111,7 +38,7 @@ async function resolveAdminToken(baseUrl: string): Promise<string> {
 
 async function main() {
   const targetUrl = (getArg('--target-url') || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio').replace(/\/+$/, '');
-  const storeId = Number(getArg('--store-id') || '53');
+  const storeId = Number(getArg('--store-id') || '');
   const execute = hasFlag('--execute');
   const mode =
     getArg('--mode') === 'ARCHIVE_OR_DELETE_EMPTY_AND_ACTIVATE'
@@ -120,12 +47,13 @@ async function main() {
   const catalogJsonPath = getArg('--catalog-json');
 
   if (!Number.isInteger(storeId) || storeId <= 0) {
-    throw new Error(`Invalid --store-id: ${storeId}`);
+    throw new Error('Provide a valid --store-id <id>');
+  }
+  if (!catalogJsonPath) {
+    throw new Error('Provide --catalog-json <path-to-verified-store-catalog.json>. No hardcoded menus are bundled.');
   }
 
-  const catalog: VerifiedStoreCatalogPayload = catalogJsonPath
-    ? (JSON.parse(await fs.readFile(path.resolve(catalogJsonPath), 'utf8')) as VerifiedStoreCatalogPayload)
-    : VERIFIED_HERFY_CATALOG;
+  const catalog = JSON.parse(await fs.readFile(path.resolve(catalogJsonPath), 'utf8')) as VerifiedStoreCatalogPayload;
 
   const token = await resolveAdminToken(targetUrl);
   const headers = {

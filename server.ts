@@ -15,6 +15,7 @@ import {
   sweepSmartDelayAlerts,
 } from './src/server/notificationEngine.ts';
 import { ensureUploadsSchema } from './src/server/routesUploadsAndAuthExtra.ts';
+import { runAutomaticPlatformIntegritySweep } from './src/server/catalogIntegrityService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,6 +34,9 @@ async function startServer() {
   });
   await ensurePerformanceIndexes().catch((err) => {
     console.warn('Performance indexes ensure deferred:', err?.message || err);
+  });
+  await runAutomaticPlatformIntegritySweep({ reason: 'SERVER_STARTUP_SWEEP' }).catch((err) => {
+    console.warn('Platform auto-integrity sweep deferred:', err?.message || err);
   });
 
   app.set('trust proxy', 1);
@@ -197,6 +201,11 @@ async function startServer() {
     void processPendingNotificationOutbox().catch(() => {});
   }, 60_000);
   notificationSweepTimer.unref?.();
+
+  const integritySweepTimer = setInterval(() => {
+    void runAutomaticPlatformIntegritySweep({ reason: 'SCHEDULED_AUTO_SWEEP' }).catch(() => {});
+  }, 300_000);
+  integritySweepTimer.unref?.();
 }
 
 process.on('unhandledRejection', (reason) => {

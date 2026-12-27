@@ -79,6 +79,16 @@ async function writeStoredBioCred(cred: BiometricAvailability['enrolledCred']): 
 
 function generateSecureToken(length = 40): string {
   const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const randomBytes = new Uint8Array(length);
+  const webCrypto = (globalThis as { crypto?: { getRandomValues?: (arr: Uint8Array) => Uint8Array } }).crypto;
+  if (webCrypto?.getRandomValues) {
+    webCrypto.getRandomValues(randomBytes);
+    let out = '';
+    for (let i = 0; i < length; i++) {
+      out += chars[randomBytes[i] % chars.length];
+    }
+    return out;
+  }
   let out = '';
   for (let i = 0; i < length; i++) {
     out += chars[Math.floor(Math.random() * chars.length)];

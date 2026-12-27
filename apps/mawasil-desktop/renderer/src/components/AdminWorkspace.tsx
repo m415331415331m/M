@@ -107,6 +107,15 @@ export function AdminWorkspace({
   const [previewDoc, setPreviewDoc] = useState<Record<string, any> | null>(null);
   const [previewImgFailed, setPreviewImgFailed] = useState(false);
   const [remediatingCatalog, setRemediatingCatalog] = useState(false);
+  const [ownershipAudit, setOwnershipAudit] = useState<{
+    merchant: { id: number; nameAr: string; nameEn: string; crNumber: string; verificationStatus: string; ownerUserId: number | null };
+    owner: { id: number; email: string; fullName: string; phone: string; isActive: boolean; roleCode: string } | null;
+    stores: Array<{ id: number; nameAr: string; slug: string; city: string; categoriesCount: number; productsCount: number; ordersCount: number }>;
+    documentsCount: number;
+    conflictFlags: string[];
+  } | null>(null);
+  const [relinkEmail, setRelinkEmail] = useState('');
+  const [relinkReason, setRelinkReason] = useState('');
 
   useEffect(() => {
     setPreviewImgFailed(false);
@@ -872,6 +881,22 @@ export function AdminWorkspace({
                   <button type="button" onClick={() => setCrModalMerchant(m)} style={{ padding: '6px 10px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.accent}`, borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('عرض السجل التجاري', 'View CR')}</button>
                   <button
                     type="button"
+                    onClick={async () => {
+                      try {
+                        const data = await apiCall<NonNullable<typeof ownershipAudit>>(`/api/admin/merchants/${m.id}/ownership-audit`);
+                        setOwnershipAudit(data);
+                        setRelinkEmail(data.owner?.email || '');
+                        setRelinkReason('');
+                      } catch (err) {
+                        onError((err as Error).message);
+                      }
+                    }}
+                    style={{ padding: '6px 10px', background: theme.surfaceAlt, color: '#38BDF8', border: '1px solid #0284C7', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+                  >
+                    {t('فحص الملكية', 'Audit Owner')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       if (m.documents?.length === 1) setPreviewDoc(m.documents[0]);
                       else setCrModalMerchant(m);
@@ -1627,6 +1652,69 @@ export function AdminWorkspace({
               <button type="button" onClick={() => void handleVerifyMerchant(crModalMerchant.id, 'REJECTED')} style={{ padding: '8px 14px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
               <button type="button" onClick={() => void handleVerifyMerchant(crModalMerchant.id, 'APPROVED')} style={{ padding: '8px 14px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>{t('اعتماد وتفعيل فوري', 'Approve & Activate')}</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {ownershipAudit && (
+        <div
+          onClick={() => setOwnershipAudit(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, zIndex: 86 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 640, background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: 12, padding: 18, display: 'grid', gap: 12, fontSize: 12 }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 15 }}>{t(`فحص ملكية التاجر: ${ownershipAudit.merchant.nameAr} (#${ownershipAudit.merchant.id})`, `Ownership Audit: ${ownershipAudit.merchant.nameEn} (#${ownershipAudit.merchant.id})`)}</strong>
+              <button type="button" onClick={() => setOwnershipAudit(null)} style={{ padding: '4px 10px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer' }}>{t('إغلاق', 'Close')}</button>
+            </div>
+            <div style={{ display: 'grid', gap: 4, padding: 10, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}` }}>
+              <div><strong>{t('المالك:', 'Owner:')}</strong> {ownershipAudit.owner ? `${ownershipAudit.owner.fullName} (${ownershipAudit.owner.roleCode})` : t('غير مرتبط', 'Unlinked')}</div>
+              <div dir="ltr">{ownershipAudit.owner?.email || '-'} · {ownershipAudit.owner?.phone || '-'} · {ownershipAudit.owner?.isActive ? t('نشط', 'Active') : t('موقوف', 'Inactive')}</div>
+              <div><strong>CR:</strong> {ownershipAudit.merchant.crNumber || '-'} · <strong>{t('المستندات:', 'Docs:')}</strong> {ownershipAudit.documentsCount}</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                {ownershipAudit.conflictFlags.length === 0 ? (
+                  <span style={{ padding: '2px 8px', borderRadius: 6, background: '#15803D', color: '#fff', fontWeight: 700 }}>{t('لا توجد تعارضات', 'No conflicts')}</span>
+                ) : (
+                  ownershipAudit.conflictFlags.map((flag) => (
+                    <span key={flag} style={{ padding: '2px 8px', borderRadius: 6, background: '#B45309', color: '#fff', fontWeight: 700 }}>{flag}</span>
+                  ))
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'grid', gap: 6 }}>
+              {ownershipAudit.stores.map((st) => (
+                <div key={st.id} style={{ padding: 8, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}`, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <span><strong>{st.nameAr}</strong> (#{st.id}) · {st.city}</span>
+                  <span style={{ color: theme.textMuted }}>{t(`أقسام: ${st.categoriesCount} · وجبات: ${st.productsCount} · طلبات: ${st.ordersCount}`, `Cats: ${st.categoriesCount} · Items: ${st.productsCount} · Orders: ${st.ordersCount}`)}</span>
+                </div>
+              ))}
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await apiCall(`/api/admin/merchants/${ownershipAudit.merchant.id}/link-owner`, 'POST', {
+                    ownerEmail: relinkEmail.trim(),
+                    reason: relinkReason.trim(),
+                  });
+                  onStatus(t('تم تحديث ربط المالك وتوثيقه بنجاح', 'Owner relinked and audited'));
+                  const fresh = await apiCall<NonNullable<typeof ownershipAudit>>(`/api/admin/merchants/${ownershipAudit.merchant.id}/ownership-audit`);
+                  setOwnershipAudit(fresh);
+                  setRelinkReason('');
+                  await loadAdmin();
+                } catch (err) {
+                  onError((err as Error).message);
+                }
+              }}
+              style={{ display: 'grid', gap: 8, padding: 10, borderRadius: 8, border: '1px solid #0284C7' }}
+            >
+              <strong>{t('إعادة ربط المالك بالبريد الدقيق (للمدير الأعلى SUPER_ADMIN فقط)', 'Relink Owner by Exact Email (SUPER_ADMIN only)')}</strong>
+              <input required type="email" dir="ltr" value={relinkEmail} onChange={(e) => setRelinkEmail(e.target.value)} placeholder="owner@example.com" style={{ padding: 8, borderRadius: 6, background: theme.bg, color: theme.text, border: `1px solid ${theme.border}` }} />
+              <input required minLength={5} value={relinkReason} onChange={(e) => setRelinkReason(e.target.value)} placeholder={t('سبب التدقيق (5 أحرف على الأقل)', 'Audit reason (min 5 chars)')} style={{ padding: 8, borderRadius: 6, background: theme.bg, color: theme.text, border: `1px solid ${theme.border}` }} />
+              <button type="submit" style={{ padding: '6px 12px', background: '#0369A1', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontWeight: 700 }}>{t('ربط المالك وتوثيقه', 'Relink & Audit')}</button>
+            </form>
           </div>
         </div>
       )}

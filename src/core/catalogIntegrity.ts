@@ -82,8 +82,9 @@ export function planStoreCatalogRemediation(input: {
   categories: readonly CatalogIntegrityCategoryInput[];
   products: readonly CatalogIntegrityProductInput[];
   existingLocalAssets: ReadonlySet<string>;
+  ensureOpenFlags?: boolean;
 }): RemediationPlanResult {
-  const { store, merchant, categories, products, existingLocalAssets } = input;
+  const { store, merchant, categories, products, existingLocalAssets, ensureOpenFlags = true } = input;
   const fallbackAsset = getDefaultStoreTypeAsset(store.type);
 
   const storeCategories = categories.filter((c) => c.storeId === store.id);
@@ -135,8 +136,8 @@ export function planStoreCatalogRemediation(input: {
     : null;
 
   const isApproved = merchant.verificationStatus === 'APPROVED';
-  const activateMerchantOpenFlag = isApproved && !merchant.isOpen;
-  const activateStoreOpenFlag = isApproved && !store.isTemporarilyClosed && !store.isOpen;
+  const activateMerchantOpenFlag = ensureOpenFlags && isApproved && !merchant.isOpen;
+  const activateStoreOpenFlag = ensureOpenFlags && isApproved && !store.isTemporarilyClosed && !store.isOpen;
 
   const hasAnyIssue = Boolean(
     needsDefaultCategory ||
@@ -314,3 +315,19 @@ export function validateVerifiedStoreCatalogPayload(raw: unknown): {
     },
   };
 }
+
+export function shouldAutoPromotePendingEntityByDocs(input: {
+  currentStatus: string;
+  docStatuses: readonly string[];
+  minDocsRequired: number;
+}): boolean {
+  const status = String(input.currentStatus || '').toUpperCase();
+  if (status !== 'PENDING' && status !== 'NEEDS_INFO' && status !== 'NEEDS_MORE_INFO') {
+    return false;
+  }
+  if (!Array.isArray(input.docStatuses) || input.docStatuses.length < input.minDocsRequired) {
+    return false;
+  }
+  return input.docStatuses.every((d) => String(d || '').toUpperCase() === 'APPROVED');
+}
+

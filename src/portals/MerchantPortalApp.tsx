@@ -264,6 +264,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   const [optDraft, setOptDraft] = useState({ nameAr: '', nameEn: '', priceDelta: '0' });
 
   const [newCatNameAr, setNewCatNameAr] = useState('');
+  const [editingCatId, setEditingCatId] = useState<number | null>(null);
+  const [editingCatName, setEditingCatName] = useState('');
   const [newCoupon, setNewCoupon] = useState({ code: '', discountType: 'PERCENT', discountValue: '15', minOrderAmount: '2000' });
   const [newStaff, setNewStaff] = useState({ fullName: '', email: '', password: '', staffRole: 'RECEPTION' });
   const [docType, setDocType] = useState('COMMERCIAL_REGISTRY');
@@ -953,17 +955,19 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={() => {
-                setBranchModalOpen(true);
-                setMobileDrawerOpen(false);
-              }}
-              className="w-full py-1.5 rounded-lg border border-[#2A313C] text-[11px] text-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>{t('إضافة فرع / متجر جديد', 'New Branch / Store')}</span>
-            </button>
+            {(!storeData?.store || storeData?.merchant?.verificationStatus === 'APPROVED') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBranchModalOpen(true);
+                  setMobileDrawerOpen(false);
+                }}
+                className="w-full py-1.5 rounded-lg border border-[#2A313C] text-[11px] text-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>{t('إضافة فرع / متجر جديد', 'New Branch / Store')}</span>
+              </button>
+            )}
           </div>
 
           <nav className="space-y-1">
@@ -1078,6 +1082,20 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
               'متجرك قيد المراجعة والاعتماد من الإدارة العليا. يمكنك رفع المستندات وتجهيز القائمة الآن، وسيظهر المتجر للعملاء فور التفعيل.',
               'Your store is pending Admin verification. Upload KYC documents and prepare products; it will go live upon approval.',
             )}
+          </div>
+        )}
+
+        {storeData && !storeData.store && (
+          <div className="p-4 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-800 text-sky-950 dark:text-sky-200 text-sm">
+            {storeData.merchant
+              ? t(
+                  `حسابك مسجل ومرتبط بسجل التاجر (#${storeData.merchant.id})، لكن لا يوجد متجر مرتبط به حالياً. يرجى عدم إنشاء حساب مكرر والتواصل مع الإدارة لربط متجرك الحقيقي أو إضافة فرع جديد.`,
+                  `Your account is linked to merchant (#${storeData.merchant.id}), with no store attached yet. Do not create a duplicate account; contact Admin to link your existing store.`,
+                )
+              : t(
+                  'حسابك مسجل بالفعل ولا يوجد متجر مرتبط به حالياً. يرجى عدم إنشاء حساب مكرر والتواصل مع الإدارة لربط متجرك الحقيقي بحسابك.',
+                  'Your account is already registered with no store linked yet. Do not create a duplicate account; contact Admin to link your store.',
+                )}
           </div>
         )}
 
@@ -1398,6 +1416,109 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     {t('إضافة', 'Add')}
                   </button>
                 </div>
+                {storeData.categories.length > 0 && (
+                  <div className="pt-3 border-t border-stone-200 dark:border-[#2A313C] space-y-1.5">
+                    {storeData.categories.map((cat) => (
+                      <div key={cat.id} className="flex items-center gap-2 text-xs">
+                        {editingCatId === cat.id ? (
+                          <>
+                            <input
+                              value={editingCatName}
+                              onChange={(e) => setEditingCatName(e.target.value)}
+                              className="flex-1 px-2 py-1 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  setErrorMsg('');
+                                  await apiRequest(`/api/merchant/categories/${cat.id}`, {
+                                    method: 'PATCH',
+                                    body: { nameAr: editingCatName.trim(), nameEn: editingCatName.trim() },
+                                  });
+                                  setEditingCatId(null);
+                                  setEditingCatName('');
+                                  setSuccessMsg(t('تم تعديل التصنيف', 'Category updated'));
+                                  await loadMerchantWorkspace();
+                                } catch (err) {
+                                  setErrorMsg((err as Error).message);
+                                }
+                              }}
+                              className="px-2 py-1 rounded bg-emerald-700 text-white cursor-pointer"
+                            >
+                              {t('حفظ', 'Save')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCatId(null);
+                                setEditingCatName('');
+                              }}
+                              className="px-2 py-1 rounded border border-stone-300 dark:border-[#2A313C] cursor-pointer"
+                            >
+                              {t('إلغاء', 'Cancel')}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span className={`flex-1 truncate ${cat.isActive ? '' : 'line-through text-stone-400'}`}>
+                              {isAr ? cat.nameAr : cat.nameEn}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCatId(cat.id);
+                                setEditingCatName(cat.nameAr);
+                              }}
+                              className="px-2 py-1 rounded border border-stone-300 dark:border-[#2A313C] cursor-pointer"
+                            >
+                              {t('تعديل', 'Edit')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  setErrorMsg('');
+                                  await apiRequest(`/api/merchant/categories/${cat.id}`, {
+                                    method: 'PATCH',
+                                    body: { isActive: !cat.isActive },
+                                  });
+                                  setSuccessMsg(
+                                    cat.isActive
+                                      ? t('تم إخفاء التصنيف عن العملاء', 'Category hidden from customers')
+                                      : t('تم تفعيل التصنيف وإظهاره للعملاء', 'Category activated'),
+                                  );
+                                  await loadMerchantWorkspace();
+                                } catch (err) {
+                                  setErrorMsg((err as Error).message);
+                                }
+                              }}
+                              className="px-2 py-1 rounded border border-stone-300 dark:border-[#2A313C] cursor-pointer"
+                            >
+                              {cat.isActive ? t('إخفاء', 'Hide') : t('إظهار', 'Show')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  setErrorMsg('');
+                                  await apiRequest(`/api/merchant/categories/${cat.id}`, { method: 'DELETE' });
+                                  setSuccessMsg(t('تم حذف التصنيف الفارغ', 'Empty category deleted'));
+                                  await loadMerchantWorkspace();
+                                } catch (err) {
+                                  setErrorMsg((err as Error).message);
+                                }
+                              }}
+                              className="px-2 py-1 rounded border border-red-300 text-red-700 dark:border-red-900 dark:text-red-300 cursor-pointer"
+                            >
+                              {t('حذف', 'Delete')}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </form>
 
               <form

@@ -56,7 +56,7 @@ export function MerchantWorkspace({
 
   const [orders, setOrders] = useState<Array<Record<string, any>>>([]);
   const [kdsOrders, setKdsOrders] = useState<Array<Record<string, any>>>([]);
-  const [categories, setCategories] = useState<Array<{ id: number; nameAr: string; nameEn: string }>>([]);
+  const [categories, setCategories] = useState<Array<{ id: number; nameAr: string; nameEn: string; isActive?: boolean }>>([]);
   const [products, setProducts] = useState<Array<Record<string, any>>>([]);
   const [coupons, setCoupons] = useState<Array<Record<string, any>>>([]);
   const [staff, setStaff] = useState<Array<Record<string, any>>>([]);
@@ -108,6 +108,8 @@ export function MerchantWorkspace({
   const [chatInput, setChatInput] = useState('');
 
   const [newCatForm, setNewCatForm] = useState({ nameAr: '', nameEn: '' });
+  const [editingCatId, setEditingCatId] = useState<number | null>(null);
+  const [editingCatName, setEditingCatName] = useState('');
   const emptyProductForm = {
     id: 0,
     categoryId: '',
@@ -390,14 +392,16 @@ export function MerchantWorkspace({
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          onClick={() => setShowBranchForm((v) => !v)}
-          style={{ marginTop: 6, width: '100%', padding: '6px 8px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-        >
-          <Plus size={12} />
-          <span>{t('إضافة فرع جديد', 'Add New Branch')}</span>
-        </button>
+        {(!storeInfo?.id || merchantInfo?.verificationStatus === 'APPROVED') && (
+          <button
+            type="button"
+            onClick={() => setShowBranchForm((v) => !v)}
+            style={{ marginTop: 6, width: '100%', padding: '6px 8px', background: theme.surfaceAlt, color: theme.accent, border: `1px solid ${theme.border}`, borderRadius: 6, fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+          >
+            <Plus size={12} />
+            <span>{t('إضافة فرع جديد', 'Add New Branch')}</span>
+          </button>
+        )}
       </div>
 
       <button
@@ -783,6 +787,101 @@ export function MerchantWorkspace({
               <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
                 {t('حفظ التصنيف', 'Add Category')}
               </button>
+              {categories.length > 0 && (
+                <div style={{ width: '100%', display: 'grid', gap: 6, paddingTop: 8, borderTop: `1px solid ${theme.border}` }}>
+                  {categories.map((cat) => (
+                    <div key={cat.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      {editingCatId === cat.id ? (
+                        <>
+                          <input
+                            value={editingCatName}
+                            onChange={(e) => setEditingCatName(e.target.value)}
+                            style={{ ...inputStyle, flex: 1, padding: '4px 8px' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiCall(`/api/merchant/categories/${cat.id}`, 'PATCH', {
+                                  nameAr: editingCatName.trim(),
+                                  nameEn: editingCatName.trim(),
+                                });
+                                setEditingCatId(null);
+                                setEditingCatName('');
+                                await loadMerchantData();
+                                onStatus(t('تم تعديل التصنيف بنجاح', 'Category updated'));
+                              } catch (err) {
+                                onError((err as Error).message);
+                              }
+                            }}
+                            style={{ padding: '4px 10px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            {t('حفظ', 'Save')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCatId(null);
+                              setEditingCatName('');
+                            }}
+                            style={{ padding: '4px 8px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            {t('إلغاء', 'Cancel')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span style={{ flex: 1, textDecoration: cat.isActive === false ? 'line-through' : 'none', opacity: cat.isActive === false ? 0.6 : 1 }}>
+                            {isAr ? cat.nameAr : cat.nameEn}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCatId(cat.id);
+                              setEditingCatName(String(cat.nameAr || ''));
+                            }}
+                            style={{ padding: '4px 8px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            {t('تعديل', 'Edit')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiCall(`/api/merchant/categories/${cat.id}`, 'PATCH', {
+                                  isActive: cat.isActive === false,
+                                });
+                                await loadMerchantData();
+                                onStatus(cat.isActive === false ? t('تم إظهار التصنيف للعملاء', 'Category shown') : t('تم إخفاء التصنيف عن العملاء', 'Category hidden'));
+                              } catch (err) {
+                                onError((err as Error).message);
+                              }
+                            }}
+                            style={{ padding: '4px 8px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            {cat.isActive === false ? t('إظهار', 'Show') : t('إخفاء', 'Hide')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiCall(`/api/merchant/categories/${cat.id}`, 'DELETE');
+                                await loadMerchantData();
+                                onStatus(t('تم حذف التصنيف الفارغ', 'Empty category deleted'));
+                              } catch (err) {
+                                onError((err as Error).message);
+                              }
+                            }}
+                            style={{ padding: '4px 8px', background: 'transparent', color: '#EF4444', border: '1px solid #EF4444', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            {t('حذف', 'Delete')}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </form>
 
             <form

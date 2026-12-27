@@ -91,9 +91,11 @@ import { registerUploadsAndExtraAuthRoutes, canUserAccessOrder } from './routesU
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
 import { registerInAppCallRoutes, type ResolvedCallParticipant } from './routesInAppCalls.ts';
 import {
+  getLastAutoIntegritySweepSummary,
   inspectStoreDependencies,
   remediateStoreCatalogIntegrity,
   replaceEmptyStoreWithVerifiedCatalog,
+  runAutomaticPlatformIntegritySweep,
 } from './catalogIntegrityService.ts';
 import { validateVerifiedStoreCatalogPayload } from '../core/catalogIntegrity.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
@@ -3639,6 +3641,28 @@ export function createApiRouter() {
         .where(eq(merchants.ownerUserId, authUser.id))
         .limit(1);
 
+      if (
+        existingMerchant &&
+        authUser.roleCode !== 'ADMIN' &&
+        authUser.roleCode !== 'SUPER_ADMIN' &&
+        existingMerchant.verificationStatus !== 'APPROVED'
+      ) {
+        const existingOwnedStores = await db
+          .select({ id: stores.id, nameAr: stores.nameAr })
+          .from(stores)
+          .where(eq(stores.merchantId, existingMerchant.id))
+          .limit(1);
+        if (existingOwnedStores.length > 0) {
+          res.status(409).json({
+            errorCode: 'STORE_ALREADY_EXISTS_PENDING',
+            error: 'Your merchant account already has a store awaiting verification. Do not create a duplicate store.',
+            errorAr: 'يوجد متجر مسجل بالفعل على حسابك بانتظار الاعتماد؛ لا يمكن إنشاء متجر مكرر قبل اعتماد المتجر الحالي.',
+            existingStoreId: existingOwnedStores[0].id,
+          });
+          return;
+        }
+      }
+
       const sNameAr = body.nameAr.trim();
       const sNameEn = (body.nameEn || sNameAr).trim();
       const sType = ['restaurant', 'grocery', 'pharmacy', 'retail'].includes(String(body.type))
@@ -3879,19 +3903,116 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Valid store and category name required' });
         return;
       }
+      const existingCats = await db
+        .select({ id: categories.id, nameAr: categories.nameAr, nameEn: categories.nameEn })
+        .from(categories)
+        .where(eq(categories.storeId, scope.store.id));
+      const trimmedNameAr = body.nameAr.trim();
+      if (existingCats.some((c) => c.nameAr.trim().toLowerCase() === trimmedNameAr.toLowerCase())) {
+        res.status(409).json({
+          errorCode: 'CATEGORY_ALREADY_EXISTS',
+          error: 'A category with this name already exists in your store',
+          errorAr: 'يوجد تصنيف بهذا الاسم بالفعل في متجرك',
+        });
+        return;
+      }
       const [created] = await db
         .insert(categories)
         .values({
           merchantId: scope.store.merchantId,
           storeId: scope.store.id,
-          nameAr: body.nameAr.trim(),
-          nameEn: (body.nameEn || body.nameAr).trim(),
-          slug: slugify(body.nameEn || body.nameAr),
+          nameAr: trimmedNameAr,
+          nameEn: (body.nameEn || trimmedNameAr).trim(),
+          slug: slugify(body.nameEn || trimmedNameAr),
           sortOrder: Number(body.sortOrder) || 0,
         })
         .returning();
       wsHub.broadcast('catalog:updated', { storeId: scope.store.id, storeSlug: scope.store.slug }, { publicEvent: true });
       res.status(201).json({ category: created });
+    },
+  );
+
+  router.patch(
+    '/merchant/categories/:id',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const categoryId = parsePositiveId(req.params.id);
+      if (!categoryId) {
+        res.status(400).json({ error: 'Invalid category ID', errorAr: 'معرّف التصنيف غير صالح' });
+        return;
+      }
+      const [existing] = await db.select().from(categories).where(eq(categories.id, categoryId)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Category not found', errorAr: 'التصنيف غير موجود' });
+        return;
+      }
+      const scope = await resolveMerchantScope(req.authUser!, existing.storeId);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden', errorAr: 'محظور: هذا التصنيف يتبع متجراً آخر' });
+        return;
+      }
+      const body = req.body as { nameAr?: string; nameEn?: string; sortOrder?: number; isActive?: boolean };
+      const updates: Partial<typeof categories.$inferInsert> = {};
+      if (typeof body.nameAr === 'string' && body.nameAr.trim()) updates.nameAr = body.nameAr.trim();
+      if (typeof body.nameEn === 'string' && body.nameEn.trim()) updates.nameEn = body.nameEn.trim();
+      if (body.sortOrder !== undefined && Number.isFinite(Number(body.sortOrder))) {
+        updates.sortOrder = Math.max(0, Math.round(Number(body.sortOrder)));
+      }
+      if (typeof body.isActive === 'boolean') updates.isActive = body.isActive;
+      if (Object.keys(updates).length === 0) {
+        res.status(400).json({ error: 'No valid category updates provided', errorAr: 'لم يتم إرسال أي تعديل صالح' });
+        return;
+      }
+      const [updated] = await db.update(categories).set(updates).where(eq(categories.id, categoryId)).returning();
+      wsHub.broadcast(
+        'catalog:updated',
+        { storeId: updated.storeId, storeSlug: scope.store?.slug, categoryId: updated.id },
+        { publicEvent: true },
+      );
+      res.json({ category: updated });
+    },
+  );
+
+  router.delete(
+    '/merchant/categories/:id',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const categoryId = parsePositiveId(req.params.id);
+      if (!categoryId) {
+        res.status(400).json({ error: 'Invalid category ID', errorAr: 'معرّف التصنيف غير صالح' });
+        return;
+      }
+      const [existing] = await db.select().from(categories).where(eq(categories.id, categoryId)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Category not found', errorAr: 'التصنيف غير موجود' });
+        return;
+      }
+      const scope = await resolveMerchantScope(req.authUser!, existing.storeId);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden', errorAr: 'محظور: هذا التصنيف يتبع متجراً آخر' });
+        return;
+      }
+      const [linked] = await db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(products)
+        .where(eq(products.categoryId, categoryId));
+      if ((linked?.cnt ?? 0) > 0) {
+        res.status(409).json({
+          errorCode: 'CATEGORY_HAS_PRODUCTS',
+          error: 'Cannot delete a category that still contains products; move products or deactivate the category instead.',
+          errorAr: 'لا يمكن حذف تصنيف يحتوي على منتجات؛ انقل المنتجات أو أوقف تفعيل التصنيف بدلاً من الحذف.',
+        });
+        return;
+      }
+      await db.delete(categories).where(eq(categories.id, categoryId));
+      wsHub.broadcast(
+        'catalog:updated',
+        { storeId: existing.storeId, storeSlug: scope.store?.slug, categoryId: existing.id, deleted: true },
+        { publicEvent: true },
+      );
+      res.json({ ok: true });
     },
   );
 
@@ -3998,6 +4119,13 @@ export function createApiRouter() {
         detailsJson: { productId: created.id, nameAr: created.nameAr },
       });
 
+      await remediateStoreCatalogIntegrity({
+        storeId: scope.store.id,
+        actorUserId: req.authUser!.id,
+        ipAddress: req.ip ?? '',
+        reason: 'MERCHANT_PRODUCT_CREATED',
+      }).catch(() => {});
+
       wsHub.broadcast(
         'catalog:updated',
         { storeId: scope.store.id, storeSlug: scope.store.slug, productId: created.id },
@@ -4064,7 +4192,14 @@ export function createApiRouter() {
       if (typeof body.ingredientsAr === 'string') updates.ingredientsAr = body.ingredientsAr.trim();
       if (typeof body.ingredientsEn === 'string') updates.ingredientsEn = body.ingredientsEn.trim();
       if (typeof body.allergens === 'string') updates.allergens = body.allergens.trim();
-      if (Number(body.price) > 0) updates.price = Number(body.price).toFixed(2);
+      if (body.price !== undefined) {
+        const nextPrice = Number(body.price);
+        if (!Number.isFinite(nextPrice) || nextPrice <= 0) {
+          res.status(400).json({ error: 'Price must be a positive number', errorAr: 'يجب أن يكون السعر رقماً موجباً أكبر من صفر' });
+          return;
+        }
+        updates.price = nextPrice.toFixed(2);
+      }
       if (body.compareAtPrice !== undefined) {
         updates.compareAtPrice = Number(body.compareAtPrice) > 0 ? Number(body.compareAtPrice).toFixed(2) : null;
       }
@@ -4093,6 +4228,15 @@ export function createApiRouter() {
           }).catch(() => {});
         }
       }
+      if (updated.storeId) {
+        await remediateStoreCatalogIntegrity({
+          storeId: updated.storeId,
+          actorUserId: req.authUser!.id,
+          ipAddress: req.ip ?? '',
+          reason: 'MERCHANT_PRODUCT_UPDATED',
+        }).catch(() => {});
+      }
+
       wsHub.broadcast(
         'catalog:updated',
         { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id },
@@ -6248,6 +6392,7 @@ export function createApiRouter() {
           actorUserId: req.authUser!.id,
           ipAddress: req.ip ?? '',
           reason: 'MERCHANT_VERIFICATION_APPROVED',
+          ensureOpenFlags: true,
         }).catch(() => []);
         updatedStores = await db.select().from(stores).where(eq(stores.merchantId, merchantId));
       }
@@ -6308,6 +6453,201 @@ export function createApiRouter() {
         { userIds: updated.ownerUserId ? [updated.ownerUserId] : [] },
       );
       res.json({ merchant: updated, stores: updatedStores, approvedDocsCount, remediation: remediationReports });
+    },
+  );
+
+  router.get(
+    '/admin/merchants/:id/ownership-audit',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const merchantId = parsePositiveId(req.params.id);
+      if (!merchantId) {
+        res.status(400).json({ error: 'Invalid merchant ID', errorAr: 'معرّف التاجر غير صالح' });
+        return;
+      }
+      const [merchant] = await db.select().from(merchants).where(eq(merchants.id, merchantId)).limit(1);
+      if (!merchant) {
+        res.status(404).json({ error: 'Merchant not found', errorAr: 'التاجر غير موجود' });
+        return;
+      }
+      const [ownerRows, merchantStores, merchantDocs] = await Promise.all([
+        merchant.ownerUserId
+          ? db
+              .select({
+                id: users.id,
+                email: users.email,
+                fullName: users.fullName,
+                phone: users.phone,
+                isActive: users.isActive,
+                roleCode: roles.code,
+              })
+              .from(users)
+              .innerJoin(roles, eq(users.roleId, roles.id))
+              .where(eq(users.id, merchant.ownerUserId))
+              .limit(1)
+          : Promise.resolve([]),
+        db.select().from(stores).where(eq(stores.merchantId, merchantId)),
+        db.select({ id: documents.id, status: documents.status, docType: documents.docType }).from(documents).where(and(eq(documents.entityType, 'MERCHANT'), eq(documents.entityId, merchantId))),
+      ]);
+
+      const owner = ownerRows[0] ?? null;
+      const storeIds = merchantStores.map((s) => s.id);
+      const [catCounts, prodCounts, ordCounts] =
+        storeIds.length > 0
+          ? await Promise.all([
+              db.select({ storeId: categories.storeId, cnt: sql<number>`count(*)::int` }).from(categories).where(inArray(categories.storeId, storeIds)).groupBy(categories.storeId),
+              db.select({ storeId: products.storeId, cnt: sql<number>`count(*)::int` }).from(products).where(inArray(products.storeId, storeIds)).groupBy(products.storeId),
+              db.select({ storeId: orders.storeId, cnt: sql<number>`count(*)::int` }).from(orders).where(inArray(orders.storeId, storeIds)).groupBy(orders.storeId),
+            ])
+          : [[], [], []];
+
+      const conflictFlags: string[] = [];
+      if (!owner) conflictFlags.push('OWNER_MISSING');
+      else {
+        if (!owner.isActive) conflictFlags.push('OWNER_INACTIVE');
+        if (!['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(owner.roleCode)) {
+          conflictFlags.push('OWNER_ROLE_MISMATCH');
+        }
+        if (owner.phone) {
+          const { rawDigits, localDigits } = extractPhoneDigitsVariants(owner.phone);
+          if (localDigits.length >= 7) {
+            const sharedPhoneUsers = await db
+              .select({ id: users.id })
+              .from(users)
+              .where(
+                sql`(
+                  regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
+                  OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localDigits}
+                )`,
+              );
+            if (sharedPhoneUsers.length > 1) conflictFlags.push('SHARED_PHONE_ACROSS_USERS');
+          }
+        }
+      }
+      if (merchant.crNumber?.trim()) {
+        const dupCr = await db
+          .select({ id: merchants.id })
+          .from(merchants)
+          .where(and(eq(merchants.crNumber, merchant.crNumber.trim()), sql`${merchants.id} <> ${merchantId}`));
+        if (dupCr.length > 0) conflictFlags.push('DUPLICATE_CR_NUMBER');
+      }
+      if (merchantStores.length === 0) conflictFlags.push('NO_STORES');
+      const totalProducts = prodCounts.reduce((acc, r) => acc + r.cnt, 0);
+      if (merchant.verificationStatus === 'APPROVED' && merchantStores.length > 0 && totalProducts === 0) {
+        conflictFlags.push('EMPTY_APPROVED_STORE');
+      }
+
+      res.json({
+        merchant: {
+          id: merchant.id,
+          nameAr: merchant.nameAr,
+          nameEn: merchant.nameEn,
+          crNumber: merchant.crNumber,
+          verificationStatus: merchant.verificationStatus,
+          isOpen: merchant.isOpen,
+          ownerUserId: merchant.ownerUserId,
+        },
+        owner,
+        stores: merchantStores.map((st) => ({
+          id: st.id,
+          nameAr: st.nameAr,
+          slug: st.slug,
+          city: st.city,
+          isOpen: st.isOpen,
+          isTemporarilyClosed: st.isTemporarilyClosed,
+          categoriesCount: catCounts.find((c) => c.storeId === st.id)?.cnt ?? 0,
+          productsCount: prodCounts.find((p) => p.storeId === st.id)?.cnt ?? 0,
+          ordersCount: ordCounts.find((o) => o.storeId === st.id)?.cnt ?? 0,
+        })),
+        documentsCount: merchantDocs.length,
+        conflictFlags,
+      });
+    },
+  );
+
+  router.post(
+    '/admin/merchants/:id/link-owner',
+    requireAuth,
+    requireRole('SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const merchantId = parsePositiveId(req.params.id);
+      if (!merchantId) {
+        res.status(400).json({ error: 'Invalid merchant ID', errorAr: 'معرّف التاجر غير صالح' });
+        return;
+      }
+      const body = (req.body || {}) as { ownerEmail?: string; reason?: string };
+      const ownerEmail = String(body.ownerEmail || '').trim().toLowerCase();
+      const reason = String(body.reason || '').trim().slice(0, 400);
+      if (!ownerEmail || !ownerEmail.includes('@') || reason.length < 5) {
+        res.status(400).json({
+          error: 'Exact verified ownerEmail and audit reason (min 5 chars) are required. Phone-based linking is prohibited.',
+          errorAr: 'يجب إدخال البريد الإلكتروني الدقيق لمالك الحساب وسبب التعديل (5 أحرف على الأقل)؛ يُحظر الربط برقم الهاتف.',
+        });
+        return;
+      }
+
+      const [merchant] = await db.select().from(merchants).where(eq(merchants.id, merchantId)).limit(1);
+      if (!merchant) {
+        res.status(404).json({ error: 'Merchant not found', errorAr: 'التاجر غير موجود' });
+        return;
+      }
+      const [targetUserRow] = await db
+        .select({ user: users, roleCode: roles.code })
+        .from(users)
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(eq(users.email, ownerEmail))
+        .limit(1);
+      if (!targetUserRow || !targetUserRow.user.isActive) {
+        res.status(404).json({ error: 'Target active user account not found', errorAr: 'حساب المالك غير موجود أو موقوف' });
+        return;
+      }
+      if (!['MERCHANT', 'MERCHANT_STAFF'].includes(targetUserRow.roleCode)) {
+        res.status(400).json({
+          error: 'Target user must have MERCHANT role',
+          errorAr: 'يجب أن يكون الحساب الهدف من نوع تاجر (MERCHANT)',
+        });
+        return;
+      }
+      const otherMerchants = await db
+        .select({ id: merchants.id, nameAr: merchants.nameAr })
+        .from(merchants)
+        .where(and(eq(merchants.ownerUserId, targetUserRow.user.id), sql`${merchants.id} <> ${merchantId}`));
+      if (otherMerchants.length > 0) {
+        res.status(409).json({
+          errorCode: 'USER_ALREADY_OWNS_MERCHANT',
+          error: `This email already owns another merchant (#${otherMerchants[0].id}). Accounts are never merged automatically.`,
+          errorAr: `هذا البريد مرتبط بتاجر آخر (#${otherMerchants[0].id})؛ يُحظر دمج حسابين تلقائياً.`,
+        });
+        return;
+      }
+
+      const prevOwnerUserId = merchant.ownerUserId;
+      const [updated] = await db
+        .update(merchants)
+        .set({ ownerUserId: targetUserRow.user.id })
+        .where(eq(merchants.id, merchantId))
+        .returning();
+
+      await logAudit(
+        req.authUser!.id,
+        'MERCHANT_OWNER_RELINKED',
+        'MERCHANT',
+        merchantId,
+        { prevOwnerUserId, nextOwnerUserId: targetUserRow.user.id, ownerEmail, reason },
+        req.ip ?? '',
+      );
+
+      wsHub.sendToUser(targetUserRow.user.id, 'kyc:updated', {
+        entityType: 'MERCHANT',
+        entityId: merchantId,
+        status: updated.verificationStatus,
+      });
+      wsHub.sendToUser(targetUserRow.user.id, 'user:updated', {
+        userId: targetUserRow.user.id,
+        merchantId,
+      });
+      res.json({ merchant: updated, prevOwnerUserId, nextOwnerUserId: targetUserRow.user.id });
     },
   );
 
@@ -6834,9 +7174,21 @@ export function createApiRouter() {
     requireRole('ADMIN', 'SUPER_ADMIN'),
     async (req: AuthRequest, res) => {
       const body = (req.body || {}) as { storeId?: number; merchantId?: number };
+      const storeId = body.storeId ? Number(body.storeId) : undefined;
+      const merchantId = body.merchantId ? Number(body.merchantId) : undefined;
+
+      let platformSweep = getLastAutoIntegritySweepSummary();
+      if (!storeId && !merchantId) {
+        platformSweep = await runAutomaticPlatformIntegritySweep({
+          actorUserId: req.authUser!.id,
+          ipAddress: req.ip ?? '',
+          reason: 'ADMIN_MANUAL_TRIGGER',
+        });
+      }
+
       const reports = await remediateStoreCatalogIntegrity({
-        storeId: body.storeId ? Number(body.storeId) : undefined,
-        merchantId: body.merchantId ? Number(body.merchantId) : undefined,
+        storeId,
+        merchantId,
         actorUserId: req.authUser!.id,
         ipAddress: req.ip ?? '',
         reason: 'ADMIN_MANUAL_TRIGGER',
@@ -6846,6 +7198,7 @@ export function createApiRouter() {
         storesChecked: reports.length,
         remediatedCount: reports.filter((r) => r.remediated).length,
         reports,
+        platformSweep,
       });
     },
   );

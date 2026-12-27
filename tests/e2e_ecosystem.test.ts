@@ -1524,6 +1524,19 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(manualRemediateRes.status, 200);
     assert.equal(manualRemediateRes.data.ok, true);
 
+    const globalSweepRes = await api<{
+      ok: boolean;
+      platformSweep?: { ranAt: string; catalogStoresChecked: number };
+    }>('/api/admin/catalog/remediate', {
+      method: 'POST',
+      token: adminToken,
+      body: {},
+    });
+    assert.equal(globalSweepRes.status, 200);
+    assert.equal(globalSweepRes.data.ok, true);
+    assert.ok(globalSweepRes.data.platformSweep?.ranAt);
+    assert.ok((globalSweepRes.data.platformSweep?.catalogStoresChecked ?? 0) >= 1);
+
     await new Promise((r) => setTimeout(r, 200));
     assert.ok(
       guestCatalogEvents.some((e) => e.event === 'catalog:updated' && e.payload.storeId === emptyMerchReg.data.store.id),
@@ -1568,6 +1581,123 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       body: { email: sharedPhone },
     });
     assert.equal(forgotAmbiguousRes.status, 409, 'Shared phone on forgot-password must require email with 409');
+
+    // 14. Merchant ownership audit, duplicate-store guard, full category CRUD & price validation
+    const merchEmail = `e2e-merch-${suffix}@mawasil.test`;
+    const ownerAuditRes = await api<{
+      merchant: { id: number };
+      owner: { email: string } | null;
+      stores: Array<{ id: number; productsCount: number }>;
+      conflictFlags: string[];
+    }>(`/api/admin/merchants/${merchReg.data.merchant.id}/ownership-audit`, { token: adminToken });
+    assert.equal(ownerAuditRes.status, 200);
+    assert.equal(ownerAuditRes.data.merchant.id, merchReg.data.merchant.id);
+    assert.equal(ownerAuditRes.data.owner?.email, merchEmail);
+    assert.ok(ownerAuditRes.data.stores.some((s) => s.id === merchReg.data.store.id));
+    assert.ok(!ownerAuditRes.data.conflictFlags.includes('OWNER_MISSING'));
+
+    const badLinkRes = await api('/api/admin/merchants/' + merchReg.data.merchant.id + '/link-owner', {
+      method: 'POST',
+      token: adminToken,
+      body: { ownerEmail: sharedPhone, reason: 'Bad phone link attempt' },
+    });
+    assert.equal(badLinkRes.status, 400, 'Owner relink must reject phone-based linking');
+
+    const mergeLinkBlocked = await api<{ errorCode?: string }>(
+      `/api/admin/merchants/${emptyMerchReg.data.merchant.id}/link-owner`,
+      {
+        method: 'POST',
+        token: adminToken,
+        body: { ownerEmail: merchEmail, reason: 'Attempt to merge two merchants' },
+      },
+    );
+    assert.equal(mergeLinkBlocked.status, 409, 'Owner relink must never merge two separate merchant accounts');
+    assert.equal(mergeLinkBlocked.data.errorCode, 'USER_ALREADY_OWNS_MERCHANT');
+
+    // Duplicate pending store blocked
+    const pendingDupMerchEmail = `e2e-pend-dup-${suffix}@mawasil.test`;
+    const pendingDupMerch = await api<{ token: string; user: { id: number }; merchant: { id: number }; store: { id: number } }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: {
+          email: pendingDupMerchEmail,
+          password: 'Password123!',
+          fullName: 'تاجر بانتظار الاعتماد',
+          phone: `+967778${String(Date.now()).slice(-6)}`,
+          role: 'MERCHANT',
+          storeNameAr: `مطعم اختبار مكرر ${suffix}`,
+          city: 'صنعاء',
+          addressText: 'حدة',
+        },
+      },
+    );
+    assert.equal(pendingDupMerch.status, 201);
+    createdUserIds.push(pendingDupMerch.data.user.id);
+    createdMerchantIds.push(pendingDupMerch.data.merchant.id);
+    createdStoreIds.push(pendingDupMerch.data.store.id);
+    const secondStoreBlocked = await api<{ errorCode?: string }>('/api/merchant/stores', {
+      method: 'POST',
+      token: pendingDupMerch.data.token,
+      body: { nameAr: `فرع مكرر قبل الاعتماد ${suffix}`, city: 'عدن', addressText: 'كريتر' },
+    });
+    assert.equal(secondStoreBlocked.status, 409);
+    assert.equal(secondStoreBlocked.data.errorCode, 'STORE_ALREADY_EXISTS_PENDING');
+
+    // Category CRUD: duplicate 409, rename + hide/show PATCH, non-empty DELETE 409, empty DELETE 200
+    const newCatRes = await api<{ category: { id: number; nameAr: string; isActive: boolean } }>('/api/merchant/categories', {
+      method: 'POST',
+      token: merchToken,
+      body: { storeId: merchReg.data.store.id, nameAr: `مشروبات ${suffix}`, nameEn: `Drinks ${suffix}` },
+    });
+    assert.equal(newCatRes.status, 201);
+    const tempCatId = newCatRes.data.category.id;
+
+    const dupCatRes = await api<{ errorCode?: string }>('/api/merchant/categories', {
+      method: 'POST',
+      token: merchToken,
+      body: { storeId: merchReg.data.store.id, nameAr: `مشروبات ${suffix}` },
+    });
+    assert.equal(dupCatRes.status, 409);
+    assert.equal(dupCatRes.data.errorCode, 'CATEGORY_ALREADY_EXISTS');
+
+    const patchCatRes = await api<{ category: { id: number; nameAr: string; isActive: boolean } }>(
+      `/api/merchant/categories/${tempCatId}`,
+      {
+        method: 'PATCH',
+        token: merchToken,
+        body: { nameAr: `عصائر طازجة ${suffix}`, isActive: false },
+      },
+    );
+    assert.equal(patchCatRes.status, 200);
+    assert.equal(patchCatRes.data.category.isActive, false);
+    assert.equal(patchCatRes.data.category.nameAr, `عصائر طازجة ${suffix}`);
+
+    const myStoreCheck = await api<{ products: Array<{ id: number; categoryId: number }> }>('/api/merchant/my-store', {
+      token: merchToken,
+    });
+    const nonEmptyCatId = myStoreCheck.data.products.find((p) => p.id === productId)?.categoryId;
+    assert.ok(nonEmptyCatId, 'Expected product to belong to a category');
+    const delNonEmptyCat = await api<{ errorCode?: string }>(`/api/merchant/categories/${nonEmptyCatId}`, {
+      method: 'DELETE',
+      token: merchToken,
+    });
+    assert.equal(delNonEmptyCat.status, 409);
+    assert.equal(delNonEmptyCat.data.errorCode, 'CATEGORY_HAS_PRODUCTS');
+
+    const delEmptyCat = await api<{ ok: boolean }>(`/api/merchant/categories/${tempCatId}`, {
+      method: 'DELETE',
+      token: merchToken,
+    });
+    assert.equal(delEmptyCat.status, 200);
+    assert.equal(delEmptyCat.data.ok, true);
+
+    const invalidPricePatch = await api('/api/merchant/products/' + productId, {
+      method: 'PATCH',
+      token: merchToken,
+      body: { price: 0 },
+    });
+    assert.equal(invalidPricePatch.status, 400, 'Product update with non-positive price must return 400');
   } finally {
     wsAdmin?.close();
     wsCustB?.close();
