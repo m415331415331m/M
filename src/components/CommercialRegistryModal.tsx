@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, CheckCircle2, FileCheck2, MapPin, Package, Phone, Store, X, XCircle } from 'lucide-react';
 import type { PreviewableDocumentItem } from './DocumentPreviewModal';
+import { apiRequest } from '../lib/apiClient';
+import { getMerchantMenuHealth } from '../core/catalogMedia';
 
 export interface AdminMerchantDetail {
   id: number;
@@ -51,10 +53,61 @@ export function CommercialRegistryModal({
   onVerify,
 }: CommercialRegistryModalProps) {
   const [note, setNote] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
+  const [catalogProducts, setCatalogProducts] = useState<Array<{
+    id: number;
+    nameAr: string;
+    nameEn: string;
+    price: string;
+    stockQty: number;
+    isAvailable: boolean;
+    imageUrl?: string;
+  }>>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<number | null>(null);
 
   useEffect(() => {
     setNote('');
+    const firstId = merchant?.stores?.[0]?.id ?? null;
+    setSelectedBranchId(firstId);
+    setCatalogProducts([]);
+    setCatalogError('');
   }, [merchant]);
+
+  useEffect(() => {
+    if (!merchant || !selectedBranchId) {
+      setCatalogProducts([]);
+      return;
+    }
+    let active = true;
+    setCatalogLoading(true);
+    setCatalogError('');
+    apiRequest<{
+      products: Array<{
+        id: number;
+        nameAr: string;
+        nameEn: string;
+        price: string;
+        stockQty: number;
+        isAvailable: boolean;
+        imageUrl?: string;
+      }>;
+    }>(`/api/admin/stores/${selectedBranchId}/catalog`)
+      .then((res) => {
+        if (!active) return;
+        setCatalogProducts(res.products ?? []);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCatalogError((err as Error).message);
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [merchant, selectedBranchId]);
 
   useEffect(() => {
     if (!merchant) return;
@@ -167,9 +220,18 @@ export function CommercialRegistryModal({
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {storeBranches.map((st) => (
-                <div key={st.id} className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] space-y-1">
+                <button
+                  type="button"
+                  key={st.id}
+                  onClick={() => setSelectedBranchId(st.id)}
+                  className={`text-start p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border space-y-1 cursor-pointer ${
+                    selectedBranchId === st.id
+                      ? 'border-[#D4AF37]'
+                      : 'border-stone-200 dark:border-[#2A313C]'
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <strong className="truncate">{isAr ? st.nameAr : st.nameEn}</strong>
+                    <strong className="truncate">{isAr ? st.nameAr : st.nameEn} #{st.id}</strong>
                     <span className="px-2 py-0.5 rounded bg-stone-200 dark:bg-stone-800 text-[10px] font-mono">
                       {st.type}
                     </span>
@@ -178,11 +240,79 @@ export function CommercialRegistryModal({
                     <MapPin className="w-3 h-3 shrink-0" />
                     <span className="truncate">{st.city}{st.district ? ` · ${st.district}` : ''} — {st.addressText}</span>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
         </div>
+
+        {/* Live Store Menu / Products Inspection */}
+        {storeBranches.length > 0 && (() => {
+          const health = getMerchantMenuHealth(catalogProducts.length);
+          return (
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-[#C59B27]" />
+                  <span>{t('فحص قائمة الوجبات والمنتجات (مباشر من قاعدة البيانات)', 'Live Store Menu & Products (from DB)')}</span>
+                </div>
+                {!catalogLoading && (
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                      health.status === 'EMPTY'
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    }`}
+                  >
+                    {isAr ? health.labelAr : health.labelEn}
+                  </span>
+                )}
+              </div>
+              {catalogLoading ? (
+                <div className="p-3 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] text-stone-500">
+                  {t('جاري قراءة القائمة من قاعدة البيانات...', 'Loading live menu from database...')}
+                </div>
+              ) : catalogError ? (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
+                  {catalogError}
+                </div>
+              ) : catalogProducts.length === 0 ? (
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+                  {t(
+                    'تحذير: هذا المتجر لا يحتوي على أي وجبات أو منتجات مضافة بعد — في حال اعتماده سيظهر للعملاء بقائمة فارغة.',
+                    'Warning: This store has 0 menu items yet — approving it will show an empty menu to customers.',
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
+                  {catalogProducts.map((prod) => (
+                    <div
+                      key={prod.id}
+                      className="p-2.5 rounded-lg bg-stone-50 dark:bg-[#101216] border border-stone-200 dark:border-[#2A313C] flex items-center gap-2.5"
+                    >
+                      {prod.imageUrl ? (
+                        <img src={prod.imageUrl} alt={prod.nameAr} className="w-10 h-10 rounded object-cover border border-stone-200 dark:border-[#2A313C] shrink-0" />
+                      ) : (
+                        <div className="w-10 h-10 rounded bg-stone-200 dark:bg-stone-800 shrink-0 flex items-center justify-center">
+                          <Package className="w-4 h-4 text-stone-400" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{isAr ? prod.nameAr : prod.nameEn}</div>
+                        <div className="text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                          {prod.price} · #{prod.id} · {t('المخزون:', 'Qty:')} {prod.stockQty} ·{' '}
+                          <span className={prod.isAvailable ? 'text-emerald-600 font-bold' : 'text-red-500 font-bold'}>
+                            {prod.isAvailable ? t('متاح', 'Available') : t('معطل', 'Off')}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Attached KYC Documents */}
         <div className="space-y-2 text-xs">

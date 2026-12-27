@@ -1,4 +1,5 @@
 import type { ImageSourcePropType } from 'react-native';
+import { getApiBaseUrl } from './api/client';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -132,6 +133,10 @@ export function resolveCatalogImage(
   if (url.includes('customer-hero')) return UI_IMAGES.hero;
   if (url.startsWith('https://') || url.startsWith('http://')) {
     return { uri: url };
+  }
+  if (url.startsWith('/') && !url.startsWith('//')) {
+    const base = getApiBaseUrl().replace(/\/+$/, '');
+    return { uri: `${base}${url}` };
   }
   switch (fallbackType) {
     case 'grocery':

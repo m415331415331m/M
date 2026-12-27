@@ -106,7 +106,7 @@ export function DriverPendingScreen({
   }, [loadDocs, onRefreshProfile, user.id, onLogout]);
 
   const pickAndUpload = async (
-    docType: 'NATIONAL_ID' | 'DRIVER_LICENSE' | 'VEHICLE_REG',
+    docType: 'NATIONAL_ID' | 'PERSONAL_PHOTO' | 'DRIVER_LICENSE' | 'VEHICLE_REG',
     source: 'camera' | 'gallery' = 'gallery',
   ) => {
     setErr('');
@@ -221,17 +221,37 @@ export function DriverPendingScreen({
           {(
             [
               { type: 'NATIONAL_ID', ar: 'صورة الهوية الوطنية', en: 'National ID Photo' },
+              { type: 'PERSONAL_PHOTO', ar: 'الصورة الشخصية للمندوب', en: 'Personal Portrait Photo' },
               { type: 'DRIVER_LICENSE', ar: 'رخصة القيادة السارية', en: 'Valid Driving License' },
               { type: 'VEHICLE_REG', ar: 'استمارة / ملكية المركبة', en: 'Vehicle Registration' },
             ] as const
           ).map((item) => {
-            const uploaded = docs.find((d) => d.docType === item.type);
+            const matches = docs.filter((d) => String(d.docType || '').toUpperCase() === item.type);
+            const uploaded = matches.length > 0
+              ? [...matches].sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0]
+              : undefined;
+            const statusLabel = uploaded
+              ? uploaded.status === 'APPROVED'
+                ? t('مقبول ✓', 'Approved ✓')
+                : uploaded.status === 'REJECTED'
+                  ? t('مرفوض — أعد الرفع', 'Rejected — Re-upload')
+                  : uploaded.status === 'NEEDS_INFO' || uploaded.status === 'NEEDS_MORE_INFO'
+                    ? t('مطلوب إعادة رفع نسخة أوضح', 'Update Needed')
+                    : t('قيد المراجعة', 'Pending Review')
+              : t('لم يتم الرفع بعد', 'Not uploaded yet');
+            const statusColor = !uploaded
+              ? c.muted
+              : uploaded.status === 'APPROVED'
+                ? c.success
+                : uploaded.status === 'REJECTED'
+                  ? c.danger
+                  : c.warning;
             return (
               <View key={item.type} style={[styles.docRow, { borderTopColor: c.border }]}>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={[styles.docLabel, { color: c.ink }]}>{isAr ? item.ar : item.en}</Text>
-                  <Text style={[styles.subDark, { color: c.muted }]}>
-                    {uploaded ? `${t('الحالة:', 'Status:')} ${uploaded.status}` : t('لم يتم الرفع بعد', 'Not uploaded yet')}
+                  <Text style={[styles.subDark, { color: statusColor, fontWeight: uploaded ? '700' : '400' }]}>
+                    {uploaded ? `${t('الحالة:', 'Status:')} ${statusLabel}` : statusLabel}
                   </Text>
                   {uploaded?.reviewNote ? (
                     <Text style={{ color: c.warning, fontSize: 11 }}>{t('ملاحظة الإدارة:', 'Note:')} {uploaded.reviewNote}</Text>

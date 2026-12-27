@@ -1398,7 +1398,7 @@ export function createApiRouter() {
     const search = String(req.query.search || req.query.q || '').trim().toLowerCase();
     const zoneIdFilter = req.query.zoneId ? Number(req.query.zoneId) : null;
 
-    const [rows, activeCounts, searchableProducts] = await Promise.all([
+    const [rows, activeCounts, productAgg, searchableProducts] = await Promise.all([
       db
         .select({
           store: stores,
@@ -1416,6 +1416,13 @@ export function createApiRouter() {
         .from(orders)
         .where(inArray(orders.status, ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP']))
         .groupBy(orders.storeId),
+      db
+        .select({
+          storeId: products.storeId,
+          cnt: sql<number>`count(*)::int`,
+        })
+        .from(products)
+        .groupBy(products.storeId),
       search
         ? db
             .select({
@@ -1430,6 +1437,10 @@ export function createApiRouter() {
     const activeCountMap = new Map<number, number>();
     for (const row of activeCounts) {
       if (row.storeId) activeCountMap.set(row.storeId, row.cnt);
+    }
+    const productCountMap = new Map<number, number>();
+    for (const row of productAgg) {
+      if (row.storeId) productCountMap.set(row.storeId, row.cnt);
     }
 
     const storeIdsMatchingProduct = new Set<number>();
@@ -1457,11 +1468,13 @@ export function createApiRouter() {
       })
       .map((r) => {
         const activeOrdersCount = activeCountMap.get(r.store.id) ?? 0;
+        const productsCount = productCountMap.get(r.store.id) ?? 0;
         const busynessStatus = activeOrdersCount >= 8 ? 'PEAK' : activeOrdersCount >= 4 ? 'BUSY' : 'NORMAL';
         const estimatedTotalMins = Math.max(15, Number(r.store.prepTimeMins || 20) + 15 + activeOrdersCount * 3);
         return {
           ...r.store,
           isOpen: r.store.isOpen && r.merchantOpen && !r.store.isTemporarilyClosed,
+          productsCount,
           activeOrdersCount,
           busynessStatus,
           estimatedTotalMins,
@@ -3800,7 +3813,7 @@ export function createApiRouter() {
           sortOrder: Number(body.sortOrder) || 0,
         })
         .returning();
-      wsHub.broadcast('catalog:updated', { storeId: scope.store.id }, { publicEvent: true });
+      wsHub.broadcast('catalog:updated', { storeId: scope.store.id, storeSlug: scope.store.slug }, { publicEvent: true });
       res.status(201).json({ category: created });
     },
   );
@@ -3842,6 +3855,16 @@ export function createApiRouter() {
       }
 
       let targetCategoryId = body.categoryId ? Number(body.categoryId) : 0;
+      if (targetCategoryId) {
+        const [ownedCat] = await db
+          .select({ id: categories.id })
+          .from(categories)
+          .where(and(eq(categories.id, targetCategoryId), eq(categories.storeId, scope.store.id)))
+          .limit(1);
+        if (!ownedCat) {
+          targetCategoryId = 0;
+        }
+      }
       if (!targetCategoryId) {
         const [firstCat] = await db
           .select()
@@ -3898,7 +3921,11 @@ export function createApiRouter() {
         detailsJson: { productId: created.id, nameAr: created.nameAr },
       });
 
-      wsHub.broadcast('catalog:updated', { storeId: scope.store.id, productId: created.id }, { publicEvent: true });
+      wsHub.broadcast(
+        'catalog:updated',
+        { storeId: scope.store.id, storeSlug: scope.store.slug, productId: created.id },
+        { publicEvent: true },
+      );
       res.status(201).json({ product: created });
     },
   );
@@ -3927,6 +3954,7 @@ export function createApiRouter() {
       }
 
       const body = req.body as {
+        categoryId?: number;
         nameAr?: string;
         nameEn?: string;
         descriptionAr?: string;
@@ -3944,6 +3972,14 @@ export function createApiRouter() {
       };
 
       const updates: Partial<typeof products.$inferInsert> = {};
+      if (body.categoryId !== undefined && Number(body.categoryId) > 0 && existing.storeId != null) {
+        const [ownedCat] = await db
+          .select({ id: categories.id })
+          .from(categories)
+          .where(and(eq(categories.id, Number(body.categoryId)), eq(categories.storeId, existing.storeId)))
+          .limit(1);
+        if (ownedCat) updates.categoryId = ownedCat.id;
+      }
       if (body.nameAr?.trim()) updates.nameAr = body.nameAr.trim();
       if (body.nameEn?.trim()) updates.nameEn = body.nameEn.trim();
       if (typeof body.descriptionAr === 'string') updates.descriptionAr = body.descriptionAr.trim();
@@ -3980,7 +4016,11 @@ export function createApiRouter() {
           }).catch(() => {});
         }
       }
-      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
+      wsHub.broadcast(
+        'catalog:updated',
+        { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id },
+        { publicEvent: true },
+      );
       res.json({ product: updated });
     },
   );
@@ -4111,7 +4151,11 @@ export function createApiRouter() {
         }
         throw err;
       }
-      wsHub.broadcast('catalog:updated', { storeId: existing.storeId }, { publicEvent: true });
+      wsHub.broadcast(
+        'catalog:updated',
+        { storeId: existing.storeId, storeSlug: scope.store?.slug, productId: existing.id, deleted: true },
+        { publicEvent: true },
+      );
       res.json({ ok: true });
     },
   );
@@ -5823,6 +5867,36 @@ export function createApiRouter() {
         zones: allZones,
         documents: recentDocs,
         auditLogs: recentLogs,
+      });
+    },
+  );
+
+  router.get(
+    '/admin/stores/:storeId/catalog',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      const storeId = parsePositiveId(req.params.storeId);
+      if (!storeId) {
+        res.status(400).json({ error: 'Invalid store ID', errorAr: 'معرف المتجر غير صالح' });
+        return;
+      }
+      const [storeRow] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
+      if (!storeRow) {
+        res.status(404).json({ error: 'Store not found', errorAr: 'المتجر غير موجود' });
+        return;
+      }
+      const [merchantRows, storeCategories, storeProducts] = await Promise.all([
+        db.select().from(merchants).where(eq(merchants.id, storeRow.merchantId)).limit(1),
+        db.select().from(categories).where(eq(categories.storeId, storeId)).orderBy(categories.sortOrder, categories.id),
+        db.select().from(products).where(eq(products.storeId, storeId)).orderBy(products.id),
+      ]);
+      res.json({
+        store: storeRow,
+        merchant: merchantRows[0] ?? null,
+        categories: storeCategories,
+        products: storeProducts,
       });
     },
   );

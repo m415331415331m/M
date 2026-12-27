@@ -32,6 +32,7 @@ import {
   pingServerHealth,
   queueGpsPoint,
   readCachedGet,
+  setCachedUser,
   subscribeConnectionState,
   subscribeRealtimeEvents,
   type RealtimeConnectionState,
@@ -435,6 +436,16 @@ export function DriverWorkspace({
           invalidateApiCache('/api/driver/');
           invalidateApiCache('/api/notifications');
           loadAll().catch(() => {});
+          if (eventName === 'user:updated' && (!payload?.userId || Number(payload.userId) === user.id) && onUserUpdated) {
+            apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/session', { swr: false })
+              .then((sess) => {
+                if (sess.authenticated && sess.user) {
+                  onUserUpdated(sess.user);
+                  setCachedUser(JSON.stringify(sess.user)).catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
           if (chatOrder && eventName === 'order:message_created') {
             apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${chatOrder.id}/messages`)
               .then((r) => setChatMessages(r.messages ?? []))

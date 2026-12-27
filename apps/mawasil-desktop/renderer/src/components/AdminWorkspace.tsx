@@ -98,9 +98,38 @@ export function AdminWorkspace({
   } | null>(null);
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
   const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
+  const [driverNoteMap, setDriverNoteMap] = useState<Record<number, string>>({});
   const [merchantFilter, setMerchantFilter] = useState<'PENDING' | 'APPROVED' | 'ALL'>('PENDING');
   const [crModalMerchant, setCrModalMerchant] = useState<Record<string, any> | null>(null);
+  const [crModalProducts, setCrModalProducts] = useState<Array<Record<string, any>>>([]);
+  const [crModalCatalogLoading, setCrModalCatalogLoading] = useState(false);
+  const [crModalCatalogError, setCrModalCatalogError] = useState('');
   const [previewDoc, setPreviewDoc] = useState<Record<string, any> | null>(null);
+
+  useEffect(() => {
+    const firstStoreId = crModalMerchant?.stores?.[0]?.id;
+    if (!firstStoreId) {
+      setCrModalProducts([]);
+      setCrModalCatalogError('');
+      return;
+    }
+    let active = true;
+    setCrModalCatalogLoading(true);
+    setCrModalCatalogError('');
+    apiCall<{ products: Array<Record<string, any>> }>(`/api/admin/stores/${firstStoreId}/catalog`)
+      .then((res) => {
+        if (active) setCrModalProducts(res.products ?? []);
+      })
+      .catch((err) => {
+        if (active) setCrModalCatalogError((err as Error).message);
+      })
+      .finally(() => {
+        if (active) setCrModalCatalogLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiCall, crModalMerchant]);
   const [customers, setCustomers] = useState<Array<Record<string, any>>>([]);
   const [usersList, setUsersList] = useState<Array<Record<string, any>>>([]);
   const [coupons, setCoupons] = useState<Array<Record<string, any>>>([]);
@@ -270,10 +299,38 @@ export function AdminWorkspace({
         return next;
       });
       setPreviewDoc(null);
+      const autoApprovedDriver = Boolean(res?.entityUpdated && reviewedType === 'DRIVER' && reviewedId > 0);
       onStatus(
         autoApprovedMerchant && status === 'APPROVED'
           ? t(`تم اعتماد المستند #${docId} وتفعيل المتجر فوراً`, `Document #${docId} approved & merchant activated live`)
-          : t(`تم تحديث حالة الوثيقة #${docId} إلى ${status}`, `Document #${docId} marked ${status}`),
+          : autoApprovedDriver && status === 'APPROVED'
+            ? t(`تم اعتماد المستند #${docId} واعتماد حساب المندوب تلقائياً`, `Document #${docId} approved & driver auto-activated`)
+            : t(`تم تحديث حالة الوثيقة #${docId} إلى ${status}`, `Document #${docId} marked ${status}`),
+      );
+      await loadAdmin();
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const handleVerifyDriver = async (
+    driverId: number,
+    status: 'APPROVED' | 'NEEDS_MORE_INFO' | 'SUSPENDED' | 'REJECTED',
+  ) => {
+    try {
+      const reason = driverNoteMap[driverId]?.trim() || '';
+      await apiCall(`/api/admin/drivers/${driverId}/verify`, 'POST', { status, reason });
+      setDriverNoteMap((prev) => {
+        const next = { ...prev };
+        delete next[driverId];
+        return next;
+      });
+      onStatus(
+        status === 'APPROVED'
+          ? t('تم اعتماد المندوب بنجاح وإرسال التحديث اللحظي إلى تطبيقه', 'Driver approved and real-time sync sent')
+          : status === 'SUSPENDED'
+            ? t('تم تعليق حساب المندوب وإيقاف اتصاله فوراً', 'Driver suspended and taken offline')
+            : t(`تم تحديث حالة المندوب إلى ${status}`, `Driver status updated to ${status}`),
       );
       await loadAdmin();
     } catch (err) {
@@ -748,7 +805,12 @@ export function AdminWorkspace({
                 <div style={{ display: 'grid', gap: 4 }}>
                   <strong>{isAr ? m.nameAr : m.nameEn} <span style={{ fontSize: 11, color: theme.textMuted }}>({m.verificationStatus})</span></strong>
                   <span style={{ fontSize: 11, color: theme.textMuted }}>
-                    CR: {m.crNumber || '-'} · {m.ownerName || ''} {m.ownerPhone ? `· ${m.ownerPhone}` : ''} · {t('المستندات:', 'Docs:')} {m.documents?.length ?? 0}
+                    CR: {m.crNumber || '-'} · {m.ownerName || ''} {m.ownerPhone ? `· ${m.ownerPhone}` : ''} · {t('المستندات:', 'Docs:')} {m.documents?.length ?? 0} ·{' '}
+                    <strong style={{ color: (m.productsCount ?? 0) === 0 ? '#F59E0B' : '#10B981' }}>
+                      {(m.productsCount ?? 0) === 0
+                        ? t('قائمة فارغة (0 وجبات)', 'Empty menu (0 items)')
+                        : t(`${m.productsCount} وجبات/منتجات`, `${m.productsCount} items`)}
+                    </strong>
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -774,17 +836,41 @@ export function AdminWorkspace({
             ))}
 
             <h3 style={{ margin: 0 }}>{t('اعتماد المندوبين', 'Driver Approvals')}</h3>
-            {dashboard.drivers.map((d: Record<string, any>) => (
-              <div key={d.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span>{d.fullName} — {d.plateNumber} ({d.verificationStatus})</span>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'NEEDS_MORE_INFO' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('استكمال وثائق', 'Request Info')}</button>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'SUSPENDED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#4B5563', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('تعليق', 'Suspend')}</button>
-                  <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+            {dashboard.drivers.map((d: Record<string, any>) => {
+              const drvDocCount = (d.documents ?? documents.filter((doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.id)).length;
+              return (
+                <div key={d.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span>{d.fullName} — {d.plateNumber} ({d.verificationStatus})</span>
+                    <span
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        background: drvDocCount === 0 ? 'rgba(245,158,11,0.18)' : 'rgba(16,185,129,0.15)',
+                        color: drvDocCount === 0 ? '#B45309' : '#047857',
+                      }}
+                    >
+                      {drvDocCount === 0 ? t('تنبيه: 0 وثائق مرفوعة', 'Warning: 0 Docs') : t(`${drvDocCount} وثائق`, `${drvDocCount} docs`)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      value={driverNoteMap[d.id] || ''}
+                      onChange={(e) => setDriverNoteMap((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                      placeholder={t('سبب / ملاحظة (اختياري)', 'Reason / note (optional)')}
+                      style={{ padding: '5px 8px', fontSize: 11, borderRadius: 6, border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text, minWidth: 150 }}
+                    />
+                    <button type="button" onClick={() => void handleVerifyDriver(d.id, 'APPROVED')} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
+                    <button type="button" onClick={() => void handleVerifyDriver(d.id, 'NEEDS_MORE_INFO')} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('استكمال وثائق', 'Request Info')}</button>
+                    <button type="button" onClick={() => void handleVerifyDriver(d.id, 'SUSPENDED')} style={{ padding: '6px 12px', background: '#4B5563', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('تعليق', 'Suspend')}</button>
+                    <button type="button" onClick={() => void handleVerifyDriver(d.id, 'REJECTED')} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             <h3 style={{ margin: 0 }}>{t(`طابور مراجعة وثائق التوثيق المعلقة (${pendingDocs.length})`, `Pending KYC Documents Queue (${pendingDocs.length})`)}</h3>
             {pendingDocs.length === 0 ? (
@@ -897,16 +983,35 @@ export function AdminWorkspace({
                             <span style={{ fontSize: 11, color: d.wsConnected ? '#10B981' : theme.textMuted }}>
                               {d.wsConnected ? t('متصل لحظياً WS', 'Live WS') : d.isOnline ? t('نشط', 'Online') : t('غير متصل', 'Offline')}
                             </span>
+                            <span
+                              style={{
+                                padding: '2px 8px',
+                                borderRadius: 6,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                background: drvDocs.length === 0 ? 'rgba(245,158,11,0.18)' : 'rgba(16,185,129,0.15)',
+                                color: drvDocs.length === 0 ? '#B45309' : '#047857',
+                              }}
+                            >
+                              {drvDocs.length === 0 ? t('تنبيه: 0 وثائق', 'Warning: 0 Docs') : t(`${drvDocs.length} وثائق`, `${drvDocs.length} docs`)}
+                            </span>
                           </div>
                           <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
                             {d.email} {d.phone ? `· ${d.phone}` : ''} · {d.vehicleType} {d.plateNumber ? `(${d.plateNumber})` : ''} {d.nationalId ? `· ID: ${d.nationalId}` : ''}
                           </div>
                         </div>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'APPROVED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
-                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'NEEDS_MORE_INFO' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('استكمال وثائق', 'Request Info')}</button>
-                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'SUSPENDED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#4B5563', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('تعليق', 'Suspend')}</button>
-                          <button type="button" onClick={async () => { await apiCall(`/api/admin/drivers/${d.id}/verify`, 'POST', { status: 'REJECTED' }); await loadAdmin(); }} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            value={driverNoteMap[d.id] || ''}
+                            onChange={(e) => setDriverNoteMap((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                            placeholder={t('سبب / ملاحظة (اختياري)', 'Reason / note')}
+                            style={{ padding: '5px 8px', fontSize: 11, borderRadius: 6, border: `1px solid ${theme.border}`, background: theme.surfaceAlt, color: theme.text, minWidth: 140 }}
+                          />
+                          <button type="button" onClick={() => void handleVerifyDriver(d.id, 'APPROVED')} style={{ padding: '6px 12px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('اعتماد', 'Approve')}</button>
+                          <button type="button" onClick={() => void handleVerifyDriver(d.id, 'NEEDS_MORE_INFO')} style={{ padding: '6px 12px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('استكمال وثائق', 'Request Info')}</button>
+                          <button type="button" onClick={() => void handleVerifyDriver(d.id, 'SUSPENDED')} style={{ padding: '6px 12px', background: '#4B5563', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('تعليق', 'Suspend')}</button>
+                          <button type="button" onClick={() => void handleVerifyDriver(d.id, 'REJECTED')} style={{ padding: '6px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
                         </div>
                       </div>
                       {drvDocs.length > 0 && (
@@ -1366,6 +1471,44 @@ export function AdminWorkspace({
                     <button type="button" onClick={() => setPreviewDoc(d)} style={{ padding: '4px 10px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>{t('فتح المستند', 'Open')}</button>
                   </div>
                 ))
+              )}
+            </div>
+            <div style={{ display: 'grid', gap: 6, fontSize: 12 }}>
+              <strong>{t(`قائمة الوجبات والمنتجات المباشرة (${crModalProducts.length})`, `Live Store Menu (${crModalProducts.length})`)}</strong>
+              {crModalCatalogLoading ? (
+                <div style={{ color: theme.textMuted }}>{t('جاري جلب القائمة من قاعدة البيانات...', 'Loading menu from database...')}</div>
+              ) : crModalCatalogError ? (
+                <div style={{ color: '#EF4444' }}>{crModalCatalogError}</div>
+              ) : crModalProducts.length === 0 ? (
+                <div style={{ padding: 10, borderRadius: 8, background: theme.accentSoft, border: '1px solid #F59E0B', color: theme.text }}>
+                  {t(
+                    'تحذير: لا توجد وجبات مضافة لهذا المتجر بعد (0 منتجات). اعتماده سيظهر قائمة فارغة للعملاء.',
+                    'Warning: 0 menu items found in database — approving this store will show an empty menu.',
+                  )}
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
+                  {crModalProducts.map((prod) => {
+                    const imgSrc = prod.imageUrl
+                      ? /^https?:\/\//i.test(String(prod.imageUrl))
+                        ? String(prod.imageUrl)
+                        : String(prod.imageUrl).startsWith('/')
+                          ? `${serverUrl.replace(/\/+$/, '')}${prod.imageUrl}`
+                          : ''
+                      : '';
+                    return (
+                      <div key={prod.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 8, borderRadius: 8, background: theme.bg, border: `1px solid ${theme.border}` }}>
+                        {imgSrc && <img src={imgSrc} alt={prod.nameAr} style={{ width: 38, height: 38, borderRadius: 6, objectFit: 'cover' }} />}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700 }}>{isAr ? prod.nameAr : prod.nameEn}</div>
+                          <div style={{ fontSize: 11, color: theme.textMuted }}>
+                            {formatMoneyDesktop(prod.price, lang, currency)} · {prod.isAvailable ? t('متاح', 'Available') : t('معطل', 'Off')} · #{prod.id}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

@@ -624,7 +624,7 @@ export function CustomerWorkspace({
     setActiveStoreCatId('all');
     setMenuSearch('');
     try {
-      invalidateApiCache(`/api/public/stores/${encodeURIComponent(slug)}`);
+      await invalidateApiCache(`/api/public/stores/${encodeURIComponent(slug)}`);
       const res = await apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
         `/api/public/stores/${encodeURIComponent(slug)}`,
         { swr: false },
@@ -1447,12 +1447,29 @@ export function CustomerWorkspace({
                   if (!q) return true;
                   return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
                 }).length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border }]}>
+              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 10 }]}>
                 <Text style={[styles.mutedText, { color: c.muted }]}>
                   {storeDetail.products.length === 0
                     ? t('لا توجد وجبات مضافة في قائمة هذا المتجر حالياً.', 'No meals have been published to this store menu yet.')
                     : t('لا توجد وجبات مطابقة للبحث أو التصنيف المحدد.', 'No items match the current search or category.')}
                 </Text>
+                <Pressable
+                  onPress={() => {
+                    if (storeDetail.products.length === 0 && selectedStoreSlug) {
+                      void openStore(selectedStoreSlug);
+                    } else {
+                      setActiveStoreCatId('all');
+                      setMenuSearch('');
+                    }
+                  }}
+                  style={[styles.addBtn, { backgroundColor: c.obsidian, alignSelf: 'center', paddingHorizontal: 16 }]}
+                >
+                  <Text style={[styles.addBtnText, { color: c.goldBright }]}>
+                    {storeDetail.products.length === 0
+                      ? t('تحديث القائمة الآن', 'Refresh Menu Now')
+                      : t('عرض جميع الأصناف', 'Show All Items')}
+                  </Text>
+                </Pressable>
               </View>
             ) : (
               <View style={styles.listGap}>

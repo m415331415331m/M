@@ -1543,7 +1543,23 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                       }}
                       className="text-xs flex-1"
                     />
+                    {productForm.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setProductForm((prev) => ({ ...prev, imageUrl: '' }))}
+                        className="px-2 py-1 rounded border border-stone-300 dark:border-[#2A313C] text-[11px] cursor-pointer"
+                      >
+                        {t('إزالة', 'Clear')}
+                      </button>
+                    )}
                   </div>
+                  {productForm.imageUrl && (
+                    <img
+                      src={productForm.imageUrl}
+                      alt={productForm.nameAr || 'preview'}
+                      className="w-20 h-20 rounded-lg object-cover border border-stone-200 dark:border-[#2A313C]"
+                    />
+                  )}
                 </div>
 
                 {/* Product options / add-ons builder */}
@@ -1658,23 +1674,39 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/merchant/products/${prod.id}`, {
-                          method: 'PATCH',
-                          body: { isAvailable: !prod.isAvailable },
-                        });
-                        await loadMerchantWorkspace();
+                        setErrorMsg('');
+                        try {
+                          await apiRequest(`/api/merchant/products/${prod.id}`, {
+                            method: 'PATCH',
+                            body: { isAvailable: !prod.isAvailable },
+                          });
+                          setSuccessMsg(
+                            prod.isAvailable
+                              ? t(`تم إيقاف توفر "${prod.nameAr}"`, `Disabled "${prod.nameEn}"`)
+                              : t(`تم تفعيل توفر "${prod.nameAr}"`, `Enabled "${prod.nameEn}"`),
+                          );
+                          await loadMerchantWorkspace();
+                        } catch (err) {
+                          setErrorMsg((err as Error).message);
+                        }
                       }}
-                      className="px-3 py-1.5 rounded-lg border border-stone-300 text-xs font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] text-xs font-semibold cursor-pointer"
                     >
                       {prod.isAvailable ? t('إيقاف', 'Disable') : t('تفعيل', 'Enable')}
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/merchant/products/${prod.id}`, { method: 'DELETE' });
-                        await loadMerchantWorkspace();
+                        setErrorMsg('');
+                        try {
+                          await apiRequest(`/api/merchant/products/${prod.id}`, { method: 'DELETE' });
+                          setSuccessMsg(t(`تم حذف "${prod.nameAr}" من القائمة`, `Deleted "${prod.nameEn}"`));
+                          await loadMerchantWorkspace();
+                        } catch (err) {
+                          setErrorMsg((err as Error).message);
+                        }
                       }}
-                      aria-label="Delete product"
+                      aria-label={t(`حذف ${prod.nameAr}`, `Delete ${prod.nameEn}`)}
                       className="p-1.5 text-red-600 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />

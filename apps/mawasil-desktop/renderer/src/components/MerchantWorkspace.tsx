@@ -108,7 +108,7 @@ export function MerchantWorkspace({
   const [chatInput, setChatInput] = useState('');
 
   const [newCatForm, setNewCatForm] = useState({ nameAr: '', nameEn: '' });
-  const [productForm, setProductForm] = useState({
+  const emptyProductForm = {
     id: 0,
     categoryId: '',
     nameAr: '',
@@ -117,8 +117,24 @@ export function MerchantWorkspace({
     price: '',
     compareAtPrice: '',
     stockQty: '50',
+    imageUrl: '',
     isAvailable: true,
-  });
+  };
+  const [productForm, setProductForm] = useState(emptyProductForm);
+  const [productImageBusy, setProductImageBusy] = useState(false);
+  const [catalogBusy, setCatalogBusy] = useState(false);
+  const resolveMediaUrl = useCallback(
+    (rawUrl?: string | null) => {
+      const url = String(rawUrl || '').trim();
+      if (!url) return '';
+      if (/^https?:\/\//i.test(url)) return url;
+      if (url.startsWith('/') && !url.startsWith('//')) {
+        return `${serverUrl.replace(/\/+$/, '')}${url}`;
+      }
+      return '';
+    },
+    [serverUrl],
+  );
   const [couponForm, setCouponForm] = useState({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '2000', maxDiscount: '5000' });
   const [staffForm, setStaffForm] = useState({ email: '', fullName: '', phone: '', password: '', staffRole: 'CASHIER' });
   const [branchForm, setBranchForm] = useState({ nameAr: '', nameEn: '', city: 'صنعاء', addressText: '', type: 'restaurant' });
@@ -298,6 +314,36 @@ export function MerchantWorkspace({
     }
   };
 
+  const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProductImageBusy(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const s = String(reader.result || '');
+          resolve(s.includes(',') ? s.split(',')[1] : s);
+        };
+        reader.onerror = () => reject(new Error(t('تعذر قراءة ملف الصورة', 'Could not read image file')));
+        reader.readAsDataURL(file);
+      });
+      const up = await apiCall<{ fileUrl: string }>('/api/uploads', 'POST', {
+        filename: file.name,
+        dataBase64: base64,
+        entityType: 'PRODUCT',
+        entityId: productForm.id || storeInfo?.id || undefined,
+      });
+      setProductForm((prev) => ({ ...prev, imageUrl: up.fileUrl }));
+      onStatus(t('تم رفع صورة الوجبة بنجاح — اضغط حفظ لتثبيتها', 'Product image uploaded — click Save to apply'));
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setProductImageBusy(false);
+      e.target.value = '';
+    }
+  };
+
   const cardStyle: React.CSSProperties = {
     background: theme.surface,
     border: `1px solid ${theme.border}`,
@@ -331,7 +377,10 @@ export function MerchantWorkspace({
         <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>{t('الفرع النشط', 'Active Branch')}</div>
         <select
           value={selectedStoreId ?? ''}
-          onChange={(e) => setSelectedStoreId(Number(e.target.value))}
+          onChange={(e) => {
+            setSelectedStoreId(Number(e.target.value));
+            setProductForm(emptyProductForm);
+          }}
           style={{ ...inputStyle, width: '100%' }}
         >
           {branches.map((b) => (
@@ -560,11 +609,19 @@ export function MerchantWorkspace({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await apiCall('/api/merchant/stores', 'POST', branchForm);
-              setShowBranchForm(false);
-              setBranchForm({ nameAr: '', nameEn: '', city: 'صنعاء', addressText: '', type: 'restaurant' });
-              await loadMerchantData();
-              onStatus(t('تم إنشاء الفرع الجديد بنجاح', 'New branch created'));
+              try {
+                const res = await apiCall<{ store?: { id?: number } }>('/api/merchant/stores', 'POST', branchForm);
+                setShowBranchForm(false);
+                setBranchForm({ nameAr: '', nameEn: '', city: 'صنعاء', addressText: '', type: 'restaurant' });
+                if (res?.store?.id) {
+                  setSelectedStoreId(res.store.id);
+                  setProductForm(emptyProductForm);
+                }
+                await loadMerchantData();
+                onStatus(t('تم إنشاء الفرع الجديد بنجاح', 'New branch created'));
+              } catch (err) {
+                onError((err as Error).message);
+              }
             }}
             style={{ ...cardStyle, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}
           >
@@ -686,13 +743,32 @@ export function MerchantWorkspace({
 
         {tab === 'catalog' && (
           <div style={{ display: 'grid', gap: 16 }}>
+            <div style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, fontSize: 12 }}>
+              <div>
+                <strong>{storeInfo ? (isAr ? storeInfo.nameAr : storeInfo.nameEn) : '-'}</strong>{' '}
+                {storeInfo?.id ? <span style={{ color: theme.textMuted }}>#{storeInfo.id} · {storeInfo.slug}</span> : null}
+              </div>
+              <div style={{ display: 'flex', gap: 12, color: theme.textMuted }}>
+                <span>{t('التصنيفات:', 'Categories:')} <strong style={{ color: theme.text }}>{categories.length}</strong></span>
+                <span>{t('الوجبات/المنتجات:', 'Items:')} <strong style={{ color: products.length === 0 ? '#F59E0B' : theme.accent }}>{products.length}</strong></span>
+              </div>
+            </div>
+
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/merchant/categories', 'POST', { storeId: storeInfo?.id, ...newCatForm });
-                setNewCatForm({ nameAr: '', nameEn: '' });
-                await loadMerchantData();
-                onStatus(t('تمت إضافة التصنيف', 'Category created'));
+                if (!storeInfo?.id) {
+                  onError(t('لا يوجد متجر نشط لإضافة التصنيف إليه', 'No active store selected'));
+                  return;
+                }
+                try {
+                  await apiCall('/api/merchant/categories', 'POST', { storeId: storeInfo.id, ...newCatForm });
+                  setNewCatForm({ nameAr: '', nameEn: '' });
+                  await loadMerchantData();
+                  onStatus(t('تمت إضافة التصنيف بنجاح', 'Category created'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
             >
@@ -707,32 +783,61 @@ export function MerchantWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                const payload = {
-                  storeId: storeInfo?.id,
-                  categoryId: productForm.categoryId ? Number(productForm.categoryId) : undefined,
-                  nameAr: productForm.nameAr,
-                  nameEn: productForm.nameEn || productForm.nameAr,
-                  descriptionAr: productForm.descriptionAr,
-                  price: Number(productForm.price),
-                  compareAtPrice: productForm.compareAtPrice ? Number(productForm.compareAtPrice) : null,
-                  stockQty: Number(productForm.stockQty) || 50,
-                  isAvailable: productForm.isAvailable,
-                };
-                if (productForm.id) {
-                  await apiCall(`/api/merchant/products/${productForm.id}`, 'PATCH', payload);
-                  onStatus(t('تم تحديث المنتج', 'Product updated'));
-                } else {
-                  await apiCall('/api/merchant/products', 'POST', payload);
-                  onStatus(t('تمت إضافة المنتج', 'Product added'));
+                if (catalogBusy) return;
+                if (!storeInfo?.id) {
+                  onError(t('لا يوجد متجر نشط لحفظ المنتج فيه', 'No active store selected'));
+                  return;
                 }
-                setProductForm({ id: 0, categoryId: '', nameAr: '', nameEn: '', descriptionAr: '', price: '', compareAtPrice: '', stockQty: '50', isAvailable: true });
-                await loadMerchantData();
+                const priceNum = Number(productForm.price);
+                if (!productForm.nameAr.trim() || !Number.isFinite(priceNum) || priceNum <= 0) {
+                  onError(t('يرجى إدخال اسم المنتج وسعر موجب صحيح', 'Please enter a product name and positive price'));
+                  return;
+                }
+                setCatalogBusy(true);
+                try {
+                  const payload = {
+                    storeId: storeInfo.id,
+                    categoryId: productForm.categoryId ? Number(productForm.categoryId) : undefined,
+                    nameAr: productForm.nameAr.trim(),
+                    nameEn: (productForm.nameEn || productForm.nameAr).trim(),
+                    descriptionAr: productForm.descriptionAr.trim(),
+                    price: priceNum,
+                    compareAtPrice: productForm.compareAtPrice ? Number(productForm.compareAtPrice) : null,
+                    stockQty: Math.max(0, Math.round(Number(productForm.stockQty) || 0)),
+                    imageUrl: productForm.imageUrl.trim(),
+                    isAvailable: productForm.isAvailable,
+                  };
+                  if (productForm.id) {
+                    await apiCall(`/api/merchant/products/${productForm.id}`, 'PATCH', payload);
+                    onStatus(t(`تم تحديث "${payload.nameAr}" في قاعدة البيانات ومزامنته`, `Updated "${payload.nameEn}" and synced live`));
+                  } else {
+                    await apiCall('/api/merchant/products', 'POST', payload);
+                    onStatus(t(`تمت إضافة "${payload.nameAr}" ونشره مباشرة للعملاء`, `Added "${payload.nameEn}" and published live`));
+                  }
+                  setProductForm(emptyProductForm);
+                  await loadMerchantData();
+                } catch (err) {
+                  onError((err as Error).message);
+                } finally {
+                  setCatalogBusy(false);
+                }
               }}
               style={{ ...cardStyle, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}
             >
-              <strong style={{ gridColumn: 'span 3' }}>
-                {productForm.id ? t(`تعديل منتج #${productForm.id}`, `Edit Product #${productForm.id}`) : t('إضافة منتج جديد', 'Add New Product')}
-              </strong>
+              <div style={{ gridColumn: 'span 3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>
+                  {productForm.id ? t(`تعديل منتج #${productForm.id}`, `Edit Product #${productForm.id}`) : t('إضافة منتج/وجبة جديدة', 'Add New Product / Meal')}
+                </strong>
+                {productForm.id > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setProductForm(emptyProductForm)}
+                    style={{ padding: '4px 10px', background: 'transparent', color: theme.textMuted, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                  >
+                    {t('إلغاء التعديل', 'Cancel Edit')}
+                  </button>
+                )}
+              </div>
               <select value={productForm.categoryId} onChange={(e) => setProductForm({ ...productForm, categoryId: e.target.value })} style={inputStyle}>
                 <option value="">{t('التصنيف الافتراضي', 'Default Category')}</option>
                 {categories.map((c) => (
@@ -741,30 +846,94 @@ export function MerchantWorkspace({
               </select>
               <input required value={productForm.nameAr} onChange={(e) => setProductForm({ ...productForm, nameAr: e.target.value })} placeholder={t('اسم المنتج (عربي)', 'Name AR')} style={inputStyle} />
               <input value={productForm.nameEn} onChange={(e) => setProductForm({ ...productForm, nameEn: e.target.value })} placeholder={t('اسم المنتج (إنجليزي)', 'Name EN')} style={inputStyle} />
-              <input required type="number" step="0.01" value={productForm.price} onChange={(e) => setProductForm({ ...productForm, price: e.target.value })} placeholder={t(`السعر النهائي (${currency})`, `Final Price (${currency})`)} style={inputStyle} />
-              <input type="number" step="0.01" value={productForm.compareAtPrice} onChange={(e) => setProductForm({ ...productForm, compareAtPrice: e.target.value })} placeholder={t('السعر قبل الخصم (اختياري)', 'Original Price Before Discount')} style={inputStyle} />
-              <input type="number" value={productForm.stockQty} onChange={(e) => setProductForm({ ...productForm, stockQty: e.target.value })} placeholder={t('المخزون', 'Stock Qty')} style={inputStyle} />
+              <input required type="number" min="1" step="0.01" value={productForm.price} onChange={(e) => setProductForm({ ...productForm, price: e.target.value })} placeholder={t(`السعر النهائي (${currency})`, `Final Price (${currency})`)} style={inputStyle} />
+              <input type="number" min="0" step="0.01" value={productForm.compareAtPrice} onChange={(e) => setProductForm({ ...productForm, compareAtPrice: e.target.value })} placeholder={t('السعر قبل الخصم (اختياري)', 'Original Price Before Discount')} style={inputStyle} />
+              <input type="number" min="0" value={productForm.stockQty} onChange={(e) => setProductForm({ ...productForm, stockQty: e.target.value })} placeholder={t('المخزون', 'Stock Qty')} style={inputStyle} />
               <input value={productForm.descriptionAr} onChange={(e) => setProductForm({ ...productForm, descriptionAr: e.target.value })} placeholder={t('الوصف', 'Description')} style={{ ...inputStyle, gridColumn: 'span 2' }} />
-              <button type="submit" style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
-                {productForm.id ? t('حفظ التعديلات', 'Update Product') : t('إضافة للقائمة', 'Add Product')}
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 8px', borderRadius: 6, background: theme.bg, border: `1px solid ${theme.border}` }}>
+                <input
+                  type="checkbox"
+                  checked={productForm.isAvailable}
+                  onChange={(e) => setProductForm({ ...productForm, isAvailable: e.target.checked })}
+                />
+                <span>{t('متاح للطلب الآن', 'Available Now')}</span>
+              </label>
+              <div style={{ gridColumn: 'span 3', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <label style={{ padding: '7px 12px', background: theme.surfaceAlt, borderRadius: 6, fontSize: 12, cursor: 'pointer', border: `1px solid ${theme.border}`, fontWeight: 600 }}>
+                  {productImageBusy ? t('جاري رفع الصورة...', 'Uploading...') : t('رفع صورة الوجبة (PNG/JPG/WEBP)', 'Upload Product Image')}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" style={{ display: 'none' }} disabled={productImageBusy} onChange={handleProductImageUpload} />
+                </label>
+                <input
+                  value={productForm.imageUrl}
+                  onChange={(e) => setProductForm({ ...productForm, imageUrl: e.target.value })}
+                  placeholder={t('أو أدخل رابط الصورة (/api/uploads/... أو https://...)', 'Or paste image URL')}
+                  style={{ ...inputStyle, flex: 1, minWidth: 200 }}
+                />
+                {productForm.imageUrl && (
+                  <>
+                    <img
+                      src={resolveMediaUrl(productForm.imageUrl)}
+                      alt={productForm.nameAr || 'preview'}
+                      style={{ width: 42, height: 42, borderRadius: 6, objectFit: 'cover', border: `1px solid ${theme.border}` }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setProductForm((prev) => ({ ...prev, imageUrl: '' }))}
+                      style={{ padding: '5px 8px', background: 'transparent', color: theme.textMuted, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                    >
+                      {t('إزالة', 'Clear')}
+                    </button>
+                  </>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={catalogBusy || productImageBusy}
+                style={{ gridColumn: 'span 3', padding: '10px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12, opacity: catalogBusy || productImageBusy ? 0.6 : 1 }}
+              >
+                {catalogBusy
+                  ? t('جاري الحفظ والمزامنة...', 'Saving & syncing...')
+                  : productForm.id
+                    ? t('حفظ التعديلات ومزامنتها', 'Update & Sync Product')
+                    : t('إضافة الوجبة للقائمة ونشرها', 'Add & Publish Product')}
               </button>
             </form>
 
             <div style={{ display: 'grid', gap: 10 }}>
+              {products.length === 0 && (
+                <div style={{ ...cardStyle, borderColor: '#F59E0B', background: theme.accentSoft, color: theme.text, fontSize: 12 }}>
+                  <strong>{t('لا توجد وجبات مضافة في هذا المتجر بعد (0 منتجات).', 'No menu items published in this store yet (0 items).')}</strong>
+                  <div style={{ color: theme.textMuted, marginTop: 4 }}>
+                    {t('استخدم النموذج أعلاه لإضافة أول وجبة مع السعر والصورة ليظهر المحتوى فوراً في الموقع وتطبيق العميل.', 'Use the form above to add your first item with price and image so it appears live on Web and Customer app.')}
+                  </div>
+                </div>
+              )}
               {products.map((p) => {
                 const origPrice = Number(p.compareAtPrice || 0);
                 const curPrice = Number(p.price || 0);
                 const hasPromo = origPrice > curPrice && curPrice > 0;
                 const promoPct = hasPromo ? Math.round(((origPrice - curPrice) / origPrice) * 100) : 0;
                 const locked = Boolean(p.oneTimeDiscountLocked);
+                const thumbUrl = resolveMediaUrl(p.imageUrl);
                 return (
                   <div key={p.id} style={{ ...cardStyle, display: 'grid', gap: 10, fontSize: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <div>
-                        <strong style={{ fontSize: 14 }}>{isAr ? p.nameAr : p.nameEn}</strong> ·{' '}
-                        {t('المخزون:', 'Stock:')} {p.stockQty} · {p.isAvailable ? t('متاح', 'Available') : t('معطل', 'Unavailable')}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        {thumbUrl ? (
+                          <img src={thumbUrl} alt={p.nameAr} style={{ width: 48, height: 48, borderRadius: 8, objectFit: 'cover', border: `1px solid ${theme.border}` }} />
+                        ) : null}
+                        <div>
+                          <strong style={{ fontSize: 14 }}>{isAr ? p.nameAr : p.nameEn}</strong>{' '}
+                          <span style={{ color: theme.textMuted }}>#{p.id}</span>
+                          <div style={{ color: theme.textMuted }}>
+                            {t('المخزون:', 'Stock:')} {p.stockQty} ·{' '}
+                            <strong style={{ color: p.isAvailable ? '#10B981' : '#EF4444' }}>
+                              {p.isAvailable ? t('متاح', 'Available') : t('معطل', 'Unavailable')}
+                            </strong>
+                          </div>
+                        </div>
                       </div>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           onClick={() =>
@@ -777,6 +946,7 @@ export function MerchantWorkspace({
                               price: String(p.price || ''),
                               compareAtPrice: p.compareAtPrice ? String(p.compareAtPrice) : '',
                               stockQty: String(p.stockQty ?? 50),
+                              imageUrl: p.imageUrl || '',
                               isAvailable: Boolean(p.isAvailable),
                             })
                           }
@@ -787,8 +957,33 @@ export function MerchantWorkspace({
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiCall(`/api/merchant/products/${p.id}`, 'DELETE');
-                            await loadMerchantData();
+                            try {
+                              await apiCall(`/api/merchant/products/${p.id}`, 'PATCH', { isAvailable: !p.isAvailable });
+                              await loadMerchantData();
+                              onStatus(
+                                p.isAvailable
+                                  ? t(`تم إيقاف توفر "${p.nameAr}"`, `Disabled "${p.nameEn}"`)
+                                  : t(`تم تفعيل توفر "${p.nameAr}"`, `Enabled "${p.nameEn}"`),
+                              );
+                            } catch (err) {
+                              onError((err as Error).message);
+                            }
+                          }}
+                          style={{ padding: '5px 10px', background: p.isAvailable ? theme.surfaceAlt : '#065F46', color: p.isAvailable ? theme.text : '#fff', border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer' }}
+                        >
+                          {p.isAvailable ? t('إيقاف مؤقت', 'Disable') : t('تفعيل', 'Enable')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiCall(`/api/merchant/products/${p.id}`, 'DELETE');
+                              if (productForm.id === p.id) setProductForm(emptyProductForm);
+                              await loadMerchantData();
+                              onStatus(t(`تم حذف "${p.nameAr}" من القائمة`, `Deleted "${p.nameEn}"`));
+                            } catch (err) {
+                              onError((err as Error).message);
+                            }
                           }}
                           style={{ padding: '5px 10px', background: '#7F1D1D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
                         >
@@ -874,17 +1069,21 @@ export function MerchantWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/merchant/coupons', 'POST', {
-                  storeId: storeInfo?.id,
-                  code: couponForm.code,
-                  discountType: couponForm.discountType,
-                  discountValue: Number(couponForm.discountValue),
-                  minOrderAmount: Number(couponForm.minOrderAmount),
-                  maxDiscount: Number(couponForm.maxDiscount),
-                });
-                setCouponForm({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '2000', maxDiscount: '5000' });
-                await loadMerchantData();
-                onStatus(t('تم إنشاء كوبون المتجر', 'Store coupon created'));
+                try {
+                  await apiCall('/api/merchant/coupons', 'POST', {
+                    storeId: storeInfo?.id,
+                    code: couponForm.code,
+                    discountType: couponForm.discountType,
+                    discountValue: Number(couponForm.discountValue),
+                    minOrderAmount: Number(couponForm.minOrderAmount),
+                    maxDiscount: Number(couponForm.maxDiscount),
+                  });
+                  setCouponForm({ code: '', discountType: 'PERCENT', discountValue: '10', minOrderAmount: '2000', maxDiscount: '5000' });
+                  await loadMerchantData();
+                  onStatus(t('تم إنشاء كوبون المتجر', 'Store coupon created'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
@@ -913,10 +1112,14 @@ export function MerchantWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/merchant/staff', 'POST', { storeId: storeInfo?.id, ...staffForm });
-                setStaffForm({ email: '', fullName: '', phone: '', password: '', staffRole: 'CASHIER' });
-                await loadMerchantData();
-                onStatus(t('تمت إضافة الموظف للفرع', 'Staff member added'));
+                try {
+                  await apiCall('/api/merchant/staff', 'POST', { storeId: storeInfo?.id, ...staffForm });
+                  setStaffForm({ email: '', fullName: '', phone: '', password: '', staffRole: 'CASHIER' });
+                  await loadMerchantData();
+                  onStatus(t('تمت إضافة الموظف للفرع', 'Staff member added'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}
             >
@@ -939,8 +1142,12 @@ export function MerchantWorkspace({
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiCall(`/api/merchant/staff/${st.id}`, 'PATCH', { isActive: !st.isActive });
-                    await loadMerchantData();
+                    try {
+                      await apiCall(`/api/merchant/staff/${st.id}`, 'PATCH', { isActive: !st.isActive });
+                      await loadMerchantData();
+                    } catch (err) {
+                      onError((err as Error).message);
+                    }
                   }}
                   style={{ padding: '5px 10px', background: st.isActive ? '#7F1D1D' : '#065F46', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
                 >
@@ -1072,18 +1279,22 @@ export function MerchantWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/merchant/store', 'PATCH', {
-                  storeId: storeInfo?.id,
-                  ...storeForm,
-                  deliveryFee: Number(storeForm.deliveryFee),
-                  minOrderAmount: Number(storeForm.minOrderAmount),
-                  prepTimeMins: Number(storeForm.prepTimeMins),
-                  serviceRadiusKm: Number(storeForm.serviceRadiusKm),
-                  lat: Number(storeForm.lat),
-                  lng: Number(storeForm.lng),
-                });
-                await loadMerchantData();
-                onStatus(t('تم حفظ إعدادات المتجر', 'Store settings updated'));
+                try {
+                  await apiCall('/api/merchant/store', 'PATCH', {
+                    storeId: storeInfo?.id,
+                    ...storeForm,
+                    deliveryFee: Number(storeForm.deliveryFee),
+                    minOrderAmount: Number(storeForm.minOrderAmount),
+                    prepTimeMins: Number(storeForm.prepTimeMins),
+                    serviceRadiusKm: Number(storeForm.serviceRadiusKm),
+                    lat: Number(storeForm.lat),
+                    lng: Number(storeForm.lng),
+                  });
+                  await loadMerchantData();
+                  onStatus(t('تم حفظ إعدادات المتجر', 'Store settings updated'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}
             >

@@ -1252,6 +1252,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     let entityUpdated = false;
+    let updatedDriverMeta: { userId: number | null; driverId: number; status: string; isOnline: boolean } | null = null;
     if (updated.entityType === 'MERCHANT' && updated.entityId) {
       if (status === 'APPROVED' && body.autoApproveEntity !== false) {
         const siblingDocs = await db
@@ -1298,18 +1299,37 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
           .where(and(eq(documents.entityType, 'DRIVER'), eq(documents.entityId, updated.entityId)));
         const hasPendingOrRejected = siblingDocs.some((d) => d.id !== updated.id && d.status !== 'APPROVED');
         if (!hasPendingOrRejected) {
-          await db
+          const [drvApproved] = await db
             .update(drivers)
             .set({ verificationStatus: 'APPROVED' })
-            .where(eq(drivers.id, updated.entityId));
-          entityUpdated = true;
+            .where(eq(drivers.id, updated.entityId))
+            .returning();
+          if (drvApproved) {
+            entityUpdated = true;
+            updatedDriverMeta = {
+              userId: drvApproved.userId ?? null,
+              driverId: drvApproved.id,
+              status: 'APPROVED',
+              isOnline: Boolean(drvApproved.isOnline),
+            };
+          }
         }
       } else if (status === 'REJECTED' || status === 'NEEDS_INFO') {
-        await db
+        const nextDrvStatus = status === 'REJECTED' ? 'REJECTED' : 'NEEDS_MORE_INFO';
+        const [drvRejected] = await db
           .update(drivers)
-          .set({ verificationStatus: status === 'REJECTED' ? 'REJECTED' : 'NEEDS_MORE_INFO', isOnline: false })
-          .where(eq(drivers.id, updated.entityId));
-        entityUpdated = true;
+          .set({ verificationStatus: nextDrvStatus, isOnline: false })
+          .where(eq(drivers.id, updated.entityId))
+          .returning();
+        if (drvRejected) {
+          entityUpdated = true;
+          updatedDriverMeta = {
+            userId: drvRejected.userId ?? null,
+            driverId: drvRejected.id,
+            status: nextDrvStatus,
+            isOnline: false,
+          };
+        }
       }
     }
 
@@ -1349,6 +1369,36 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       });
     }
 
+    if (updatedDriverMeta?.userId) {
+      await dispatchDomainNotification({
+        eventType: 'DRIVER_VERIFICATION_STATUS',
+        recipients: [{ userId: updatedDriverMeta.userId, roleCode: 'DRIVER' }],
+        titleAr:
+          updatedDriverMeta.status === 'APPROVED'
+            ? 'تم اعتماد حسابك كمندوب بنجاح!'
+            : `تحديث حالة اعتماد المندوب: ${updatedDriverMeta.status}`,
+        titleEn:
+          updatedDriverMeta.status === 'APPROVED'
+            ? 'Courier Account Approved!'
+            : `Courier Account Status: ${updatedDriverMeta.status}`,
+        bodyAr:
+          updatedDriverMeta.status === 'APPROVED'
+            ? 'تم اعتماد جميع وثائقك! يمكنك الآن الاتصال واستقبال طلبات التوصيل.'
+            : reviewNote
+              ? `تم تحديث حالة حسابك إلى (${updatedDriverMeta.status}) — السبب: ${reviewNote}`
+              : `تم تحديث حالة حسابك إلى (${updatedDriverMeta.status})، يرجى مراجعة وثائقك.`,
+        bodyEn:
+          updatedDriverMeta.status === 'APPROVED'
+            ? 'All your KYC documents are approved. You can now go online and accept deliveries.'
+            : reviewNote || `Courier verification status changed to ${updatedDriverMeta.status}.`,
+        entityType: 'KYC',
+        entityId: updatedDriverMeta.driverId,
+        targetRoute: '/documents',
+        idempotencyKey: `DRV_AUTO_VERIFY:${updatedDriverMeta.driverId}:${updatedDriverMeta.status}:${Date.now()}`,
+        actorRole: req.authUser!.roleCode,
+      }).catch(() => {});
+    }
+
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: `DOCUMENT_${status}`,
@@ -1358,12 +1408,40 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       ipAddress: req.ip ?? '',
     });
 
+    const targetUserIds = [
+      ...(updated.ownerUserId ? [updated.ownerUserId] : []),
+      ...(updatedDriverMeta?.userId && updatedDriverMeta.userId !== updated.ownerUserId ? [updatedDriverMeta.userId] : []),
+    ];
     wsHub.broadcast(
       'kyc:updated',
-      { documentId: docId, entityType: updated.entityType, entityId: updated.entityId, status, entityUpdated },
-      { userIds: updated.ownerUserId ? [updated.ownerUserId] : [] },
+      {
+        documentId: docId,
+        entityType: updated.entityType,
+        entityId: updated.entityId,
+        status,
+        driverStatus: updatedDriverMeta?.status,
+        entityUpdated,
+      },
+      {
+        userIds: targetUserIds,
+        ...(updated.entityType === 'DRIVER' && updated.entityId ? { driverId: updated.entityId } : {}),
+      },
     );
-    res.json({ document: updated, entityUpdated });
+    if (updatedDriverMeta?.userId) {
+      wsHub.broadcast(
+        'user:updated',
+        {
+          userId: updatedDriverMeta.userId,
+          driverId: updatedDriverMeta.driverId,
+          verificationStatus: updatedDriverMeta.status,
+          reason: reviewNote,
+          isOnline: updatedDriverMeta.isOnline,
+        },
+        { userIds: [updatedDriverMeta.userId], driverId: updatedDriverMeta.driverId },
+      );
+      wsHub.schedulePresenceBroadcast();
+    }
+    res.json({ document: updated, entityUpdated, driverStatus: updatedDriverMeta?.status ?? null });
   });
 
   router.post('/admin/tickets/:id/reply', ...adminGuard, async (req: AuthRequest, res) => {

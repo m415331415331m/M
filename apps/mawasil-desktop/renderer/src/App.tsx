@@ -496,8 +496,19 @@ export default function DesktopApp() {
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           {user && (
-            <span style={{ fontSize: 12, color: theme.textMuted }}>
-              {user.fullName} ({user.roleCode}) · {wsConnected ? '● Live' : '○ Sync'}
+            <span style={{ fontSize: 12, color: theme.textMuted }} title={serverUrl}>
+              {user.fullName} ({user.roleCode}) · {wsConnected ? '● Live' : '○ Sync'} ·{' '}
+              <strong
+                style={{
+                  color: serverUrl.includes('mawasil-ultimate-enterprise-ecosystem.ai.studio')
+                    ? '#10B981'
+                    : '#F59E0B',
+                }}
+              >
+                {serverUrl.includes('mawasil-ultimate-enterprise-ecosystem.ai.studio')
+                  ? t('الإنتاج', 'PROD')
+                  : serverUrl.replace(/^https?:\/\//i, '').slice(0, 26)}
+              </strong>
             </span>
           )}
           <button

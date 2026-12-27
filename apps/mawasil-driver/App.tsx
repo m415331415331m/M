@@ -33,6 +33,7 @@ export default function App() {
   const [profileLoadError, setProfileLoadError] = useState('');
   const [zones, setZones] = useState<DeliveryZone[]>([]);
   const [sessionEpoch, setSessionEpoch] = useState(1);
+  const [justApprovedBanner, setJustApprovedBanner] = useState(false);
 
   const theme = getThemeColors(themeMode);
 
@@ -52,7 +53,14 @@ export default function App() {
     try {
       const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/profile', { swr: false, timeoutMs: 15_000 });
       if (res.driver) {
-        setDriver(res.driver);
+        setDriver((prev) => {
+          if (prev && prev.userId === res.driver.userId && prev.verificationStatus !== 'APPROVED' && res.driver.verificationStatus === 'APPROVED') {
+            setJustApprovedBanner(true);
+          } else if (res.driver.verificationStatus !== 'APPROVED') {
+            setJustApprovedBanner(false);
+          }
+          return res.driver;
+        });
         setCachedDriverProfile(JSON.stringify(res.driver)).catch(() => {});
       }
     } catch (err) {
@@ -234,21 +242,35 @@ export default function App() {
           onLogout={handleLogout}
         />
       ) : (
-        <DriverWorkspace
-          key={`drv-ws-${sessionEpoch}-${user.id}`}
-          user={user}
-          driver={driver}
-          lang={lang}
-          themeMode={themeMode}
-          onToggleTheme={toggleTheme}
-          onToggleLang={toggleLang}
-          onDriverUpdated={(next) => {
-            setDriver(next);
-            setCachedDriverProfile(JSON.stringify(next)).catch(() => {});
-          }}
-          onUserUpdated={setUser}
-          onLogout={handleLogout}
-        />
+        <View style={{ flex: 1 }}>
+          {justApprovedBanner ? (
+            <View style={styles.approvedBanner}>
+              <Text style={styles.approvedBannerText}>
+                {lang === 'ar'
+                  ? '✓ تم اعتماد حسابك كمندوب بنجاح! يمكنك الآن الاتصال واستقبال طلبات التوصيل.'
+                  : '✓ Your courier account is approved! You can now go online and accept deliveries.'}
+              </Text>
+              <Pressable onPress={() => setJustApprovedBanner(false)} style={styles.approvedCloseBtn}>
+                <Text style={styles.approvedCloseText}>{lang === 'ar' ? 'إغلاق' : 'Dismiss'}</Text>
+              </Pressable>
+            </View>
+          ) : null}
+          <DriverWorkspace
+            key={`drv-ws-${sessionEpoch}-${user.id}`}
+            user={user}
+            driver={driver}
+            lang={lang}
+            themeMode={themeMode}
+            onToggleTheme={toggleTheme}
+            onToggleLang={toggleLang}
+            onDriverUpdated={(next) => {
+              setDriver(next);
+              setCachedDriverProfile(JSON.stringify(next)).catch(() => {});
+            }}
+            onUserUpdated={setUser}
+            onLogout={handleLogout}
+          />
+        </View>
       )}
     </SafeAreaProvider>
   );
@@ -258,4 +280,16 @@ const styles = StyleSheet.create({
   bootWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   bootText: { fontSize: 14, fontWeight: '700' },
   actionBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 12 },
+  approvedBanner: {
+    backgroundColor: '#15803D',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  approvedBannerText: { flex: 1, color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  approvedCloseBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.2)' },
+  approvedCloseText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
 });
