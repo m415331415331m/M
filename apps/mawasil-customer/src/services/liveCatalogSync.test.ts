@@ -7,7 +7,7 @@ import {
   isStoreDetailRemovedError,
   shouldApplyCatalogResponse,
   syncOpenStoreStatus,
-} from './liveCatalogSync.ts';
+} from './liveCatalogSync';
 
 test('filterVisibleCustomerStores excludes unapproved and inactive stores while keeping approved closed stores', () => {
   const result = filterVisibleCustomerStores([
@@ -68,14 +68,18 @@ test('isStoreDetailRemovedError recognizes 404/403 and unapproved store messages
 
 test('createCoalescedRunner merges bursts and triggers trailing refresh when events arrive mid-flight', async () => {
   let runs = 0;
-  let releaseFirst: (() => void) | null = null;
+  const firstRunGate: { release: () => void } = {
+    release: () => {
+      throw new Error('Expected first run to initialize release handler before release');
+    },
+  };
 
   const runner = createCoalescedRunner(
     async () => {
       runs += 1;
       if (runs === 1) {
         await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
+          firstRunGate.release = resolve;
         });
       }
     },
@@ -93,7 +97,7 @@ test('createCoalescedRunner merges bursts and triggers trailing refresh when eve
   // Events arriving during in-flight execution must schedule a trailing refresh
   runner.schedule();
   runner.schedule();
-  releaseFirst?.();
+  firstRunGate.release();
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(runs, 2);
 
