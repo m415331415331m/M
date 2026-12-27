@@ -127,7 +127,7 @@ export function invalidateApiCache(prefix?: string): Promise<void> {
       if (key.startsWith(prefix) || key.includes(`:${prefix}`)) memoryGetCache.delete(key);
     }
     for (const key of Array.from(inFlightGets.keys())) {
-      if (key.startsWith(prefix)) inFlightGets.delete(key);
+      if (key.startsWith(prefix) || key.includes(`:${prefix}`)) inFlightGets.delete(key);
     }
   }
   const runCleanup = async () => {
@@ -556,12 +556,19 @@ export async function apiRequest<T>(
       }
     }
 
-    const existing = inFlightGets.get(scopedKey);
-    if (existing) {
-      return existing as Promise<T>;
+    if (options.swr !== false) {
+      const existing = inFlightGets.get(scopedKey);
+      if (existing) {
+        return existing as Promise<T>;
+      }
     }
 
-    const p = execNetwork().finally(() => inFlightGets.delete(scopedKey));
+    let p!: Promise<T>;
+    p = execNetwork().finally(() => {
+      if (inFlightGets.get(scopedKey) === p) {
+        inFlightGets.delete(scopedKey);
+      }
+    });
     inFlightGets.set(scopedKey, p);
     return p;
   }

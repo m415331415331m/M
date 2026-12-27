@@ -41,6 +41,14 @@ import {
   type BiometricAvailability,
 } from '../services/biometrics';
 import {
+  createCoalescedRunner,
+  filterVisibleCustomerProducts,
+  filterVisibleCustomerStores,
+  isStoreDetailRemovedError,
+  shouldApplyCatalogResponse,
+  syncOpenStoreStatus,
+} from '../services/liveCatalogSync';
+import {
   SUPPORT_ATTRIBUTION_AR,
   SUPPORT_ATTRIBUTION_EN,
   SUPPORT_PHONE,
@@ -276,11 +284,27 @@ export function CustomerWorkspace({
   }, [bannerError]);
 
   const catalogLoadedFreshRef = useRef(false);
+  const selectedStoreSlugRef = useRef<string | null>(null);
+  const catalogReqSeqRef = useRef(0);
+  const latestCatalogSeqRef = useRef(0);
+  const detailReqSeqRef = useRef(0);
+  const latestDetailSeqRef = useRef(0);
+  const storesRef = useRef<StoreItem[]>([]);
+  const catalogSyncRunnerRef = useRef<ReturnType<typeof createCoalescedRunner> | null>(null);
+
+  useEffect(() => {
+    selectedStoreSlugRef.current = selectedStoreSlug;
+  }, [selectedStoreSlug]);
+
+  useEffect(() => {
+    storesRef.current = stores;
+  }, [stores]);
 
   const loadPublicCatalog = useCallback(async (forceFresh = true) => {
     if (forceFresh) {
       await invalidateApiCache('/api/public/');
     }
+    const reqSeq = ++catalogReqSeqRef.current;
     const params = new URLSearchParams();
     if (searchQ.trim()) params.set('q', searchQ.trim());
     if (activeType !== 'all') params.set('type', activeType);
@@ -293,18 +317,87 @@ export function CustomerWorkspace({
         apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`, reqOpts),
         apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers', reqOpts),
       ]);
+      if (!shouldApplyCatalogResponse(reqSeq, latestCatalogSeqRef.current)) return;
+      latestCatalogSeqRef.current = reqSeq;
       catalogLoadedFreshRef.current = true;
       setCatalogNetworkError('');
+      const visibleStores = filterVisibleCustomerStores(sRes.stores ?? []);
       setZones(zRes.zones ?? []);
-      setStores(sRes.stores ?? []);
+      setStores(visibleStores);
+      setStoreDetail((prev) => {
+        if (!prev) return prev;
+        const syncedStore = syncOpenStoreStatus(prev.store, visibleStores);
+        return syncedStore === prev.store ? prev : { ...prev, store: syncedStore };
+      });
       setCoupons(oRes.coupons ?? []);
       setPromos(oRes.promotions ?? []);
     } catch (err) {
+      if (!shouldApplyCatalogResponse(reqSeq, latestCatalogSeqRef.current)) return;
       const msg = (err as Error)?.message || 'تعذر تحميل بيانات المتاجر، تحقق من الاتصال وحاول مجدداً.';
       setCatalogNetworkError(msg);
       throw err;
     }
   }, [searchQ, activeType, selectedZoneId]);
+
+  const loadStoreDetailFresh = useCallback(
+    async (slug: string, options: { silent?: boolean; closeOnError?: boolean } = {}) => {
+      const { silent = true, closeOnError = false } = options;
+      const reqSeq = ++detailReqSeqRef.current;
+      if (!silent) {
+        setDetailLoading(true);
+      }
+      try {
+        await invalidateApiCache(`/api/public/stores/${encodeURIComponent(slug)}`);
+        const res = await apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
+          `/api/public/stores/${encodeURIComponent(slug)}`,
+          { swr: false },
+        );
+        if (selectedStoreSlugRef.current !== slug) return;
+        if (!shouldApplyCatalogResponse(reqSeq, latestDetailSeqRef.current)) return;
+        latestDetailSeqRef.current = reqSeq;
+
+        if (filterVisibleCustomerStores([res.store]).length === 0) {
+          setStores((prev) => prev.filter((s) => s.slug !== slug && s.id !== res.store.id));
+          setSelectedStoreSlug(null);
+          setStoreDetail(null);
+          setBannerError(
+            t('لم يعد هذا المتجر متاحاً أو معتمداً للطلب حالياً.', 'This store is no longer approved or available for ordering.'),
+          );
+          return;
+        }
+
+        const syncedStore = syncOpenStoreStatus(res.store, storesRef.current);
+        const visibleProducts = filterVisibleCustomerProducts(res.products ?? []);
+        setStoreDetail({
+          store: syncedStore,
+          categories: res.categories ?? [],
+          products: visibleProducts,
+        });
+      } catch (err) {
+        if (selectedStoreSlugRef.current !== slug) return;
+        if (!shouldApplyCatalogResponse(reqSeq, latestDetailSeqRef.current)) return;
+        if (isStoreDetailRemovedError(err)) {
+          setStores((prev) => prev.filter((s) => s.slug !== slug));
+          setSelectedStoreSlug(null);
+          setStoreDetail(null);
+          setBannerError(
+            t('لم يعد هذا المتجر متاحاً أو معتمداً للطلب حالياً.', 'This store is no longer approved or available for ordering.'),
+          );
+          return;
+        }
+        if (closeOnError) {
+          setBannerError((err as Error).message);
+          setSelectedStoreSlug(null);
+          setStoreDetail(null);
+        }
+      } finally {
+        if (!silent) {
+          setDetailLoading(false);
+        }
+      }
+    },
+    [t],
+  );
 
   const loadCustomerData = useCallback(async (forceFresh = false) => {
     if (!user) {
@@ -415,7 +508,10 @@ export function CustomerWorkspace({
       ]);
       if (!active || catalogLoadedFreshRef.current) return;
       if (cZones?.zones?.length) setZones((prev) => (prev.length ? prev : cZones.zones));
-      if (cStores?.stores?.length) setStores((prev) => (prev.length ? prev : cStores.stores));
+      if (cStores?.stores?.length) {
+        const safeCachedStores = filterVisibleCustomerStores(cStores.stores);
+        if (safeCachedStores.length) setStores((prev) => (prev.length ? prev : safeCachedStores));
+      }
       if (cOffers?.coupons?.length) setCoupons((prev) => (prev.length ? prev : cOffers.coupons));
       if (cOffers?.promotions?.length) setPromos((prev) => (prev.length ? prev : cOffers.promotions));
 
@@ -451,19 +547,28 @@ export function CustomerWorkspace({
   }, []);
 
   useEffect(() => {
+    const runner = createCoalescedRunner(async () => {
+      await invalidateApiCache('/api/public/');
+      const activeSlug = selectedStoreSlugRef.current;
+      await Promise.all([
+        loadPublicCatalog(true).catch(() => {}),
+        activeSlug ? loadStoreDetailFresh(activeSlug, { silent: true }) : Promise.resolve(),
+      ]);
+    }, 180, 700);
+    catalogSyncRunnerRef.current = runner;
+    return () => {
+      runner.cancel();
+      if (catalogSyncRunnerRef.current === runner) {
+        catalogSyncRunnerRef.current = null;
+      }
+    };
+  }, [loadPublicCatalog, loadStoreDetailFresh]);
+
+  useEffect(() => {
     return subscribeRealtimeEvents(
       (eventName, payload) => {
         if (eventName === 'catalog:updated') {
-          invalidateApiCache('/api/public/');
-          loadPublicCatalog(true).catch(() => {});
-          if (selectedStoreSlug) {
-            apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
-              `/api/public/stores/${encodeURIComponent(selectedStoreSlug)}`,
-              { swr: false },
-            )
-              .then((res) => setStoreDetail(res))
-              .catch(() => {});
-          }
+          catalogSyncRunnerRef.current?.schedule();
           if (payload?.status === 'APPROVED' && (payload?.storeNameAr || payload?.storeNameEn)) {
             setBannerSuccess(
               isAr
@@ -566,38 +671,42 @@ export function CustomerWorkspace({
       },
       () => {
         refreshAll().catch(() => {});
+        const activeSlug = selectedStoreSlugRef.current;
+        if (activeSlug) {
+          void loadStoreDetailFresh(activeSlug, { silent: true });
+        }
       },
     );
-  }, [user, isAr, activeOrderModal, selectedStoreSlug, loadCustomerData, loadPublicCatalog, refreshAll, onLogout]);
+  }, [user, isAr, activeOrderModal, loadCustomerData, loadPublicCatalog, loadStoreDetailFresh, refreshAll, onLogout]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         loadPublicCatalog(true).catch(() => {});
+        const activeSlug = selectedStoreSlugRef.current;
+        if (activeSlug) {
+          void loadStoreDetailFresh(activeSlug, { silent: true });
+        }
         if (user) {
           loadCustomerData(true).catch(() => {});
         }
       }
     });
     return () => sub.remove();
-  }, [loadPublicCatalog, loadCustomerData, user]);
+  }, [loadPublicCatalog, loadStoreDetailFresh, loadCustomerData, user]);
 
   // Automatic 12s live catalog & store detail sync for all users (guests & signed-in) while app is foregrounded
   useEffect(() => {
     const timer = setInterval(() => {
       if (AppState.currentState !== 'active') return;
       loadPublicCatalog(true).catch(() => {});
-      if (selectedStoreSlug) {
-        apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
-          `/api/public/stores/${encodeURIComponent(selectedStoreSlug)}`,
-          { swr: false },
-        )
-          .then((res) => setStoreDetail(res))
-          .catch(() => {});
+      const activeSlug = selectedStoreSlugRef.current;
+      if (activeSlug) {
+        void loadStoreDetailFresh(activeSlug, { silent: true });
       }
     }, 12_000);
     return () => clearInterval(timer);
-  }, [loadPublicCatalog, selectedStoreSlug]);
+  }, [loadPublicCatalog, loadStoreDetailFresh]);
 
   // Poll active orders status while user has an active order or modal open
   useEffect(() => {
@@ -617,26 +726,13 @@ export function CustomerWorkspace({
   }, [user, orders, activeOrderModal, loadCustomerData, syncOfflineAndHealth]);
 
   const openStore = async (slug: string) => {
-    const previewStore = stores.find((s) => s.slug === slug) ?? null;
+    const previewStore = storesRef.current.find((s) => s.slug === slug) ?? null;
+    selectedStoreSlugRef.current = slug;
     setSelectedStoreSlug(slug);
     setStoreDetail(previewStore ? { store: previewStore, categories: [], products: [] } : null);
-    setDetailLoading(true);
     setActiveStoreCatId('all');
     setMenuSearch('');
-    try {
-      await invalidateApiCache(`/api/public/stores/${encodeURIComponent(slug)}`);
-      const res = await apiRequest<{ store: StoreItem; categories: CategoryItem[]; products: ProductItem[] }>(
-        `/api/public/stores/${encodeURIComponent(slug)}`,
-        { swr: false },
-      );
-      setStoreDetail(res);
-    } catch (err) {
-      setBannerError((err as Error).message);
-      setSelectedStoreSlug(null);
-      setStoreDetail(null);
-    } finally {
-      setDetailLoading(false);
-    }
+    await loadStoreDetailFresh(slug, { silent: false, closeOnError: true });
   };
 
   const toggleFavorite = async (storeId: number) => {
@@ -757,7 +853,7 @@ export function CustomerWorkspace({
   }, [cart, selectedAddressId, addresses, inlineAddr.lat, inlineAddr.lng, appliedCoupon, tipAmount]);
 
   const displayedStores = useMemo(() => {
-    let list = [...stores];
+    let list = filterVisibleCustomerStores(stores);
     if (sortMode === 'openNow') {
       list = list.filter((s) => s.isOpen && !s.isTemporarilyClosed);
     } else if (sortMode === 'topRated') {
@@ -1390,11 +1486,15 @@ export function CustomerWorkspace({
 
             <View style={[styles.storeHero, { backgroundColor: c.card, borderColor: c.border }]}>
               <Image
+                key={`${storeDetail.store.id}-${storeDetail.store.imageUrl || ''}`}
                 source={resolveCatalogImage(storeDetail.store.imageUrl, storeDetail.store.type)}
                 style={styles.storeHeroImg}
               />
               <View style={styles.storeHeroMeta}>
                 <Text style={[styles.storeTitle, { color: c.ink }]}>{isAr ? storeDetail.store.nameAr : storeDetail.store.nameEn}</Text>
+                <Text style={[styles.openTag, { color: storeDetail.store.isOpen && !storeDetail.store.isTemporarilyClosed ? c.success : c.danger }]}>
+                  {storeDetail.store.isOpen && !storeDetail.store.isTemporarilyClosed ? t('مفتوح الآن', 'Open') : t('مغلق', 'Closed')}
+                </Text>
                 <Text style={[styles.mutedText, { color: c.muted }]}>
                   {storeDetail.store.city} · ★ {storeDetail.store.ratingAvg} · {t('التوصيل', 'Delivery')}:{' '}
                   {formatYER(storeDetail.store.deliveryFee, lang)} · {storeDetail.store.estimatedTotalMins ?? storeDetail.store.prepTimeMins} {t('د', 'm')}
@@ -1435,54 +1535,54 @@ export function CustomerWorkspace({
               ))}
             </ScrollView>
 
-            {detailLoading && storeDetail.products.length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 8 }]}>
-                <ActivityIndicator color={c.gold} />
-                <Text style={[styles.mutedText, { color: c.muted }]}>{t('جاري جلب قائمة الوجبات المباشرة...', 'Loading live menu...')}</Text>
-              </View>
-            ) : storeDetail.products
+            {(() => {
+              const visibleMenuProducts = filterVisibleCustomerProducts(storeDetail.products);
+              const filteredMenuProducts = visibleMenuProducts
                 .filter((p) => activeStoreCatId === 'all' || p.categoryId === activeStoreCatId)
                 .filter((p) => {
                   const q = menuSearch.trim().toLowerCase();
                   if (!q) return true;
                   return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
-                }).length === 0 ? (
-              <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 10 }]}>
-                <Text style={[styles.mutedText, { color: c.muted }]}>
-                  {storeDetail.products.length === 0
-                    ? t('لا توجد وجبات مضافة في قائمة هذا المتجر حالياً.', 'No meals have been published to this store menu yet.')
-                    : t('لا توجد وجبات مطابقة للبحث أو التصنيف المحدد.', 'No items match the current search or category.')}
-                </Text>
-                <Pressable
-                  onPress={() => {
-                    if (storeDetail.products.length === 0 && selectedStoreSlug) {
-                      void openStore(selectedStoreSlug);
-                    } else {
-                      setActiveStoreCatId('all');
-                      setMenuSearch('');
-                    }
-                  }}
-                  style={[styles.addBtn, { backgroundColor: c.obsidian, alignSelf: 'center', paddingHorizontal: 16 }]}
-                >
-                  <Text style={[styles.addBtnText, { color: c.goldBright }]}>
-                    {storeDetail.products.length === 0
-                      ? t('تحديث القائمة الآن', 'Refresh Menu Now')
-                      : t('عرض جميع الأصناف', 'Show All Items')}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : (
-              <View style={styles.listGap}>
-                {storeDetail.products
-                  .filter((p) => activeStoreCatId === 'all' || p.categoryId === activeStoreCatId)
-                  .filter((p) => {
-                    const q = menuSearch.trim().toLowerCase();
-                    if (!q) return true;
-                    return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
-                  })
-                  .map((product) => (
+                });
+
+              if (detailLoading && visibleMenuProducts.length === 0) {
+                return (
+                  <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 8 }]}>
+                    <ActivityIndicator color={c.gold} />
+                    <Text style={[styles.mutedText, { color: c.muted }]}>{t('جاري جلب قائمة الوجبات المباشرة...', 'Loading live menu...')}</Text>
+                  </View>
+                );
+              }
+              if (filteredMenuProducts.length === 0) {
+                return (
+                  <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 10 }]}>
+                    <Text style={[styles.mutedText, { color: c.muted }]}>
+                      {visibleMenuProducts.length === 0
+                        ? t('لا توجد وجبات متاحة في قائمة هذا المتجر حالياً.', 'No available meals in this store menu right now.')
+                        : t('لا توجد وجبات مطابقة للبحث أو التصنيف المحدد.', 'No items match the current search or category.')}
+                    </Text>
+                    {visibleMenuProducts.length > 0 ? (
+                      <Pressable
+                        onPress={() => {
+                          setActiveStoreCatId('all');
+                          setMenuSearch('');
+                        }}
+                        style={[styles.addBtn, { backgroundColor: c.obsidian, alignSelf: 'center', paddingHorizontal: 16 }]}
+                      >
+                        <Text style={[styles.addBtnText, { color: c.goldBright }]}>
+                          {t('عرض جميع الأصناف', 'Show All Items')}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              }
+              return (
+                <View style={styles.listGap}>
+                  {filteredMenuProducts.map((product) => (
                     <View key={product.id} style={[styles.productCard, { backgroundColor: c.card, borderColor: c.border }]}>
                       <Image
+                        key={`${product.id}-${product.imageUrl || ''}`}
                         source={resolveCatalogImage(product.imageUrl || storeDetail.store.imageUrl, storeDetail.store.type)}
                         style={styles.productImg}
                       />
@@ -1532,8 +1632,9 @@ export function CustomerWorkspace({
                       </View>
                     </View>
                   ))}
-              </View>
-            )}
+                </View>
+              );
+            })()}
 
             {totalCartCount > 0 ? (
               <Pressable onPress={() => { setSelectedStoreSlug(null); setTab('cart'); }} style={[styles.stickyCartBar, { backgroundColor: c.obsidian, borderColor: c.gold }]}>
@@ -1715,7 +1816,11 @@ export function CustomerWorkspace({
                   return (
                     <Pressable key={store.id} onPress={() => openStore(store.slug)} style={[styles.storeCard, { backgroundColor: c.card, borderColor: c.border }]}>
                       <View style={styles.storeImgWrap}>
-                        <Image source={resolveCatalogImage(store.imageUrl, store.type)} style={styles.storeCardImg} />
+                        <Image
+                          key={`${store.id}-${store.imageUrl || ''}`}
+                          source={resolveCatalogImage(store.imageUrl, store.type)}
+                          style={styles.storeCardImg}
+                        />
                         <Pressable onPress={() => toggleFavorite(store.id)} style={styles.favFloat}>
                           <Ionicons
                             name={isFav ? 'heart' : 'heart-outline'}
