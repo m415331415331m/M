@@ -176,8 +176,12 @@ export function PortalNotificationsDrawer({
     setSelectedId((prev) => (prev === n.id ? null : n.id));
     setReplyDraft('');
     if (!n.isRead) {
-      await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
-      await onRefresh();
+      try {
+        await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' });
+        await onRefresh();
+      } catch (err) {
+        onToast('error', (err as Error).message);
+      }
     }
   };
 
@@ -244,9 +248,13 @@ export function PortalNotificationsDrawer({
                 type="button"
                 title={t('تعليم الكل كمقروء', 'Mark all read')}
                 onClick={async () => {
-                  await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => {});
-                  await onRefresh();
-                  onToast('info', t('تم تعليم جميع الإشعارات كمقروءة', 'All notifications marked read'));
+                  try {
+                    await apiRequest('/api/notifications/read-all', { method: 'POST' });
+                    await onRefresh();
+                    onToast('info', t('تم تعليم جميع الإشعارات كمقروءة', 'All notifications marked read'));
+                  } catch (err) {
+                    onToast('error', (err as Error).message);
+                  }
                 }}
                 className="p-1.5 rounded-lg hover:bg-white/10 text-[#D4AF37] cursor-pointer"
               >

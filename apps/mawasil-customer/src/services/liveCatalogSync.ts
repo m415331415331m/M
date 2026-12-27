@@ -172,3 +172,37 @@ export function createCoalescedRunner(
 
   return { schedule, flushNow, cancel };
 }
+
+export type StoreMenuViewState = 'loading' | 'error' | 'empty' | 'filtered_empty' | 'list';
+
+/**
+ * Guarantees store menus never show an empty state before the authoritative API
+ * fetch completes for the current store, and never disguise a network/server error
+ * as an empty menu.
+ */
+export function resolveStoreMenuViewState(params: {
+  selectedStoreSlug: string | null;
+  detailLoadedSlug: string | null;
+  detailLoading: boolean;
+  detailNetworkError: string;
+  visibleProductsCount: number;
+  filteredProductsCount: number;
+}): StoreMenuViewState {
+  const hasLoadedCurrentStore =
+    Boolean(params.selectedStoreSlug) && params.detailLoadedSlug === params.selectedStoreSlug;
+
+  if (params.detailNetworkError && (!hasLoadedCurrentStore || params.visibleProductsCount === 0)) {
+    return 'error';
+  }
+  if (!hasLoadedCurrentStore || (params.detailLoading && params.visibleProductsCount === 0)) {
+    return 'loading';
+  }
+  if (params.visibleProductsCount === 0) {
+    return 'empty';
+  }
+  if (params.filteredProductsCount === 0) {
+    return 'filtered_empty';
+  }
+  return 'list';
+}
+

@@ -81,3 +81,16 @@ test('GUEST WebSocket clients only receive public catalog/maintenance events and
   assert.equal(canWsClientReceiveEvent(customerCtx, 'notification:created', {}, { userIds: [42] }), true);
   assert.equal(canWsClientReceiveEvent(customerCtx, 'notification:created', {}, { userIds: [99] }), false);
 });
+
+test('Multi-store driver location broadcasts reach every active store merchant without leaking to others', () => {
+  const merchantStoreA = { userId: 10, roleCode: 'MERCHANT', storeIds: [53], driverId: null };
+  const merchantStoreB = { userId: 11, roleCode: 'MERCHANT', storeIds: [97], driverId: null };
+  const merchantStoreC = { userId: 12, roleCode: 'MERCHANT', storeIds: [102], driverId: null };
+  const driverCtx = { userId: 20, roleCode: 'DRIVER', storeIds: [], driverId: 7 };
+
+  const scope = { driverId: 7, storeId: 53, storeIds: [53, 97], userIds: [30] };
+  assert.equal(canWsClientReceiveEvent(merchantStoreA, 'driver:location_updated', { driverId: 7 }, scope), true);
+  assert.equal(canWsClientReceiveEvent(merchantStoreB, 'driver:location_updated', { driverId: 7 }, scope), true);
+  assert.equal(canWsClientReceiveEvent(merchantStoreC, 'driver:location_updated', { driverId: 7 }, scope), false);
+  assert.equal(canWsClientReceiveEvent(driverCtx, 'driver:location_updated', { driverId: 7 }, scope), true);
+});

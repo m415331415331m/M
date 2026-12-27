@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractPhoneDigitsVariants, isValidPhoneInput, normalizeDigits, normalizePhone } from './identity.ts';
+import {
+  extractPhoneDigitsVariants,
+  isDuplicateStoreNameInCity,
+  isValidPhoneInput,
+  normalizeDigits,
+  normalizeEntityName,
+  normalizePhone,
+} from './identity.ts';
 
 test('normalizeDigits converts Arabic-Indic and Persian digits', () => {
   assert.equal(normalizeDigits('٠٧٧١٥٤٠٧٢٧'), '0771540727');
@@ -34,4 +41,13 @@ test('extractPhoneDigitsVariants produces consistent lookup variants across form
   assert.ok(v1.variants.includes('+967771540727'));
   assert.ok(v1.variants.includes('0771540727'));
   assert.ok(v1.variants.includes('967771540727'));
+});
+
+test('isDuplicateStoreNameInCity catches duplicate Arabic/English store names in same city', () => {
+  assert.equal(normalizeEntityName('مطعم هَرْفِي '), 'مطعم هرفي');
+  const existing = [{ nameAr: 'هرفي', nameEn: 'Harfe', city: 'صنعاء' }];
+  assert.equal(isDuplicateStoreNameInCity('هرفي', 'Herfe', 'صنعاء', existing), true);
+  assert.equal(isDuplicateStoreNameInCity('هرفي جديد', 'Harfe', 'صنعاء', existing), true);
+  // Same brand in another city is allowed (branch in Aden)
+  assert.equal(isDuplicateStoreNameInCity('هرفي', 'Harfe', 'عدن', existing), false);
 });

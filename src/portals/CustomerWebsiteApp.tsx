@@ -541,8 +541,9 @@ export function CustomerWebsiteApp() {
       setProfileForm({ fullName: session.user.fullName, phone: session.user.phone || '', avatarUrl: session.user.avatarUrl || '' });
       setOtpPhone(session.user.phone || '');
       setAddresses(session.addresses ?? []);
-      if (session.addresses?.length && !selectedAddressId) {
-        setSelectedAddressId(session.addresses[0].id);
+      if (session.addresses?.length) {
+        const firstAddrId = session.addresses[0].id;
+        setSelectedAddressId((prev) => prev || firstAddrId);
       }
 
       const [ordRes, favRes, notifRes, walletRes, sessRes, ticketRes] = await Promise.all([
@@ -574,7 +575,7 @@ export function CustomerWebsiteApp() {
     } catch {
       resetCustomerSessionState();
     }
-  }, [selectedAddressId, resetCustomerSessionState]);
+  }, [resetCustomerSessionState]);
 
   const loadMarketplace = useCallback(async (forceFresh = true) => {
     if (storesCountRef.current === 0) {
@@ -3113,10 +3114,15 @@ export function CustomerWebsiteApp() {
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiRequest(`/api/customer/orders/${orderDetail.order.id}/cancel`, { method: 'POST' });
-                            await loadOrderDetail(orderDetail.order.id);
+                            try {
+                              await apiRequest(`/api/customer/orders/${orderDetail.order.id}/cancel`, { method: 'POST' });
+                              setBannerSuccess(t('تم إلغاء الطلب بنجاح', 'Order cancelled successfully'));
+                              await loadOrderDetail(orderDetail.order.id);
+                            } catch (err) {
+                              setBannerError((err as Error).message);
+                            }
                           }}
-                          className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 text-xs font-semibold cursor-pointer"
                         >
                           {t('إلغاء الطلب', 'Cancel Order')}
                         </button>
@@ -3126,12 +3132,12 @@ export function CustomerWebsiteApp() {
 
                   {/* Delivery OTP Handover Code */}
                   {orderDetail.order.deliveryOtpCode && orderDetail.order.status !== 'DELIVERED' && orderDetail.order.status !== 'CANCELLED' && (
-                    <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between">
+                    <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/60 flex items-center justify-between">
                       <div>
-                        <div className="text-xs font-bold text-amber-950">{t('رمز تأكيد التسليم للمندوب', 'Delivery Verification OTP')}</div>
-                        <div className="text-[11px] text-amber-800">{t('أعطِ هذا الرمز للمندوب عند استلام الطلب فقط.', 'Share this code with your courier only upon handover.')}</div>
+                        <div className="text-xs font-bold text-amber-950 dark:text-amber-200">{t('رمز تأكيد التسليم للمندوب', 'Delivery Verification OTP')}</div>
+                        <div className="text-[11px] text-amber-800 dark:text-amber-300">{t('أعطِ هذا الرمز للمندوب عند استلام الطلب فقط.', 'Share this code with your courier only upon handover.')}</div>
                       </div>
-                      <span className="font-mono text-2xl font-bold tracking-widest text-[#0D0E11]">
+                      <span className="font-mono text-2xl font-bold tracking-widest text-[#0D0E11] dark:text-[#FAF9F7]">
                         {orderDetail.order.deliveryOtpCode}
                       </span>
                     </div>
@@ -3393,11 +3399,15 @@ export function CustomerWebsiteApp() {
                         key={qr.en}
                         type="button"
                         onClick={async () => {
-                          await apiRequest(`/api/orders/${orderDetail.order.id}/messages`, {
-                            method: 'POST',
-                            body: { message: isAr ? qr.ar : qr.en },
-                          });
-                          await loadOrderDetail(orderDetail.order.id);
+                          try {
+                            await apiRequest(`/api/orders/${orderDetail.order.id}/messages`, {
+                              method: 'POST',
+                              body: { message: isAr ? qr.ar : qr.en },
+                            });
+                            await loadOrderDetail(orderDetail.order.id);
+                          } catch (err) {
+                            setBannerError((err as Error).message);
+                          }
                         }}
                         className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-[#14171F] border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-[#D4AF37] cursor-pointer"
                       >
@@ -3421,12 +3431,16 @@ export function CustomerWebsiteApp() {
                     onSubmit={async (e) => {
                       e.preventDefault();
                       if (!chatInput.trim()) return;
-                      await apiRequest(`/api/orders/${orderDetail.order.id}/messages`, {
-                        method: 'POST',
-                        body: { message: chatInput.trim() },
-                      });
-                      setChatInput('');
-                      await loadOrderDetail(orderDetail.order.id);
+                      try {
+                        await apiRequest(`/api/orders/${orderDetail.order.id}/messages`, {
+                          method: 'POST',
+                          body: { message: chatInput.trim() },
+                        });
+                        setChatInput('');
+                        await loadOrderDetail(orderDetail.order.id);
+                      } catch (err) {
+                        setBannerError((err as Error).message);
+                      }
                     }}
                     className="flex gap-2"
                   >
@@ -3447,11 +3461,16 @@ export function CustomerWebsiteApp() {
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      await apiRequest(`/api/customer/orders/${orderDetail.order.id}/review`, {
-                        method: 'POST',
-                        body: reviewForm,
-                      });
-                      await loadOrderDetail(orderDetail.order.id);
+                      try {
+                        await apiRequest(`/api/customer/orders/${orderDetail.order.id}/review`, {
+                          method: 'POST',
+                          body: reviewForm,
+                        });
+                        setBannerSuccess(t('شكراً لك، تم حفظ تقييمك بنجاح.', 'Thank you, review submitted.'));
+                        await loadOrderDetail(orderDetail.order.id);
+                      } catch (err) {
+                        setBannerError((err as Error).message);
+                      }
                     }}
                     className="p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-4"
                   >
@@ -3673,11 +3692,16 @@ export function CustomerWebsiteApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                const res = await apiRequest<{ messageAr: string; messageEn: string }>('/api/auth/forgot-password', {
-                  method: 'POST',
-                  body: { email: resetForm.email },
-                });
-                setResetRequestedMsg(isAr ? res.messageAr : res.messageEn);
+                try {
+                  setBannerError('');
+                  const res = await apiRequest<{ messageAr: string; messageEn: string }>('/api/auth/forgot-password', {
+                    method: 'POST',
+                    body: { email: resetForm.email },
+                  });
+                  setResetRequestedMsg(isAr ? res.messageAr : res.messageEn);
+                } catch (err) {
+                  setBannerError((err as Error).message);
+                }
               }}
               className="space-y-3"
             >
@@ -3697,11 +3721,16 @@ export function CustomerWebsiteApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/auth/reset-password', { method: 'POST', body: resetForm });
-                setBannerSuccess(t('تم تحديث كلمة المرور، يمكنك تسجيل الدخول الآن.', 'Password updated. You can sign in now.'));
-                navigate('/login', 'login');
+                try {
+                  setBannerError('');
+                  await apiRequest('/api/auth/reset-password', { method: 'POST', body: resetForm });
+                  setBannerSuccess(t('تم تحديث كلمة المرور، يمكنك تسجيل الدخول الآن.', 'Password updated. You can sign in now.'));
+                  navigate('/login', 'login');
+                } catch (err) {
+                  setBannerError((err as Error).message);
+                }
               }}
-              className="space-y-3 pt-4 border-t border-stone-200"
+              className="space-y-3 pt-4 border-t border-stone-200 dark:border-stone-700"
             >
               <input
                 required
@@ -3896,8 +3925,12 @@ export function CustomerWebsiteApp() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiRequest(`/api/customer/addresses/${addr.id}`, { method: 'DELETE' });
-                          await loadSession();
+                          try {
+                            await apiRequest(`/api/customer/addresses/${addr.id}`, { method: 'DELETE' });
+                            await loadSession();
+                          } catch (err) {
+                            setBannerError((err as Error).message);
+                          }
                         }}
                         aria-label="Delete address"
                         className="text-red-600 p-1 cursor-pointer"
@@ -3908,7 +3941,7 @@ export function CustomerWebsiteApp() {
                   ))}
                 </div>
 
-                <form onSubmit={handleSaveAddress} className="space-y-2 pt-2 border-t border-stone-100">
+                <form onSubmit={handleSaveAddress} className="space-y-2 pt-2 border-t border-stone-100 dark:border-stone-800">
                   <input
                     required
                     value={inlineAddress.label}
@@ -3967,21 +4000,21 @@ export function CustomerWebsiteApp() {
                   </div>
                   <div className="flex gap-4 text-end">
                     <div>
-                      <div className="text-[11px] text-stone-500">{t('الرصيد', 'Balance')}</div>
-                      <div className="font-mono font-bold text-lg text-[#0D0E11]">{formatMoney(wallet?.balance ?? 0, wallet?.currencyCode)}</div>
+                      <div className="text-[11px] text-stone-500 dark:text-stone-400">{t('الرصيد', 'Balance')}</div>
+                      <div className="font-mono font-bold text-lg text-[#0D0E11] dark:text-[#FAF9F7]">{formatMoney(wallet?.balance ?? 0, wallet?.currencyCode)}</div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-stone-500">{t('النقاط', 'Points')}</div>
+                      <div className="text-[11px] text-stone-500 dark:text-stone-400">{t('النقاط', 'Points')}</div>
                       <div className="font-mono font-bold text-lg text-[#C59B27]">{loyaltyPoints}</div>
                     </div>
                   </div>
                 </div>
                 {walletTxs.length > 0 && (
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto pt-2 border-t border-stone-100">
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pt-2 border-t border-stone-100 dark:border-stone-800">
                     {walletTxs.map((tx) => (
                       <div key={tx.id} className="flex justify-between text-xs py-1">
-                        <span className="text-stone-700">{tx.note}</span>
-                        <span className={`font-mono font-semibold ${tx.type === 'DEBIT' ? 'text-red-600' : 'text-emerald-700'}`}>
+                        <span className="text-stone-700 dark:text-stone-300">{tx.note}</span>
+                        <span className={`font-mono font-semibold ${tx.type === 'DEBIT' ? 'text-red-600' : 'text-emerald-700 dark:text-emerald-400'}`}>
                           {tx.type === 'DEBIT' ? '-' : '+'}{formatMoney(tx.amount)}
                         </span>
                       </div>
@@ -3998,8 +4031,12 @@ export function CustomerWebsiteApp() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest('/api/notifications/read-all', { method: 'POST' });
-                        await loadSession();
+                        try {
+                          await apiRequest('/api/notifications/read-all', { method: 'POST' });
+                          await loadSession();
+                        } catch (err) {
+                          setBannerError((err as Error).message);
+                        }
                       }}
                       className="text-xs font-bold text-[#B8860B] dark:text-[#E6C65A] hover:underline cursor-pointer"
                     >
@@ -4028,8 +4065,12 @@ export function CustomerWebsiteApp() {
                           <button
                             type="button"
                             onClick={async () => {
-                              await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' });
-                              await loadSession();
+                              try {
+                                await apiRequest(`/api/notifications/${n.id}/read`, { method: 'POST' });
+                                await loadSession();
+                              } catch (err) {
+                                setBannerError((err as Error).message);
+                              }
                             }}
                             className="text-[11px] text-[#C59B27] font-bold shrink-0 cursor-pointer"
                           >
@@ -4050,21 +4091,25 @@ export function CustomerWebsiteApp() {
                 </div>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {userSessions.map((s) => (
-                    <div key={s.id} className="p-2.5 rounded-lg border border-stone-200 flex items-center justify-between text-xs">
+                    <div key={s.id} className="p-2.5 rounded-lg border border-stone-200 dark:border-stone-700 flex items-center justify-between text-xs">
                       <div>
                         <div className="font-semibold">
                           {s.portal} {s.tokenJti === currentJti ? `(${t('الحالية', 'Current')})` : ''}
                         </div>
-                        <div className="text-stone-500 font-mono">{s.ipAddress} · {new Date(s.createdAt).toLocaleDateString()}</div>
+                        <div className="text-stone-500 dark:text-stone-400 font-mono">{s.ipAddress} · {new Date(s.createdAt).toLocaleDateString()}</div>
                       </div>
                       {!s.revokedAt ? (
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiRequest(`/api/auth/sessions/${s.id}/revoke`, { method: 'POST' });
-                            await loadSession();
+                            try {
+                              await apiRequest(`/api/auth/sessions/${s.id}/revoke`, { method: 'POST' });
+                              await loadSession();
+                            } catch (err) {
+                              setBannerError((err as Error).message);
+                            }
                           }}
-                          className="px-2.5 py-1 rounded border border-red-200 text-red-700 text-[11px] font-semibold cursor-pointer"
+                          className="px-2.5 py-1 rounded border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 text-[11px] font-semibold cursor-pointer"
                         >
                           {t('إنهاء', 'Revoke')}
                         </button>
@@ -4080,7 +4125,7 @@ export function CustomerWebsiteApp() {
               <div className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 flex items-center justify-between">
                 <div>
                   <div className="font-bold text-sm">{t('هل تحتاج مساعدة في طلبك؟', 'Need help with an order?')}</div>
-                  <div className="text-xs text-stone-500">{t('افتح تذكرة دعم وتابع ردود الإدارة مباشرة.', 'Open a ticket and view admin responses.')}</div>
+                  <div className="text-xs text-stone-500 dark:text-stone-400">{t('افتح تذكرة دعم وتابع ردود الإدارة مباشرة.', 'Open a ticket and view admin responses.')}</div>
                 </div>
                 <button
                   type="button"
@@ -4115,17 +4160,22 @@ export function CustomerWebsiteApp() {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await apiRequest('/api/support/tickets', {
-                      method: 'POST',
-                      body: {
-                        subject: supportForm.subject,
-                        message: supportForm.message,
-                        orderId: supportForm.orderId ? Number(supportForm.orderId) : undefined,
-                      },
-                    });
-                    setSupportForm({ subject: '', message: '', orderId: '' });
-                    await loadSession();
-                    setBannerSuccess(t('تم إرسال التذكرة بنجاح', 'Ticket submitted'));
+                    try {
+                      setBannerError('');
+                      await apiRequest('/api/support/tickets', {
+                        method: 'POST',
+                        body: {
+                          subject: supportForm.subject,
+                          message: supportForm.message,
+                          orderId: supportForm.orderId ? Number(supportForm.orderId) : undefined,
+                        },
+                      });
+                      setSupportForm({ subject: '', message: '', orderId: '' });
+                      await loadSession();
+                      setBannerSuccess(t('تم إرسال التذكرة بنجاح', 'Ticket submitted'));
+                    } catch (err) {
+                      setBannerError((err as Error).message);
+                    }
                   }}
                   className="lg:col-span-5 p-6 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3 h-fit"
                 >
@@ -4171,12 +4221,12 @@ export function CustomerWebsiteApp() {
                     tickets.map((tk) => (
                       <div key={tk.id} className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold text-sm text-[#0D0E11]">{tk.subject}</span>
-                          <span className="px-2 py-0.5 rounded bg-stone-100 font-mono">{tk.status}</span>
+                          <span className="font-bold text-sm text-[#0D0E11] dark:text-[#FAF9F7]">{tk.subject}</span>
+                          <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-[#14171F] dark:text-stone-300 font-mono">{tk.status}</span>
                         </div>
                         <p className="text-xs text-stone-600 dark:text-stone-300">{tk.message}</p>
                         {tk.adminReply && (
-                          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs">
+                          <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs text-stone-800 dark:text-amber-100">
                             <strong>{t('رد الإدارة:', 'Admin Reply:')}</strong> {tk.adminReply}
                           </div>
                         )}
@@ -4199,7 +4249,7 @@ export function CustomerWebsiteApp() {
               { qAr: 'ماذا أفعل برمز التأكيد OTP؟', qEn: 'How do I use the handover OTP?', aAr: 'يُظهر الخادم رمز تسليم من 4 أرقام في صفحة تتبع الطلب، يطلبه المندوب لإتمام التسليم وتوثيقه.', aEn: 'A 4-digit handover OTP appears on your live order page to verify delivery completion.' },
             ].map((item) => (
               <div key={item.qEn} className="p-5 bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 space-y-1.5">
-                <h2 className="font-bold text-sm text-[#0D0E11]">{isAr ? item.qAr : item.qEn}</h2>
+                <h2 className="font-bold text-sm text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? item.qAr : item.qEn}</h2>
                 <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? item.aAr : item.aEn}</p>
               </div>
             ))}
@@ -4208,9 +4258,9 @@ export function CustomerWebsiteApp() {
 
         {view === 'contact' && (
           <div className="max-w-xl mx-auto space-y-6">
-            <div className="p-6 bg-amber-50 rounded-2xl border border-amber-200 space-y-3 text-stone-800 shadow-sm">
-              <h2 className="text-lg font-bold text-stone-900">{t('فريق الدعم والاتصال الرسمي', 'Official Support & Contact Team')}</h2>
-              <p className="text-xs text-stone-700 leading-relaxed font-semibold">
+            <div className="p-6 bg-amber-50 dark:bg-amber-950/35 rounded-2xl border border-amber-200 dark:border-amber-700/60 space-y-3 text-stone-800 dark:text-amber-100 shadow-sm">
+              <h2 className="text-lg font-bold text-stone-900 dark:text-amber-200">{t('فريق الدعم والاتصال الرسمي', 'Official Support & Contact Team')}</h2>
+              <p className="text-xs text-stone-700 dark:text-amber-200/90 leading-relaxed font-semibold">
                 {t(
                   'أُنشئ ونُوّط بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري.',
                   'Built & engineered by Maamari Tech Software Solutions for Eng. Mahmoud Al-Maamari.'
@@ -4242,9 +4292,14 @@ export function CustomerWebsiteApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/public/contact', { method: 'POST', body: { ...contactForm, category: 'CONTACT' } });
-                setContactForm({ contactName: '', contactEmail: '', subject: '', message: '' });
-                setBannerSuccess(t('تم تسجيل رسالتك في نظام التذاكر المركزي بنجاح.', 'Your message has been logged in our ticket desk.'));
+                try {
+                  setBannerError('');
+                  await apiRequest('/api/public/contact', { method: 'POST', body: { ...contactForm, category: 'CONTACT' } });
+                  setContactForm({ contactName: '', contactEmail: '', subject: '', message: '' });
+                  setBannerSuccess(t('تم تسجيل رسالتك في نظام التذاكر المركزي بنجاح.', 'Your message has been logged in our ticket desk.'));
+                } catch (err) {
+                  setBannerError((err as Error).message);
+                }
               }}
               className="p-6 bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4"
             >

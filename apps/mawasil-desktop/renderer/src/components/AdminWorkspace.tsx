@@ -105,6 +105,12 @@ export function AdminWorkspace({
   const [crModalCatalogLoading, setCrModalCatalogLoading] = useState(false);
   const [crModalCatalogError, setCrModalCatalogError] = useState('');
   const [previewDoc, setPreviewDoc] = useState<Record<string, any> | null>(null);
+  const [previewImgFailed, setPreviewImgFailed] = useState(false);
+  const [remediatingCatalog, setRemediatingCatalog] = useState(false);
+
+  useEffect(() => {
+    setPreviewImgFailed(false);
+  }, [previewDoc]);
 
   useEffect(() => {
     const firstStoreId = crModalMerchant?.stores?.[0]?.id;
@@ -611,9 +617,13 @@ export function AdminWorkspace({
                           <button
                             type="button"
                             onClick={async () => {
-                              await apiCall(`/api/admin/users/${cu.userId}`, 'PATCH', { isActive: false });
-                              onStatus(t('تم إيقاف العميل وفصل جلسته فوراً', 'Customer suspended and disconnected'));
-                              await loadAdmin();
+                              try {
+                                await apiCall(`/api/admin/users/${cu.userId}`, 'PATCH', { isActive: false });
+                                onStatus(t('تم إيقاف العميل وفصل جلسته فوراً', 'Customer suspended and disconnected'));
+                                await loadAdmin();
+                              } catch (err) {
+                                onError((err as Error).message);
+                              }
                             }}
                             style={{ padding: '4px 8px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
                           >
@@ -729,9 +739,13 @@ export function AdminWorkspace({
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiCall(`/api/admin/orders/${ord.id}/reassign`, 'POST', {});
-                        onStatus(t(`تم تشغيل إعادة التوجيه للطلب ${ord.orderNumber}`, `Re-dispatched ${ord.orderNumber}`));
-                        await loadAdmin();
+                        try {
+                          await apiCall(`/api/admin/orders/${ord.id}/reassign`, 'POST', {});
+                          onStatus(t(`تم تشغيل إعادة التوجيه للطلب ${ord.orderNumber}`, `Re-dispatched ${ord.orderNumber}`));
+                          await loadAdmin();
+                        } catch (err) {
+                          onError((err as Error).message);
+                        }
                       }}
                       style={{ padding: '7px 12px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
                     >
@@ -741,12 +755,16 @@ export function AdminWorkspace({
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiCall(`/api/admin/orders/${ord.id}/override-status`, 'POST', {
-                            status: 'CANCELLED',
-                            reason: 'Cancelled via WESAL Desktop Operations Console',
-                          });
-                          onStatus(t(`تم إلغاء الطلب ${ord.orderNumber}`, `Cancelled ${ord.orderNumber}`));
-                          await loadAdmin();
+                          try {
+                            await apiCall(`/api/admin/orders/${ord.id}/override-status`, 'POST', {
+                              status: 'CANCELLED',
+                              reason: 'Cancelled via WESAL Desktop Operations Console',
+                            });
+                            onStatus(t(`تم إلغاء الطلب ${ord.orderNumber}`, `Cancelled ${ord.orderNumber}`));
+                            await loadAdmin();
+                          } catch (err) {
+                            onError((err as Error).message);
+                          }
                         }}
                         style={{ padding: '7px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}
                       >
@@ -769,7 +787,44 @@ export function AdminWorkspace({
           <div style={{ display: 'grid', gap: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <h3 style={{ margin: 0 }}>{t('اعتماد المتاجر والمطاعم', 'Merchant & Restaurant Approvals')}</h3>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={remediatingCatalog}
+                  onClick={async () => {
+                    setRemediatingCatalog(true);
+                    try {
+                      const res = await apiCall<{ storesChecked: number; remediatedCount: number }>(
+                        '/api/admin/catalog/remediate',
+                        'POST',
+                        {},
+                      );
+                      onStatus(
+                        t(
+                          `تم فحص ${res.storesChecked} متجر وإصلاح ${res.remediatedCount} حالة تلقائياً`,
+                          `Checked ${res.storesChecked} stores, remediated ${res.remediatedCount}`,
+                        ),
+                      );
+                      await loadAdmin();
+                    } catch (err) {
+                      onError((err as Error).message);
+                    } finally {
+                      setRemediatingCatalog(false);
+                    }
+                  }}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    border: `1px solid ${theme.accent}`,
+                    background: theme.surfaceAlt,
+                    color: theme.accent,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {remediatingCatalog ? t('جاري الفحص...', 'Checking...') : t('فحص وإصلاح الكتالوج', 'Verify & Fix Catalogs')}
+                </button>
                 {[
                   { id: 'PENDING' as const, ar: `معلقة (${pendingM.length})`, en: `Pending (${pendingM.length})` },
                   { id: 'APPROVED' as const, ar: `معتمدة (${approvedM.length})`, en: `Approved (${approvedM.length})` },
@@ -1038,13 +1093,17 @@ export function AdminWorkspace({
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await apiCall('/api/admin/wallets/credit', 'POST', {
-                    userId: Number(walletAdjust.userId),
-                    amount: Number(walletAdjust.amount),
-                    note: walletAdjust.note,
-                  });
-                  setWalletAdjust({ userId: '', amount: '', note: '' });
-                  onStatus(t('تم تحديث رصيد المحفظة', 'Wallet updated'));
+                  try {
+                    await apiCall('/api/admin/wallets/credit', 'POST', {
+                      userId: Number(walletAdjust.userId),
+                      amount: Number(walletAdjust.amount),
+                      note: walletAdjust.note,
+                    });
+                    setWalletAdjust({ userId: '', amount: '', note: '' });
+                    onStatus(t('تم تحديث رصيد المحفظة', 'Wallet updated'));
+                  } catch (err) {
+                    onError((err as Error).message);
+                  }
                 }}
                 style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
               >
@@ -1071,9 +1130,13 @@ export function AdminWorkspace({
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiCall(`/api/admin/users/${c.userId}`, 'PATCH', { isActive: !isActive });
-                        onStatus(isActive ? t('تم إيقاف العميل وفصل جلسته فوراً', 'Customer suspended and disconnected') : t('تم تفعيل العميل', 'Customer activated'));
-                        await loadAdmin();
+                        try {
+                          await apiCall(`/api/admin/users/${c.userId}`, 'PATCH', { isActive: !isActive });
+                          onStatus(isActive ? t('تم إيقاف العميل وفصل جلسته فوراً', 'Customer suspended and disconnected') : t('تم تفعيل العميل', 'Customer activated'));
+                          await loadAdmin();
+                        } catch (err) {
+                          onError((err as Error).message);
+                        }
                       }}
                       style={{ padding: '5px 10px', background: isActive ? '#7F1D1D' : '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
                     >
@@ -1130,8 +1193,12 @@ export function AdminWorkspace({
                   <button
                     type="button"
                     onClick={async () => {
-                      await apiCall(`/api/admin/users/${u.id}`, 'PATCH', { isActive: !u.isActive });
-                      await loadAdmin();
+                      try {
+                        await apiCall(`/api/admin/users/${u.id}`, 'PATCH', { isActive: !u.isActive });
+                        await loadAdmin();
+                      } catch (err) {
+                        onError((err as Error).message);
+                      }
                     }}
                     style={{ padding: '5px 10px', background: u.isActive ? '#7F1D1D' : '#15803D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
                   >
@@ -1148,16 +1215,20 @@ export function AdminWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/admin/coupons', 'POST', {
-                  code: couponForm.code,
-                  discountType: couponForm.discountType,
-                  discountValue: Number(couponForm.discountValue),
-                  minOrderAmount: Number(couponForm.minOrderAmount),
-                  maxDiscount: Number(couponForm.maxDiscount),
-                });
-                setCouponForm({ code: '', discountType: 'PERCENT', discountValue: '15', minOrderAmount: '2000', maxDiscount: '5000' });
-                await loadAdmin();
-                onStatus(t('تم إنشاء كوبون المنصة', 'Platform coupon created'));
+                try {
+                  await apiCall('/api/admin/coupons', 'POST', {
+                    code: couponForm.code,
+                    discountType: couponForm.discountType,
+                    discountValue: Number(couponForm.discountValue),
+                    minOrderAmount: Number(couponForm.minOrderAmount),
+                    maxDiscount: Number(couponForm.maxDiscount),
+                  });
+                  setCouponForm({ code: '', discountType: 'PERCENT', discountValue: '15', minOrderAmount: '2000', maxDiscount: '5000' });
+                  await loadAdmin();
+                  onStatus(t('تم إنشاء كوبون المنصة', 'Platform coupon created'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
@@ -1199,9 +1270,13 @@ export function AdminWorkspace({
                     onClick={async () => {
                       const reply = ticketReplyMap[tk.id]?.trim();
                       if (!reply) return;
-                      await apiCall(`/api/admin/tickets/${tk.id}/reply`, 'POST', { reply, status: 'RESOLVED' });
-                      setTicketReplyMap({ ...ticketReplyMap, [tk.id]: '' });
-                      await loadAdmin();
+                      try {
+                        await apiCall(`/api/admin/tickets/${tk.id}/reply`, 'POST', { reply, status: 'RESOLVED' });
+                        setTicketReplyMap({ ...ticketReplyMap, [tk.id]: '' });
+                        await loadAdmin();
+                      } catch (err) {
+                        onError((err as Error).message);
+                      }
                     }}
                     style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
                   >
@@ -1224,16 +1299,20 @@ export function AdminWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/admin/finance/settlements', 'POST', {
-                  entityType: settlementForm.entityType,
-                  entityId: Number(settlementForm.entityId),
-                  grossAmount: Number(settlementForm.grossAmount),
-                  commissionAmount: Number(settlementForm.commissionAmount),
-                  netPayout: Number(settlementForm.netPayout),
-                });
-                setSettlementForm({ entityType: 'MERCHANT', entityId: '', grossAmount: '', commissionAmount: '0', netPayout: '' });
-                await loadAdmin();
-                onStatus(t('تم تسجيل التسوية المالية', 'Settlement recorded'));
+                try {
+                  await apiCall('/api/admin/finance/settlements', 'POST', {
+                    entityType: settlementForm.entityType,
+                    entityId: Number(settlementForm.entityId),
+                    grossAmount: Number(settlementForm.grossAmount),
+                    commissionAmount: Number(settlementForm.commissionAmount),
+                    netPayout: Number(settlementForm.netPayout),
+                  });
+                  setSettlementForm({ entityType: 'MERCHANT', entityId: '', grossAmount: '', commissionAmount: '0', netPayout: '' });
+                  await loadAdmin();
+                  onStatus(t('تم تسجيل التسوية المالية', 'Settlement recorded'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
@@ -1298,9 +1377,13 @@ export function AdminWorkspace({
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiCall(`/api/admin/finance/settlements/${s.id}`, 'PATCH', { status: 'PAID' });
-                                await loadAdmin();
-                                onStatus(t(`تم اعتماد وصرف التسوية #${s.id}`, `Settlement #${s.id} paid`));
+                                try {
+                                  await apiCall(`/api/admin/finance/settlements/${s.id}`, 'PATCH', { status: 'PAID' });
+                                  await loadAdmin();
+                                  onStatus(t(`تم اعتماد وصرف التسوية #${s.id}`, `Settlement #${s.id} paid`));
+                                } catch (err) {
+                                  onError((err as Error).message);
+                                }
                               }}
                               style={{ padding: '5px 10px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 11 }}
                             >
@@ -1309,9 +1392,13 @@ export function AdminWorkspace({
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiCall(`/api/admin/finance/settlements/${s.id}`, 'PATCH', { status: 'REJECTED' });
-                                await loadAdmin();
-                                onStatus(t(`تم رفض التسوية #${s.id}`, `Settlement #${s.id} rejected`));
+                                try {
+                                  await apiCall(`/api/admin/finance/settlements/${s.id}`, 'PATCH', { status: 'REJECTED' });
+                                  await loadAdmin();
+                                  onStatus(t(`تم رفض التسوية #${s.id}`, `Settlement #${s.id} rejected`));
+                                } catch (err) {
+                                  onError((err as Error).message);
+                                }
                               }}
                               style={{ padding: '5px 10px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 11 }}
                             >
@@ -1329,14 +1416,18 @@ export function AdminWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/admin/finance/refunds', 'POST', {
-                  orderId: Number(refundForm.orderId),
-                  amount: Number(refundForm.amount),
-                  reason: refundForm.reason,
-                });
-                setRefundForm({ orderId: '', amount: '', reason: '' });
-                await loadAdmin();
-                onStatus(t('تم تنفيذ الاسترداد المالي', 'Refund processed'));
+                try {
+                  await apiCall('/api/admin/finance/refunds', 'POST', {
+                    orderId: Number(refundForm.orderId),
+                    amount: Number(refundForm.amount),
+                    reason: refundForm.reason,
+                  });
+                  setRefundForm({ orderId: '', amount: '', reason: '' });
+                  await loadAdmin();
+                  onStatus(t('تم تنفيذ الاسترداد المالي', 'Refund processed'));
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
@@ -1355,17 +1446,21 @@ export function AdminWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiCall('/api/admin/zones', 'POST', {
-                  ...zoneForm,
-                  currencyCode: currency,
-                  centerLat: defaultLat,
-                  centerLng: defaultLng,
-                  baseFee: Number(zoneForm.baseFee),
-                  perKmFee: Number(zoneForm.perKmFee),
-                  radiusKm: Number(zoneForm.radiusKm),
-                });
-                setZoneForm({ nameAr: '', nameEn: '', city: defaultCity, baseFee: '1000', perKmFee: '300', radiusKm: '18' });
-                await loadAdmin();
+                try {
+                  await apiCall('/api/admin/zones', 'POST', {
+                    ...zoneForm,
+                    currencyCode: currency,
+                    centerLat: defaultLat,
+                    centerLng: defaultLng,
+                    baseFee: Number(zoneForm.baseFee),
+                    perKmFee: Number(zoneForm.perKmFee),
+                    radiusKm: Number(zoneForm.radiusKm),
+                  });
+                  setZoneForm({ nameAr: '', nameEn: '', city: defaultCity, baseFee: '1000', perKmFee: '300', radiusKm: '18' });
+                  await loadAdmin();
+                } catch (err) {
+                  onError((err as Error).message);
+                }
               }}
               style={{ ...cardStyle, display: 'flex', gap: 8, flexWrap: 'wrap' }}
             >
@@ -1379,7 +1474,20 @@ export function AdminWorkspace({
             {dashboard.zones.map((z: Record<string, any>) => (
               <div key={z.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div><strong>{isAr ? z.nameAr : z.nameEn}</strong> — {z.city} · {z.radiusKm} km · {formatMoneyDesktop(z.baseFee, lang, z.currencyCode || currency)}</div>
-                <button type="button" onClick={async () => { await apiCall(`/api/admin/zones/${z.id}`, 'DELETE'); await loadAdmin(); }} style={{ padding: '5px 10px', background: '#7F1D1D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}>{t('حذف', 'Delete')}</button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiCall(`/api/admin/zones/${z.id}`, 'DELETE');
+                      await loadAdmin();
+                    } catch (err) {
+                      onError((err as Error).message);
+                    }
+                  }}
+                  style={{ padding: '5px 10px', background: '#7F1D1D', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 11 }}
+                >
+                  {t('حذف', 'Delete')}
+                </button>
               </div>
             ))}
           </div>
@@ -1389,21 +1497,25 @@ export function AdminWorkspace({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await apiCall('/api/admin/settings', 'PUT', {
-                deliveryDefaults: {
-                  defaultCity: settingsForm.defaultCity,
-                  currencyCode: settingsForm.currencyCode,
-                  baseDeliveryFee: Number(settingsForm.baseDeliveryFee),
-                  extraPerKmFee: Number(settingsForm.extraPerKmFee),
-                  defaultCommissionBps: Number(settingsForm.defaultCommissionBps),
-                },
-                companyProfile: {
-                  officialEmail: settingsForm.officialEmail,
-                  officialPhone: settingsForm.officialPhone,
-                  hqAddressAr: settingsForm.hqAddressAr,
-                },
-              });
-              onStatus(t('تم حفظ إعدادات المنصة المركزية', 'Platform settings updated'));
+              try {
+                await apiCall('/api/admin/settings', 'PUT', {
+                  deliveryDefaults: {
+                    defaultCity: settingsForm.defaultCity,
+                    currencyCode: settingsForm.currencyCode,
+                    baseDeliveryFee: Number(settingsForm.baseDeliveryFee),
+                    extraPerKmFee: Number(settingsForm.extraPerKmFee),
+                    defaultCommissionBps: Number(settingsForm.defaultCommissionBps),
+                  },
+                  companyProfile: {
+                    officialEmail: settingsForm.officialEmail,
+                    officialPhone: settingsForm.officialPhone,
+                    hqAddressAr: settingsForm.hqAddressAr,
+                  },
+                });
+                onStatus(t('تم حفظ إعدادات المنصة المركزية', 'Platform settings updated'));
+              } catch (err) {
+                onError((err as Error).message);
+              }
             }}
             style={{ ...cardStyle, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}
           >
@@ -1528,15 +1640,44 @@ export function AdminWorkspace({
             onClick={(e) => e.stopPropagation()}
             style={{ width: '100%', maxWidth: 760, maxHeight: '90vh', overflowY: 'auto', background: theme.surface, border: `1px solid ${theme.border}`, borderRadius: 14, padding: 20, display: 'grid', gap: 12 }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>{previewDoc.docType} — {previewDoc.entityNameAr || `${previewDoc.entityType} #${previewDoc.entityId}`} ({previewDoc.status})</strong>
-              <button type="button" onClick={() => setPreviewDoc(null)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: 18 }}>✕</button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div>
+                <strong>{previewDoc.docType} — {previewDoc.entityNameAr || `${previewDoc.entityType} #${previewDoc.entityId}`} ({previewDoc.status})</strong>
+                <div style={{ fontSize: 11, color: theme.textMuted }}>
+                  {previewDoc.ownerName || ''} {previewDoc.ownerEmail ? `· ${previewDoc.ownerEmail}` : ''} {previewDoc.crNumber ? `· CR/ID: ${previewDoc.crNumber}` : ''}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <a
+                  href={`${serverUrl}/api/documents/${previewDoc.id}/content?token=${encodeURIComponent(token)}`}
+                  download={`wesal-doc-${previewDoc.id}`}
+                  style={{ padding: '4px 10px', borderRadius: 6, border: `1px solid ${theme.border}`, fontSize: 11, color: theme.text, textDecoration: 'none' }}
+                >
+                  {t('تنزيل', 'Download')}
+                </a>
+                <button type="button" onClick={() => setPreviewDoc(null)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: 18 }}>✕</button>
+              </div>
             </div>
-            <iframe
-              title={`desktop-doc-${previewDoc.id}`}
-              src={`${serverUrl}/api/documents/${previewDoc.id}/content?token=${encodeURIComponent(token)}`}
-              style={{ width: '100%', height: 420, border: `1px solid ${theme.border}`, borderRadius: 8, background: '#fff' }}
-            />
+            {(() => {
+              const docUrl = `${serverUrl}/api/documents/${previewDoc.id}/content?token=${encodeURIComponent(token)}`;
+              const isPdf = String(previewDoc.mimeType || '').toLowerCase().includes('pdf') || String(previewDoc.fileUrl || '').toLowerCase().endsWith('.pdf');
+              return !isPdf && !previewImgFailed ? (
+                <div style={{ background: theme.bg, border: `1px solid ${theme.border}`, borderRadius: 8, padding: 8, display: 'flex', justifyContent: 'center' }}>
+                  <img
+                    src={docUrl}
+                    alt={`${previewDoc.docType} #${previewDoc.id}`}
+                    onError={() => setPreviewImgFailed(true)}
+                    style={{ maxWidth: '100%', maxHeight: 420, objectFit: 'contain', borderRadius: 6 }}
+                  />
+                </div>
+              ) : (
+                <iframe
+                  title={`desktop-doc-${previewDoc.id}`}
+                  src={docUrl}
+                  style={{ width: '100%', height: 420, border: `1px solid ${theme.border}`, borderRadius: 8, background: '#fff' }}
+                />
+              );
+            })()}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" onClick={() => void handleReviewDocument(previewDoc.id, 'REJECTED')} style={{ padding: '8px 14px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}>{t('رفض', 'Reject')}</button>
               <button type="button" onClick={() => void handleReviewDocument(previewDoc.id, 'NEEDS_INFO')} style={{ padding: '8px 14px', background: '#B45309', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}>{t('طلب استكمال', 'Needs Info')}</button>

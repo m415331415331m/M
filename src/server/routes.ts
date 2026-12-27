@@ -60,7 +60,13 @@ import {
 import { ensureSeeded } from './seed.ts';
 import { wsHub } from './wsHub.ts';
 import { calculateDistanceKm } from '../core/geo.ts';
-import { extractPhoneDigitsVariants, isValidPhoneInput, normalizeDigits, normalizePhone } from '../core/identity.ts';
+import {
+  extractPhoneDigitsVariants,
+  isDuplicateStoreNameInCity,
+  isValidPhoneInput,
+  normalizeDigits,
+  normalizePhone,
+} from '../core/identity.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
 import { groupMerchantDocuments } from '../core/verificationWorkflow.ts';
 import { resolveRuntimeEnvironment } from '../core/runtimeEnv.ts';
@@ -84,6 +90,12 @@ import { registerSysAdminRoutes } from './routesSysAdmin.ts';
 import { registerUploadsAndExtraAuthRoutes, canUserAccessOrder } from './routesUploadsAndAuthExtra.ts';
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
 import { registerInAppCallRoutes, type ResolvedCallParticipant } from './routesInAppCalls.ts';
+import {
+  inspectStoreDependencies,
+  remediateStoreCatalogIntegrity,
+  replaceEmptyStoreWithVerifiedCatalog,
+} from './catalogIntegrityService.ts';
+import { validateVerifiedStoreCatalogPayload } from '../core/catalogIntegrity.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
 import {
   dispatchDomainNotification,
@@ -542,6 +554,35 @@ export function createApiRouter() {
       }
     }
 
+    const defaults = await getPlatformDeliveryDefaults();
+
+    if (requestedRole === 'MERCHANT') {
+      const sNameAr = String(body.storeNameAr || fullName).trim();
+      const sNameEn = String(body.storeNameEn || sNameAr).trim();
+      const sCity = String(body.city || defaults.defaultCity).trim();
+      const crTrimmed = String(body.crNumber || '').trim();
+      if (crTrimmed) {
+        const [dupCr] = await db.select({ id: merchants.id }).from(merchants).where(eq(merchants.crNumber, crTrimmed)).limit(1);
+        if (dupCr) {
+          res.status(409).json({
+            error: 'Commercial registration number already registered',
+            errorAr: 'رقم السجل التجاري مسجل مسبقاً في المنظومة',
+          });
+          return;
+        }
+      }
+      const existingStores = await db
+        .select({ nameAr: stores.nameAr, nameEn: stores.nameEn, city: stores.city })
+        .from(stores);
+      if (isDuplicateStoreNameInCity(sNameAr, sNameEn, sCity, existingStores)) {
+        res.status(409).json({
+          error: 'A store with this name already exists in the selected city',
+          errorAr: 'يوجد متجر مسجل بنفس الاسم في هذه المدينة مسبقاً',
+        });
+        return;
+      }
+    }
+
     const [roleRow] = await db.select().from(roles).where(eq(roles.code, requestedRole)).limit(1);
     if (!roleRow) {
       res.status(500).json({ error: 'Role configuration missing' });
@@ -549,7 +590,6 @@ export function createApiRouter() {
     }
 
     const pwHash = await hashPassword(password);
-    const defaults = await getPlatformDeliveryDefaults();
 
     const createdResult = await db.transaction(async (tx) => {
       const [newUser] = await tx
@@ -1420,6 +1460,7 @@ export function createApiRouter() {
         .select({
           storeId: products.storeId,
           cnt: sql<number>`count(*)::int`,
+          availCnt: sql<number>`count(*) filter (where ${products.isAvailable} = true and ${products.stockQty} > 0)::int`,
         })
         .from(products)
         .groupBy(products.storeId),
@@ -1439,8 +1480,12 @@ export function createApiRouter() {
       if (row.storeId) activeCountMap.set(row.storeId, row.cnt);
     }
     const productCountMap = new Map<number, number>();
+    const availProductCountMap = new Map<number, number>();
     for (const row of productAgg) {
-      if (row.storeId) productCountMap.set(row.storeId, row.cnt);
+      if (row.storeId) {
+        productCountMap.set(row.storeId, row.cnt);
+        availProductCountMap.set(row.storeId, row.availCnt);
+      }
     }
 
     const storeIdsMatchingProduct = new Set<number>();
@@ -1469,12 +1514,14 @@ export function createApiRouter() {
       .map((r) => {
         const activeOrdersCount = activeCountMap.get(r.store.id) ?? 0;
         const productsCount = productCountMap.get(r.store.id) ?? 0;
+        const availableProductsCount = availProductCountMap.get(r.store.id) ?? 0;
         const busynessStatus = activeOrdersCount >= 8 ? 'PEAK' : activeOrdersCount >= 4 ? 'BUSY' : 'NORMAL';
         const estimatedTotalMins = Math.max(15, Number(r.store.prepTimeMins || 20) + 15 + activeOrdersCount * 3);
         return {
           ...r.store,
           isOpen: r.store.isOpen && r.merchantOpen && !r.store.isTemporarilyClosed,
           productsCount,
+          availableProductsCount,
           activeOrdersCount,
           busynessStatus,
           estimatedTotalMins,
@@ -1492,6 +1539,7 @@ export function createApiRouter() {
       .select({
         store: stores,
         merchantStatus: merchants.verificationStatus,
+        merchantOpen: merchants.isOpen,
       })
       .from(stores)
       .innerJoin(merchants, eq(stores.merchantId, merchants.id))
@@ -1524,7 +1572,10 @@ export function createApiRouter() {
       .limit(15);
 
     res.json({
-      store: found.store,
+      store: {
+        ...found.store,
+        isOpen: found.store.isOpen && found.merchantOpen && !found.store.isTemporarilyClosed,
+      },
       categories: storeCategories,
       products: storeProducts,
       reviews: storeReviews,
@@ -2670,8 +2721,12 @@ export function createApiRouter() {
       const resOrder = await tx
         .update(orders)
         .set({ status: 'CANCELLED', paymentStatus: nextPaymentStatus, updatedAt: new Date() })
-        .where(eq(orders.id, order.id))
+        .where(and(eq(orders.id, order.id), eq(orders.status, order.status)))
         .returning();
+
+      if (resOrder.length === 0) {
+        return resOrder;
+      }
 
       const cancelledItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
       for (const item of cancelledItems) {
@@ -2721,6 +2776,14 @@ export function createApiRouter() {
       return resOrder;
     });
 
+    if (!updated) {
+      res.status(409).json({
+        error: 'Order status changed concurrently; please refresh.',
+        errorAr: 'تغيّرت حالة الطلب لحظياً أثناء الإلغاء، يرجى تحديث الصفحة.',
+      });
+      return;
+    }
+
     const parties = await resolveOrderPartyRecipients(order);
     const cancelRecipients = [
       ...parties.merchantStaff,
@@ -2740,7 +2803,9 @@ export function createApiRouter() {
         targetRoute: `/orders/${order.id}`,
         idempotencyKey: `ORDER_CANCELLED:${order.id}`,
         actorRole: 'CUSTOMER',
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[cancelOrder] notification dispatch failed:', err);
+      });
     }
 
     wsHub.broadcast(
@@ -2751,7 +2816,7 @@ export function createApiRouter() {
         storeId: order.storeId,
         status: 'CANCELLED',
       },
-      { storeId: order.storeId, userIds: [authUser.id] },
+      { storeId: order.storeId, driverId: order.driverId ?? undefined, userIds: [authUser.id] },
     );
 
     if (cancelWalletEvent) {
@@ -3582,6 +3647,18 @@ export function createApiRouter() {
       const slug = slugify(sNameEn);
       const [defaultZone] = await db.select().from(deliveryZones).limit(1);
       const defaults = await getPlatformDeliveryDefaults();
+      const sCity = String(body.city || defaults.defaultCity).trim();
+
+      const existingStores = await db
+        .select({ nameAr: stores.nameAr, nameEn: stores.nameEn, city: stores.city })
+        .from(stores);
+      if (isDuplicateStoreNameInCity(sNameAr, sNameEn, sCity, existingStores)) {
+        res.status(409).json({
+          error: 'A store with this name already exists in this city',
+          errorAr: 'يوجد متجر مسجل بنفس الاسم في هذه المدينة مسبقاً',
+        });
+        return;
+      }
 
       const result = await db.transaction(async (tx) => {
         let merchant = existingMerchant;
@@ -3782,7 +3859,7 @@ export function createApiRouter() {
         }).catch(() => {});
       }
 
-      wsHub.broadcast('catalog:updated', { storeId: updated.id }, { publicEvent: true });
+      wsHub.broadcast('catalog:updated', { storeId: updated.id, storeSlug: updated.slug }, { publicEvent: true });
       res.json({ store: updated });
     },
   );
@@ -4112,7 +4189,7 @@ export function createApiRouter() {
         });
       }
 
-      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
+      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id }, { publicEvent: true });
       res.json({ product: updated });
     },
   );
@@ -4239,7 +4316,15 @@ export function createApiRouter() {
       if (options.prepMinutes) patch.prepMinutes = options.prepMinutes;
       if (options.rejectionReason) patch.rejectionReason = options.rejectionReason;
 
-      const updatedRows = await tx.update(orders).set(patch).where(eq(orders.id, order.id)).returning();
+      const updatedRows = await tx
+        .update(orders)
+        .set(patch)
+        .where(and(eq(orders.id, order.id), eq(orders.status, order.status)))
+        .returning();
+
+      if (updatedRows.length === 0) {
+        return updatedRows;
+      }
 
       if (targetStatus === 'REJECTED' && !['REJECTED', 'CANCELLED', 'DELIVERED'].includes(order.status)) {
         const rejItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
@@ -4292,6 +4377,14 @@ export function createApiRouter() {
       return updatedRows;
     });
 
+    if (!updated) {
+      res.status(409).json({
+        error: 'Order status changed concurrently; please refresh.',
+        errorAr: 'تغيّرت حالة الطلب لحظياً أثناء التحديث، يرجى إعادة التحميل.',
+      });
+      return;
+    }
+
     if (rejectWalletEvent) {
       const evt = rejectWalletEvent as { userId: number; walletId: number; balance: string; delta: number };
       wsHub.broadcast(
@@ -4339,7 +4432,9 @@ export function createApiRouter() {
         targetRoute: `/orders/${updated.id}`,
         idempotencyKey: `ORDER_STATUS:${updated.id}:${targetStatus}`,
         actorRole: req.authUser!.roleCode,
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[transitionMerchantOrder] notification dispatch failed:', err);
+      });
     }
 
     wsHub.broadcast(
@@ -4350,7 +4445,11 @@ export function createApiRouter() {
         storeId: updated.storeId,
         status: updated.status,
       },
-      { storeId: updated.storeId, userIds: parties.customer?.userId ? [parties.customer.userId] : [] },
+      {
+        storeId: updated.storeId,
+        driverId: updated.driverId ?? undefined,
+        userIds: parties.customer?.userId ? [parties.customer.userId] : [],
+      },
     );
 
     res.json({ order: updated, dispatchOffer });
@@ -5769,7 +5868,7 @@ export function createApiRouter() {
           .orderBy(desc(drivers.id)),
         db.select().from(deliveryZones).orderBy(deliveryZones.id),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(25),
-        db.select().from(documents).orderBy(desc(documents.createdAt)).limit(150),
+        db.select().from(documents).orderBy(desc(documents.createdAt)).limit(500),
         db
           .select({
             storeId: products.storeId,
@@ -6142,6 +6241,17 @@ export function createApiRouter() {
         }
       }
 
+      let remediationReports: Awaited<ReturnType<typeof remediateStoreCatalogIntegrity>> = [];
+      if (status === 'APPROVED') {
+        remediationReports = await remediateStoreCatalogIntegrity({
+          merchantId,
+          actorUserId: req.authUser!.id,
+          ipAddress: req.ip ?? '',
+          reason: 'MERCHANT_VERIFICATION_APPROVED',
+        }).catch(() => []);
+        updatedStores = await db.select().from(stores).where(eq(stores.merchantId, merchantId));
+      }
+
       if (updated.ownerUserId) {
         await dispatchDomainNotification({
           eventType: 'MERCHANT_VERIFICATION_STATUS',
@@ -6171,7 +6281,13 @@ export function createApiRouter() {
         `MERCHANT_${status}`,
         'MERCHANT',
         merchantId,
-        { status, reviewNote, approvedDocsCount, storeCount: updatedStores.length },
+        {
+          status,
+          reviewNote,
+          approvedDocsCount,
+          storeCount: updatedStores.length,
+          remediatedCount: remediationReports.filter((r) => r.remediated).length,
+        },
         req.ip ?? '',
       );
 
@@ -6191,7 +6307,7 @@ export function createApiRouter() {
         { entityType: 'MERCHANT', entityId: merchantId, status },
         { userIds: updated.ownerUserId ? [updated.ownerUserId] : [] },
       );
-      res.json({ merchant: updated, stores: updatedStores, approvedDocsCount });
+      res.json({ merchant: updated, stores: updatedStores, approvedDocsCount, remediation: remediationReports });
     },
   );
 
@@ -6227,21 +6343,27 @@ export function createApiRouter() {
 
       let approvedDocsCount = 0;
       if (status === 'APPROVED') {
-        const approvedDocs = await db
-          .update(documents)
-          .set({
-            status: 'APPROVED',
-            reviewedAt: new Date(),
-            reviewedByUserId: req.authUser!.id,
-          })
-          .where(
-            and(
-              eq(documents.entityType, 'DRIVER'),
-              eq(documents.entityId, driverId),
-              eq(documents.status, 'PENDING'),
-            ),
-          )
-          .returning();
+        const [approvedDocs] = await Promise.all([
+          db
+            .update(documents)
+            .set({
+              status: 'APPROVED',
+              reviewedAt: new Date(),
+              reviewedByUserId: req.authUser!.id,
+            })
+            .where(
+              and(
+                eq(documents.entityType, 'DRIVER'),
+                eq(documents.entityId, driverId),
+                eq(documents.status, 'PENDING'),
+              ),
+            )
+            .returning(),
+          updated.userId
+            ? db.update(users).set({ isActive: true, updatedAt: new Date() }).where(eq(users.id, updated.userId))
+            : Promise.resolve(),
+          updated.userId ? ensureWalletForUser(updated.userId).catch(() => null) : Promise.resolve(null),
+        ]);
         approvedDocsCount = approvedDocs.length;
       }
 
@@ -6686,6 +6808,92 @@ export function createApiRouter() {
     const logs = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100);
     res.json({ logs });
   });
+
+  router.get(
+    '/admin/stores/:id/integrity',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req, res) => {
+      const storeId = parsePositiveId(req.params.id);
+      if (!storeId) {
+        res.status(400).json({ error: 'Invalid store ID', errorAr: 'معرّف المتجر غير صالح' });
+        return;
+      }
+      const inspection = await inspectStoreDependencies(storeId);
+      if (!inspection.store) {
+        res.status(404).json({ error: 'Store not found', errorAr: 'المتجر غير موجود' });
+        return;
+      }
+      res.json(inspection);
+    },
+  );
+
+  router.post(
+    '/admin/catalog/remediate',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = (req.body || {}) as { storeId?: number; merchantId?: number };
+      const reports = await remediateStoreCatalogIntegrity({
+        storeId: body.storeId ? Number(body.storeId) : undefined,
+        merchantId: body.merchantId ? Number(body.merchantId) : undefined,
+        actorUserId: req.authUser!.id,
+        ipAddress: req.ip ?? '',
+        reason: 'ADMIN_MANUAL_TRIGGER',
+      });
+      res.json({
+        ok: true,
+        storesChecked: reports.length,
+        remediatedCount: reports.filter((r) => r.remediated).length,
+        reports,
+      });
+    },
+  );
+
+  router.post(
+    '/admin/stores/:id/replace-with-catalog',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const targetStoreId = parsePositiveId(req.params.id);
+      if (!targetStoreId) {
+        res.status(400).json({ error: 'Invalid target store ID', errorAr: 'معرّف المتجر المستهدف غير صالح' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        mode?: 'FILL_TARGET_IN_PLACE' | 'ARCHIVE_OR_DELETE_EMPTY_AND_ACTIVATE';
+        catalog?: unknown;
+      };
+      const validation = validateVerifiedStoreCatalogPayload(body.catalog);
+      if (!validation.valid || !validation.payload) {
+        res.status(400).json({
+          error: validation.error || 'Invalid catalog payload',
+          errorAr: validation.error || 'بيانات الكتالوج المعتمدة غير صالحة',
+        });
+        return;
+      }
+      try {
+        const mode =
+          body.mode === 'ARCHIVE_OR_DELETE_EMPTY_AND_ACTIVATE'
+            ? 'ARCHIVE_OR_DELETE_EMPTY_AND_ACTIVATE'
+            : 'FILL_TARGET_IN_PLACE';
+        const outcome = await replaceEmptyStoreWithVerifiedCatalog({
+          targetStoreId,
+          catalog: validation.payload,
+          mode,
+          actorUserId: req.authUser!.id,
+          ipAddress: req.ip ?? '',
+        });
+        res.json(outcome);
+      } catch (err) {
+        const message = (err as Error).message || 'Failed to replace empty store';
+        res.status(message.includes('not found') ? 404 : 409).json({
+          error: message,
+          errorAr: message,
+        });
+      }
+    },
+  );
 
   // Register modular enterprise routers
   registerUploadsAndExtraAuthRoutes(router);

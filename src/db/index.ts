@@ -69,7 +69,9 @@ export async function ensurePerformanceIndexes(): Promise<void> {
         `CREATE INDEX IF NOT EXISTS support_tickets_order_idx ON support_tickets (order_id);`,
       ];
       for (const stmt of ddlStatements) {
-        await db.execute(sql.raw(stmt)).catch(() => {});
+        await db.execute(sql.raw(stmt)).catch((err) => {
+          console.warn('[db] Index ensure skipped:', err instanceof Error ? err.message : String(err));
+        });
       }
     })();
   }

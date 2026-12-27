@@ -105,6 +105,7 @@ export interface WsAudienceCheckContext {
 export interface WsEventAudienceScope {
   userIds?: number[];
   storeId?: number | null;
+  storeIds?: number[];
   driverId?: number | null;
   publicEvent?: boolean;
 }
@@ -132,6 +133,10 @@ export function canWsClientReceiveEvent(
 
   const payloadStoreId = scope?.storeId ?? (typeof payload.storeId === 'number' ? payload.storeId : null);
   if (payloadStoreId !== null && ctx.storeIds.includes(payloadStoreId)) return true;
+
+  if (Array.isArray(scope?.storeIds) && scope.storeIds.some((id) => ctx.storeIds.includes(id))) {
+    return true;
+  }
 
   const payloadDriverId = scope?.driverId ?? (typeof payload.driverId === 'number' ? payload.driverId : null);
   if (payloadDriverId !== null && ctx.driverId === payloadDriverId) return true;

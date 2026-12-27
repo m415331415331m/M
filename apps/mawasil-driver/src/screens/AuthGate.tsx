@@ -82,7 +82,9 @@ export function AuthGate({
   const [nationalId, setNationalId] = useState('');
   const [selectedZoneId, setSelectedZoneId] = useState<number | null>(zones[0]?.id ?? null);
   const [nationalIdDocBase64, setNationalIdDocBase64] = useState<string | null>(null);
+  const [personalPhotoDocBase64, setPersonalPhotoDocBase64] = useState<string | null>(null);
   const [licenseDocBase64, setLicenseDocBase64] = useState<string | null>(null);
+  const [vehicleDocBase64, setVehicleDocBase64] = useState<string | null>(null);
 
   const [recoveryInput, setRecoveryInput] = useState('');
   const [bioNewPass, setBioNewPass] = useState('');
@@ -181,9 +183,14 @@ export function AuthGate({
       await setCachedUser(JSON.stringify(res.user));
 
       // Immediately attach optional KYC photos picked during registration
-      const pendingUploads: Array<{ docType: 'NATIONAL_ID' | 'DRIVER_LICENSE'; base64: string }> = [];
+      const pendingUploads: Array<{
+        docType: 'NATIONAL_ID' | 'PERSONAL_PHOTO' | 'DRIVER_LICENSE' | 'VEHICLE_REG';
+        base64: string;
+      }> = [];
       if (nationalIdDocBase64) pendingUploads.push({ docType: 'NATIONAL_ID', base64: nationalIdDocBase64 });
+      if (personalPhotoDocBase64) pendingUploads.push({ docType: 'PERSONAL_PHOTO', base64: personalPhotoDocBase64 });
       if (licenseDocBase64) pendingUploads.push({ docType: 'DRIVER_LICENSE', base64: licenseDocBase64 });
+      if (vehicleDocBase64) pendingUploads.push({ docType: 'VEHICLE_REG', base64: vehicleDocBase64 });
       for (const item of pendingUploads) {
         try {
           const up = await apiRequest<{ fileUrl: string }>('/api/uploads', {
@@ -541,6 +548,42 @@ export function AuthGate({
                   >
                     <Text style={[styles.chipText, { color: licenseDocBase64 ? c.goldBright : c.muted }]}>
                       {licenseDocBase64 ? t('✓ رخصة القيادة مرفقة', '✓ License Attached') : t('إرفاق رخصة القيادة', 'Attach License')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={async () => {
+                      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+                      if (!perm.granted) return;
+                      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+                      if (!picked.canceled && picked.assets?.[0]?.base64) {
+                        setPersonalPhotoDocBase64(picked.assets[0].base64);
+                      }
+                    }}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: c.inputBg, borderColor: personalPhotoDocBase64 ? c.gold : c.borderStrong },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: personalPhotoDocBase64 ? c.goldBright : c.muted }]}>
+                      {personalPhotoDocBase64 ? t('✓ الصورة الشخصية مرفقة', '✓ Portrait Attached') : t('الصورة الشخصية', 'Portrait Photo')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={async () => {
+                      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+                      if (!perm.granted) return;
+                      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+                      if (!picked.canceled && picked.assets?.[0]?.base64) {
+                        setVehicleDocBase64(picked.assets[0].base64);
+                      }
+                    }}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: c.inputBg, borderColor: vehicleDocBase64 ? c.gold : c.borderStrong },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: vehicleDocBase64 ? c.goldBright : c.muted }]}>
+                      {vehicleDocBase64 ? t('✓ استمارة المركبة مرفقة', '✓ Vehicle Reg Attached') : t('استمارة المركبة', 'Vehicle Reg')}
                     </Text>
                   </Pressable>
                 </View>

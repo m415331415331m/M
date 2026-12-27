@@ -236,7 +236,9 @@ export async function expireStaleOffersForOrder(orderId?: number): Promise<numbe
         idempotencyKey: `DRIVER_OFFER_EXPIRED:${offer.id}`,
         actorRole: 'SYSTEM',
         skipPush: true,
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[dispatch] offer expired notification failed:', err);
+      });
     }
     wsHub.broadcast(
       'driver:offer_expired',

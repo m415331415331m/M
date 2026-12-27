@@ -548,7 +548,12 @@ export async function apiRequest<T>(
       const mem = memoryGetCache.get(scopedKey);
       if (mem) {
         if (Date.now() - mem.timestamp > SWR_FRESH_MS && !inFlightGets.has(scopedKey)) {
-          const bg = execNetwork().finally(() => inFlightGets.delete(scopedKey));
+          let bg!: Promise<T>;
+          bg = execNetwork().finally(() => {
+            if (inFlightGets.get(scopedKey) === bg) {
+              inFlightGets.delete(scopedKey);
+            }
+          });
           inFlightGets.set(scopedKey, bg);
           bg.catch(() => {});
         }

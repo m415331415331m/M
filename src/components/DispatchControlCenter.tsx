@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -142,6 +142,13 @@ export function DispatchControlCenter({
     maxAutoRetries: 3,
   });
 
+  const onStatusRef = useRef(onStatus);
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onStatusRef.current = onStatus;
+    onErrorRef.current = onError;
+  }, [onStatus, onError]);
+
   const loadOverview = useCallback(async (orderIdParam?: number | null) => {
     try {
       const q = orderIdParam ? `?orderId=${orderIdParam}` : '';
@@ -152,9 +159,9 @@ export function DispatchControlCenter({
         setFocusOrderId(data.focusOrderId);
       }
     } catch (err) {
-      onError?.((err as Error).message);
+      onErrorRef.current?.((err as Error).message);
     }
-  }, [onError]);
+  }, []);
 
   useEffect(() => {
     loadOverview(focusOrderId);

@@ -526,9 +526,14 @@ export function SystemAdminApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/sysadmin/maintenance', { method: 'POST', body: maintForm });
-                setSuccessMsg(maintForm.enabled ? t('تم تفعيل وضع الصيانة', 'Maintenance mode enabled') : t('تم إيقاف وضع الصيانة', 'Maintenance mode disabled'));
-                await loadSysAdmin();
+                try {
+                  setErrorMsg('');
+                  await apiRequest('/api/sysadmin/maintenance', { method: 'POST', body: maintForm });
+                  setSuccessMsg(maintForm.enabled ? t('تم تفعيل وضع الصيانة', 'Maintenance mode enabled') : t('تم إيقاف وضع الصيانة', 'Maintenance mode disabled'));
+                  await loadSysAdmin();
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                }
               }}
               className="p-6 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-4 max-w-2xl"
             >
@@ -579,9 +584,14 @@ export function SystemAdminApp() {
                   <button
                     type="button"
                     onClick={async () => {
-                      await apiRequest(`/api/sysadmin/sessions/${s.id}/revoke`, { method: 'POST' });
-                      setSuccessMsg(t('تم إنهاء الجلسة', 'Session revoked'));
-                      await loadSysAdmin();
+                      try {
+                        setErrorMsg('');
+                        await apiRequest(`/api/sysadmin/sessions/${s.id}/revoke`, { method: 'POST' });
+                        setSuccessMsg(t('تم إنهاء الجلسة', 'Session revoked'));
+                        await loadSysAdmin();
+                      } catch (err) {
+                        setErrorMsg((err as Error).message);
+                      }
                     }}
                     className="px-3 py-1.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 font-semibold cursor-pointer"
                   >
@@ -616,8 +626,14 @@ export function SystemAdminApp() {
               <button
                 type="button"
                 onClick={async () => {
-                  await apiRequest('/api/sysadmin/errors/clear', { method: 'POST' });
-                  await loadSysAdmin();
+                  try {
+                    setErrorMsg('');
+                    await apiRequest('/api/sysadmin/errors/clear', { method: 'POST' });
+                    setSuccessMsg(t('تم مسح سجل الأخطاء', 'Error logs cleared'));
+                    await loadSysAdmin();
+                  } catch (err) {
+                    setErrorMsg((err as Error).message);
+                  }
                 }}
                 className="px-3 py-1.5 rounded border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#1C2128] text-xs font-semibold cursor-pointer"
               >
@@ -654,9 +670,14 @@ export function SystemAdminApp() {
                   <button
                     type="button"
                     onClick={async () => {
-                      await apiRequest(`/api/sysadmin/jobs/${job.jobName}/run`, { method: 'POST' });
-                      setSuccessMsg(t(`تم تشغيل المهمة ${job.jobName}`, `Job ${job.jobName} executed`));
-                      await loadSysAdmin();
+                      try {
+                        setErrorMsg('');
+                        await apiRequest(`/api/sysadmin/jobs/${job.jobName}/run`, { method: 'POST' });
+                        setSuccessMsg(t(`تم تشغيل المهمة ${job.jobName}`, `Job ${job.jobName} executed`));
+                        await loadSysAdmin();
+                      } catch (err) {
+                        setErrorMsg((err as Error).message);
+                      }
                     }}
                     className="px-3 py-1.5 rounded bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold inline-flex items-center gap-1 cursor-pointer"
                   >
@@ -673,18 +694,23 @@ export function SystemAdminApp() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await apiRequest<{ backup: { id: number; checksum: string }; snapshot: unknown }>('/api/sysadmin/backups/create', {
-                      method: 'POST',
-                    });
-                    const blob = new Blob([JSON.stringify(res.snapshot, null, 2)], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `wesal-backup-${res.backup.id}.json`;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                    setSuccessMsg(`Backup #${res.backup.id} SHA-256: ${res.backup.checksum.slice(0, 16)}...`);
-                    await loadSysAdmin();
+                    try {
+                      setErrorMsg('');
+                      const res = await apiRequest<{ backup: { id: number; checksum: string }; snapshot: unknown }>('/api/sysadmin/backups/create', {
+                        method: 'POST',
+                      });
+                      const blob = new Blob([JSON.stringify(res.snapshot, null, 2)], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `wesal-backup-${res.backup.id}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      setSuccessMsg(`Backup #${res.backup.id} SHA-256: ${res.backup.checksum.slice(0, 16)}...`);
+                      await loadSysAdmin();
+                    } catch (err) {
+                      setErrorMsg((err as Error).message);
+                    }
                   }}
                   className="px-4 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer"
                 >
@@ -732,9 +758,14 @@ export function SystemAdminApp() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiRequest('/api/sysadmin/providers', { method: 'POST', body: providerForm });
-                setSuccessMsg(t('تم حفظ إعدادات مزودي الخدمة', 'Providers updated'));
-                await loadSysAdmin();
+                try {
+                  setErrorMsg('');
+                  await apiRequest('/api/sysadmin/providers', { method: 'POST', body: providerForm });
+                  setSuccessMsg(t('تم حفظ إعدادات مزودي الخدمة', 'Providers updated'));
+                  await loadSysAdmin();
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                }
               }}
               className="p-5 bg-white dark:bg-[#1C2128] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
             >
@@ -844,46 +875,46 @@ export function SystemAdminApp() {
                   value={versionsForm.customerIosUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, customerIosUrl: e.target.value })}
                   placeholder="Customer Apple iOS IPA URL (GitHub auto)"
-                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                 />
                 <input
                   value={versionsForm.driverVersion}
                   onChange={(e) => setVersionsForm({ ...versionsForm, driverVersion: e.target.value })}
                   placeholder="Driver Android Version"
-                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg font-mono"
                 />
                 <input
                   value={versionsForm.driverApkUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, driverApkUrl: e.target.value })}
                   placeholder="Driver Android APK URL (GitHub auto)"
-                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                 />
                 <input
                   value={versionsForm.driverIosVersion}
                   onChange={(e) => setVersionsForm({ ...versionsForm, driverIosVersion: e.target.value })}
                   placeholder="Driver iOS Version"
-                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg font-mono"
                 />
                 <input
                   value={versionsForm.driverIosUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, driverIosUrl: e.target.value })}
                   placeholder="Driver Apple iOS IPA URL (GitHub auto)"
-                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                 />
                 <input
                   value={versionsForm.desktopVersion}
                   onChange={(e) => setVersionsForm({ ...versionsForm, desktopVersion: e.target.value })}
                   placeholder="Desktop EXE Version"
-                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg font-mono"
                 />
                 <input
                   value={versionsForm.desktopUrl}
                   onChange={(e) => setVersionsForm({ ...versionsForm, desktopUrl: e.target.value })}
                   placeholder="Windows EXE URL (GitHub auto)"
-                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  className="px-3 py-2 border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] rounded-lg"
                 />
               </div>
-              <button type="submit" className="px-5 py-2 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold cursor-pointer">
+              <button type="submit" className="px-5 py-2 rounded-lg bg-[#0D0E11] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] text-xs font-bold cursor-pointer">
                 {t('حفظ الإصدارات والروابط', 'Save App Versions')}
               </button>
             </form>

@@ -84,3 +84,34 @@ export function extractPhoneDigitsVariants(raw: unknown): {
     variants: Array.from(variants),
   };
 }
+
+export function normalizeEntityName(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function isDuplicateStoreNameInCity(
+  candidateNameAr: unknown,
+  candidateNameEn: unknown,
+  candidateCity: unknown,
+  existingStores: ReadonlyArray<{ nameAr?: string | null; nameEn?: string | null; city?: string | null }>,
+): boolean {
+  const arKey = normalizeEntityName(candidateNameAr);
+  const enKey = normalizeEntityName(candidateNameEn);
+  const cityKey = normalizeEntityName(candidateCity);
+  if (!arKey && !enKey) return false;
+
+  return existingStores.some((st) => {
+    const stCity = normalizeEntityName(st.city);
+    if (cityKey && stCity && stCity !== cityKey) return false;
+    const stAr = normalizeEntityName(st.nameAr);
+    const stEn = normalizeEntityName(st.nameEn);
+    return Boolean((arKey && (stAr === arKey || stEn === arKey)) || (enKey && (stAr === enKey || stEn === enKey)));
+  });
+}

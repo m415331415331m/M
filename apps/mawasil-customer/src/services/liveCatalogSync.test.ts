@@ -5,6 +5,7 @@ import {
   filterVisibleCustomerProducts,
   filterVisibleCustomerStores,
   isStoreDetailRemovedError,
+  resolveStoreMenuViewState,
   shouldApplyCatalogResponse,
   syncOpenStoreStatus,
 } from './liveCatalogSync';
@@ -102,4 +103,73 @@ test('createCoalescedRunner merges bursts and triggers trailing refresh when eve
   assert.equal(runs, 2);
 
   runner.cancel();
+});
+
+test('resolveStoreMenuViewState never displays empty state before fetch finishes or when network fails', () => {
+  assert.equal(
+    resolveStoreMenuViewState({
+      selectedStoreSlug: 'herfe-qvas',
+      detailLoadedSlug: null,
+      detailLoading: true,
+      detailNetworkError: '',
+      visibleProductsCount: 0,
+      filteredProductsCount: 0,
+    }),
+    'loading',
+  );
+  assert.equal(
+    resolveStoreMenuViewState({
+      selectedStoreSlug: 'herfe-qvas',
+      detailLoadedSlug: 'other-store',
+      detailLoading: false,
+      detailNetworkError: '',
+      visibleProductsCount: 0,
+      filteredProductsCount: 0,
+    }),
+    'loading',
+  );
+  assert.equal(
+    resolveStoreMenuViewState({
+      selectedStoreSlug: 'herfe-qvas',
+      detailLoadedSlug: null,
+      detailLoading: false,
+      detailNetworkError: 'Network error',
+      visibleProductsCount: 0,
+      filteredProductsCount: 0,
+    }),
+    'error',
+  );
+  assert.equal(
+    resolveStoreMenuViewState({
+      selectedStoreSlug: 'herfe-qvas',
+      detailLoadedSlug: 'herfe-qvas',
+      detailLoading: false,
+      detailNetworkError: '',
+      visibleProductsCount: 0,
+      filteredProductsCount: 0,
+    }),
+    'empty',
+  );
+  assert.equal(
+    resolveStoreMenuViewState({
+      selectedStoreSlug: 'herfe-qvas',
+      detailLoadedSlug: 'herfe-qvas',
+      detailLoading: false,
+      detailNetworkError: '',
+      visibleProductsCount: 3,
+      filteredProductsCount: 0,
+    }),
+    'filtered_empty',
+  );
+  assert.equal(
+    resolveStoreMenuViewState({
+      selectedStoreSlug: 'herfe-qvas',
+      detailLoadedSlug: 'herfe-qvas',
+      detailLoading: false,
+      detailNetworkError: '',
+      visibleProductsCount: 3,
+      filteredProductsCount: 2,
+    }),
+    'list',
+  );
 });

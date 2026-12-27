@@ -620,7 +620,15 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
               inArray(sql`regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g')`, digitCandidates),
             )
           : inArray(users.phone, candidateList);
-      [user] = await db.select().from(users).where(whereClause).limit(1);
+      const phoneMatches = await db.select().from(users).where(whereClause).limit(5);
+      if (phoneMatches.length > 1) {
+        res.status(409).json({
+          error: 'This phone number is linked to multiple accounts. Please enter your email address instead.',
+          errorAr: 'رقم الجوال مرتبط بأكثر من حساب؛ يرجى إدخال البريد الإلكتروني لتحديد الحساب بدقة.',
+        });
+        return;
+      }
+      user = phoneMatches[0];
     }
     const smtpConfigured = isSmtpConfigured();
     let hasBiometricDevice = false;
@@ -723,13 +731,27 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
     } else if (isValidPhoneInput(rawIdentifier)) {
       const { variants } = extractPhoneDigitsVariants(rawIdentifier);
       if (variants.length > 0) {
-        const [u] = await db.select().from(users).where(inArray(users.phone, variants)).limit(1);
-        user = u;
+        const phoneMatches = await db.select().from(users).where(inArray(users.phone, variants)).limit(5);
+        if (phoneMatches.length > 1) {
+          res.status(409).json({
+            error: 'This phone number is linked to multiple accounts. Please enter your email address instead.',
+            errorAr: 'رقم الجوال مرتبط بأكثر من حساب؛ يرجى إدخال البريد الإلكتروني لتحديد الحساب بدقة.',
+          });
+          return;
+        }
+        user = phoneMatches[0];
       }
       if (!user) {
         const normalizedPhone = normalizePhone(rawIdentifier);
-        const [u] = await db.select().from(users).where(eq(users.phone, normalizedPhone)).limit(1);
-        user = u;
+        const phoneMatches = await db.select().from(users).where(eq(users.phone, normalizedPhone)).limit(5);
+        if (phoneMatches.length > 1) {
+          res.status(409).json({
+            error: 'This phone number is linked to multiple accounts. Please enter your email address instead.',
+            errorAr: 'رقم الجوال مرتبط بأكثر من حساب؛ يرجى إدخال البريد الإلكتروني لتحديد الحساب بدقة.',
+          });
+          return;
+        }
+        user = phoneMatches[0];
       }
     }
 
@@ -1140,6 +1162,10 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
     const rawUrl = String(doc.fileUrl || '').trim();
     if (rawUrl.startsWith('/api/uploads/')) {
       const filename = rawUrl.slice('/api/uploads/'.length).split('?')[0];
+      if (!isValidUploadFilename(filename)) {
+        res.status(400).json({ error: 'Invalid file identifier', errorAr: 'معرّف الملف غير صالح' });
+        return;
+      }
       const resolved = await resolveUploadBinary(filename);
       if (resolved) {
         res.setHeader('Content-Type', resolved.mimeType);

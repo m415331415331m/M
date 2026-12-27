@@ -85,6 +85,8 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
   let wsAdmin: WebSocket | null = null;
   let wsCustB: WebSocket | null = null;
+  let wsGuest: WebSocket | null = null;
+  let wsDrvPending: WebSocket | null = null;
 
   try {
     // 1. Health, Site Config (Yemen / YER) & Unauthenticated WS Rejection
@@ -111,44 +113,51 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(siteCfg.data.appVersions?.driverAndroid?.packageId, 'com.wesal.driver');
     assert.equal(siteCfg.data.appVersions?.driverIos?.bundleIdentifier, 'com.wesal.driver');
     assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.wesal.desktop');
-    for (const url of [
+    for (const requiredUrl of [
       siteCfg.data.appVersions?.customerAndroid?.downloadUrl,
-      siteCfg.data.appVersions?.customerIos?.downloadUrl,
       siteCfg.data.appVersions?.driverAndroid?.downloadUrl,
-      siteCfg.data.appVersions?.driverIos?.downloadUrl,
       siteCfg.data.appVersions?.desktopWindows?.downloadUrl,
     ]) {
       assert.ok(
-        url?.startsWith('https://github.com/m415331415331m/M/releases/'),
-        `Release downloadUrl must point to official GitHub Releases: ${url}`,
+        requiredUrl?.startsWith('https://github.com/m415331415331m/M/releases/'),
+        `Required release downloadUrl must point to official GitHub Releases: ${requiredUrl}`,
       );
     }
-
-    // Seeded Yemeni stores showcase & active coupons
-    const pubStoresRes = await api<{ stores: Array<{ id: number; type: string; imageUrl: string }> }>('/api/public/stores');
-    assert.equal(pubStoresRes.status, 200);
-    assert.ok(pubStoresRes.data.stores.length >= 6, 'Platform must seed rich Yemeni stores by default');
-    for (const kind of ['restaurant', 'grocery', 'pharmacy', 'retail']) {
-      assert.ok(pubStoresRes.data.stores.some((s) => s.type === kind), `Seeded stores must include category ${kind}`);
+    for (const optionalUrl of [
+      siteCfg.data.appVersions?.customerIos?.downloadUrl,
+      siteCfg.data.appVersions?.driverIos?.downloadUrl,
+    ]) {
+      if (optionalUrl) {
+        assert.ok(
+          optionalUrl.startsWith('https://github.com/m415331415331m/M/releases/'),
+          `Optional iOS downloadUrl must point to official GitHub Releases when present: ${optionalUrl}`,
+        );
+      }
     }
-    assert.ok(pubStoresRes.data.stores.every((s) => Boolean(s.imageUrl)), 'Every seeded store must have an imageUrl');
+
+    // Public stores & active offers endpoints must return clean JSON arrays without dummy seed dependency
+    const pubStoresRes = await api<{ stores: Array<{ id: number; slug: string; type: string; imageUrl?: string }> }>('/api/public/stores');
+    assert.equal(pubStoresRes.status, 200);
+    assert.ok(Array.isArray(pubStoresRes.data.stores), 'GET /api/public/stores must return a stores array');
+    for (const st of pubStoresRes.data.stores) {
+      assert.ok(Number(st.id) > 0 && Boolean(st.slug) && Boolean(st.type), 'Each public store must include id, slug, and type');
+    }
 
     const pubOffersRes = await api<{ coupons: Array<{ code: string }> }>('/api/public/offers');
     assert.equal(pubOffersRes.status, 200);
-    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'MAWASIL15'));
-    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'YEMEN500'));
+    assert.ok(Array.isArray(pubOffersRes.data.coupons), 'GET /api/public/offers must return a coupons array');
 
     // Unknown API routes MUST return JSON 404, never SPA HTML
     const notFoundRes = await api<{ error?: string }>('/api/nonexistent-endpoint-test');
     assert.equal(notFoundRes.status, 404);
     assert.ok(notFoundRes.data.error, '404 API route must return structured JSON error');
 
-    // Unauthenticated WebSocket MUST be rejected with 4001
-    const unauthCloseCode = await new Promise<number>((resolve, reject) => {
-      const sock = new WebSocket(WS_URL);
+    // Invalid/forged WebSocket token MUST be rejected with 4001
+    const invalidTokenCloseCode = await new Promise<number>((resolve, reject) => {
+      const sock = new WebSocket(`${WS_URL}?token=invalid-forged-token-test`);
       const timer = setTimeout(() => {
         sock.close();
-        reject(new Error('Unauthenticated WS timeout'));
+        reject(new Error('Invalid token WS timeout'));
       }, 4000);
       sock.addEventListener('close', (ev) => {
         clearTimeout(timer);
@@ -158,7 +167,30 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
         // close event fires next
       });
     });
-    assert.equal(unauthCloseCode, 4001, 'Unauthenticated WS connection must close with 4001');
+    assert.equal(invalidTokenCloseCode, 4001, 'Invalid WS token must close with 4001');
+
+    // Tokenless WebSocket connects strictly as read-only GUEST (public catalog/maintenance only)
+    const guestConnected = await new Promise<{ userId: number; roleCode: string }>((resolve, reject) => {
+      const sock = new WebSocket(WS_URL);
+      const timer = setTimeout(() => {
+        sock.close();
+        reject(new Error('Guest WS connect timeout'));
+      }, 4000);
+      sock.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as { event?: string; userId?: number; roleCode?: string };
+          if (msg.event === 'connected') {
+            clearTimeout(timer);
+            sock.close();
+            resolve({ userId: Number(msg.userId ?? -1), roleCode: String(msg.roleCode ?? '') });
+          }
+        } catch {
+          // ignore
+        }
+      });
+    });
+    assert.equal(guestConnected.userId, 0);
+    assert.equal(guestConnected.roleCode, 'GUEST');
 
     // 2. Create temporary E2E SUPER_ADMIN in DB for testing Admin & SysAdmin flows
     const [superAdminRole] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1);
@@ -436,42 +468,62 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     // Public dynamic GitHub releases endpoint & automatic download redirect check (Customer + Driver Android/iOS + Windows)
     const relMetaRes = await api<{
       appVersions?: {
-        customerAndroid?: { downloadUrl?: string };
-        customerIos?: { downloadUrl?: string };
-        driverAndroid?: { downloadUrl?: string };
-        driverIos?: { downloadUrl?: string };
-        desktopWindows?: { downloadUrl?: string };
+        customerAndroid?: { downloadUrl?: string; available?: boolean };
+        customerIos?: { downloadUrl?: string; available?: boolean };
+        driverAndroid?: { downloadUrl?: string; available?: boolean };
+        driverIos?: { downloadUrl?: string; available?: boolean };
+        desktopWindows?: { downloadUrl?: string; available?: boolean };
       };
     }>('/api/public/releases/latest');
     assert.equal(relMetaRes.status, 200);
     assert.ok(relMetaRes.data.appVersions?.customerAndroid?.downloadUrl?.startsWith('https://github.com/'));
-    assert.ok(relMetaRes.data.appVersions?.customerIos?.downloadUrl?.startsWith('https://github.com/'));
     assert.ok(relMetaRes.data.appVersions?.driverAndroid?.downloadUrl?.startsWith('https://github.com/'));
-    assert.ok(relMetaRes.data.appVersions?.driverIos?.downloadUrl?.startsWith('https://github.com/'));
+    if (relMetaRes.data.appVersions?.customerIos?.available !== false && relMetaRes.data.appVersions?.customerIos?.downloadUrl) {
+      assert.ok(relMetaRes.data.appVersions.customerIos.downloadUrl.startsWith('https://github.com/'));
+    }
+    if (relMetaRes.data.appVersions?.driverIos?.available !== false && relMetaRes.data.appVersions?.driverIos?.downloadUrl) {
+      assert.ok(relMetaRes.data.appVersions.driverIos.downloadUrl.startsWith('https://github.com/'));
+    }
 
     const custAndRedirect = await fetch(`${BASE_URL}/api/downloads/customer/android/latest`, { redirect: 'manual' });
     assert.equal(custAndRedirect.status, 302);
     assert.match(custAndRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-(Customer|Mobile)\.apk/);
 
     const custIosRedirect = await fetch(`${BASE_URL}/api/downloads/customer/ios/latest`, { redirect: 'manual' });
-    assert.equal(custIosRedirect.status, 302);
-    assert.match(custIosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Customer-iOS\.ipa/);
+    if (relMetaRes.data.appVersions?.customerIos?.available !== false && relMetaRes.data.appVersions?.customerIos?.downloadUrl) {
+      assert.equal(custIosRedirect.status, 302);
+      assert.match(custIosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Customer-iOS\.ipa/);
+    } else {
+      assert.equal(custIosRedirect.status, 404);
+      const body = (await custIosRedirect.json()) as { available?: boolean };
+      assert.equal(body.available, false);
+    }
 
     const drvAndRedirect = await fetch(`${BASE_URL}/api/downloads/driver/android/latest`, { redirect: 'manual' });
     assert.equal(drvAndRedirect.status, 302);
     assert.match(drvAndRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Driver\.apk/);
 
     const drvIosRedirect = await fetch(`${BASE_URL}/api/downloads/driver/ios/latest`, { redirect: 'manual' });
-    assert.equal(drvIosRedirect.status, 302);
-    assert.match(drvIosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Driver-iOS\.ipa/);
+    if (relMetaRes.data.appVersions?.driverIos?.available !== false && relMetaRes.data.appVersions?.driverIos?.downloadUrl) {
+      assert.equal(drvIosRedirect.status, 302);
+      assert.match(drvIosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Driver-iOS\.ipa/);
+    } else {
+      assert.equal(drvIosRedirect.status, 404);
+      const body = (await drvIosRedirect.json()) as { available?: boolean };
+      assert.equal(body.available, false);
+    }
 
     const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
     assert.equal(androidRedirect.status, 302, 'Legacy Android latest download endpoint must 302 redirect');
     assert.match(androidRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-(Customer|Mobile)\.apk/);
 
     const iosRedirect = await fetch(`${BASE_URL}/api/downloads/ios/latest`, { redirect: 'manual' });
-    assert.equal(iosRedirect.status, 302, 'Legacy Apple iOS latest download endpoint must 302 redirect');
-    assert.match(iosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Customer-iOS\.ipa/);
+    if (relMetaRes.data.appVersions?.customerIos?.available !== false && relMetaRes.data.appVersions?.customerIos?.downloadUrl) {
+      assert.equal(iosRedirect.status, 302, 'Legacy Apple iOS latest download endpoint must 302 redirect when IPA is attached');
+      assert.match(iosRedirect.headers.get('location') || '', /(WESAL|MAWASIL)-Customer-iOS\.ipa/);
+    } else {
+      assert.equal(iosRedirect.status, 404);
+    }
 
     const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
     assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
@@ -1241,13 +1293,15 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
     assert.equal(detailWithGuarantee.data.order.onTimeGuarantee.guaranteeEligible, true);
     assert.equal(detailWithGuarantee.data.order.onTimeGuarantee.claimed, false);
 
-    const claim1 = await api<{ compensationAmount: number; alreadyClaimed?: boolean }>(
+    const claim1 = await api<{ status: string; claimId: number; compensationAmount: number }>(
       `/api/customer/orders/${tipOrderId}/guarantee-claim`,
       { method: 'POST', token: custAToken },
     );
-    assert.equal(claim1.status, 200);
+    assert.equal(claim1.status, 201);
+    assert.equal(claim1.data.status, 'PENDING');
+    assert.ok(claim1.data.claimId > 0);
     assert.ok(claim1.data.compensationAmount > 0);
-    assert.equal(Boolean(claim1.data.alreadyClaimed), false);
+    createdTicketIds.push(claim1.data.claimId);
 
     const claim2 = await api<{ error?: string }>(
       `/api/customer/orders/${tipOrderId}/guarantee-claim`,
@@ -1285,9 +1339,240 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       const drvWalAfter = await api<{ wallet: { balance: string } }>('/api/driver/wallet', { token: drvToken });
       assert.equal(Number(drvWalAfter.data.wallet.balance), Number((drvBal - 100).toFixed(2)));
     }
+
+    // 13. Driver KYC Upload + Instant WS Unlock + Empty Store Replacement & Catalog Integrity + Phone Isolation
+    const drvPendingReg = await api<{ token: string; user: { id: number }; driver: { id: number } }>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        email: `e2e-drv-kyc-${suffix}@mawasil.test`,
+        password: 'Password123!',
+        fullName: 'مندوب توثيق فوري',
+        role: 'DRIVER',
+        vehicleType: 'CAR',
+        plateNumber: 'YE-777',
+      },
+    });
+    assert.equal(drvPendingReg.status, 201);
+    createdUserIds.push(drvPendingReg.data.user.id);
+    createdDriverIds.push(drvPendingReg.data.driver.id);
+    const drvPendingToken = drvPendingReg.data.token;
+
+    const drvKycEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    wsDrvPending = new WebSocket(`${WS_URL}?token=${encodeURIComponent(drvPendingToken)}`);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Pending Driver WS connect timeout')), 4000);
+      wsDrvPending!.addEventListener('open', () => {
+        clearTimeout(t);
+        resolve();
+      });
+      wsDrvPending!.addEventListener('error', (err) => {
+        clearTimeout(t);
+        reject(err);
+      });
+    });
+    wsDrvPending.addEventListener('message', (ev) => {
+      try {
+        drvKycEvents.push(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore
+      }
+    });
+
+    for (const docType of ['NATIONAL_ID', 'DRIVER_LICENSE', 'PERSONAL_PHOTO', 'VEHICLE_REG'] as const) {
+      const drvUp = await api<{ fileUrl: string; upload: { filename: string } }>('/api/uploads', {
+        method: 'POST',
+        token: drvPendingToken,
+        body: { filename: `${docType.toLowerCase()}.png`, dataBase64: pngBase64, entityType: 'DRIVER' },
+      });
+      assert.equal(drvUp.status, 201);
+      createdUploadFiles.push(drvUp.data.upload.filename);
+
+      const drvDocRes = await api<{ document: { id: number } }>('/api/driver/documents', {
+        method: 'POST',
+        token: drvPendingToken,
+        body: { docType, fileUrl: drvUp.data.fileUrl },
+      });
+      assert.equal(drvDocRes.status, 201);
+      createdDocIds.push(drvDocRes.data.document.id);
+    }
+
+    const adminDashForDrv = await api<{
+      drivers: Array<{ id: number; documents?: Array<{ docType: string; fileUrl: string }> }>;
+    }>('/api/admin/dashboard', { token: adminToken });
+    assert.equal(adminDashForDrv.status, 200);
+    const listedPendingDrv = adminDashForDrv.data.drivers.find((d) => d.id === drvPendingReg.data.driver.id);
+    assert.ok(listedPendingDrv, 'New driver must appear in admin dashboard');
+    assert.equal((listedPendingDrv.documents || []).length >= 4, true, 'All 4 driver KYC docs must be visible in admin dashboard');
+
+    assert.equal(
+      (await api(`/api/admin/drivers/${drvPendingReg.data.driver.id}/verify`, {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'APPROVED', reviewNote: 'وثائق مكتملة' },
+      })).status,
+      200,
+    );
+
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(
+      drvKycEvents.some((e) => e.event === 'kyc:updated' && e.payload.status === 'APPROVED'),
+      'Driver app WS must receive immediate kyc:updated APPROVED event',
+    );
+    assert.ok(
+      drvKycEvents.some((e) => e.event === 'user:updated'),
+      'Driver app WS must receive user:updated unlock event',
+    );
+    assert.equal(
+      (await api('/api/driver/availability', { method: 'POST', token: drvPendingToken, body: { isOnline: true } })).status,
+      200,
+      'Approved driver must immediately toggle online',
+    );
+
+    // Guest WebSocket for live catalog:updated + Empty Store Integrity Inspection & Safe Replacement
+    const guestCatalogEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    wsGuest = new WebSocket(WS_URL);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Guest catalog WS connect timeout')), 4000);
+      wsGuest!.addEventListener('open', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    wsGuest.addEventListener('message', (ev) => {
+      try {
+        guestCatalogEvents.push(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore
+      }
+    });
+
+    const emptyMerchReg = await api<{ token: string; user: { id: number }; merchant: { id: number }; store: { id: number; slug: string } }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: {
+          email: `e2e-empty-merch-${suffix}@mawasil.test`,
+          password: 'Password123!',
+          fullName: 'تاجر متجر فارغ',
+          role: 'MERCHANT',
+          storeNameAr: `متجر فارغ ${suffix}`,
+          storeNameEn: `Empty Store ${suffix}`,
+          storeType: 'restaurant',
+          city: 'صنعاء',
+        },
+      },
+    );
+    assert.equal(emptyMerchReg.status, 201);
+    createdUserIds.push(emptyMerchReg.data.user.id);
+    createdMerchantIds.push(emptyMerchReg.data.merchant.id);
+    createdStoreIds.push(emptyMerchReg.data.store.id);
+
+    const integrityRes = await api<{
+      store: { id: number };
+      productsCount: number;
+      safety: { safeToDeactivate: boolean };
+    }>(`/api/admin/stores/${emptyMerchReg.data.store.id}/integrity`, { token: adminToken });
+    assert.equal(integrityRes.status, 200);
+    assert.equal(integrityRes.data.productsCount, 0);
+    assert.equal(integrityRes.data.safety.safeToDeactivate, true);
+
+    const replaceRes = await api<{
+      ok: boolean;
+      activeStore: { id: number; slug: string };
+      productsUpserted: number;
+      categoriesCreatedOrMatched: number;
+    }>(
+      `/api/admin/stores/${emptyMerchReg.data.store.id}/replace-with-catalog`,
+      {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          mode: 'FILL_TARGET_IN_PLACE',
+          catalog: {
+            store: {
+              nameAr: `متجر معتمد ${suffix}`,
+              nameEn: `Verified Store ${suffix}`,
+              type: 'restaurant',
+              city: 'صنعاء',
+              deliveryFee: 500,
+              prepTimeMins: 25,
+            },
+            categories: [{ nameAr: 'القائمة الرئيسية', nameEn: 'Main Menu', sortOrder: 1, isActive: true }],
+            products: [
+              { nameAr: 'وجبة تجريبية ١', nameEn: 'Verified Meal 1', price: 1400, imageUrl: '/assets/catalog/yemeni-cuisine.jpg', stockQty: 20, isAvailable: true, categoryNameAr: 'القائمة الرئيسية' },
+              { nameAr: 'وجبة تجريبية ٢', nameEn: 'Verified Meal 2', price: 2400, imageUrl: '/assets/catalog/yemeni-cuisine.jpg', stockQty: 20, isAvailable: true, categoryNameAr: 'القائمة الرئيسية' },
+            ],
+          },
+        },
+      },
+    );
+    assert.equal(replaceRes.status, 200);
+    assert.equal(replaceRes.data.ok, true);
+    assert.equal(replaceRes.data.productsUpserted, 2);
+
+    const pubReplacedStore = await api<{ store: { id: number }; products: Array<{ nameAr: string }> }>(
+      `/api/public/stores/${encodeURIComponent(replaceRes.data.activeStore.slug)}`,
+    );
+    assert.equal(pubReplacedStore.status, 200);
+    assert.equal(pubReplacedStore.data.products.length, 2);
+
+    const manualRemediateRes = await api<{ ok: boolean; storesChecked: number }>('/api/admin/catalog/remediate', {
+      method: 'POST',
+      token: adminToken,
+      body: { storeId: emptyMerchReg.data.store.id },
+    });
+    assert.equal(manualRemediateRes.status, 200);
+    assert.equal(manualRemediateRes.data.ok, true);
+
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(
+      guestCatalogEvents.some((e) => e.event === 'catalog:updated' && e.payload.storeId === emptyMerchReg.data.store.id),
+      'Guest WS must receive catalog:updated broadcast after empty-store catalog replacement',
+    );
+
+    // Phone collision isolation test on registration (409) & legacy shared-phone forgot-password guard (409)
+    const sharedPhone = `+967779${String(Date.now()).slice(-6)}`;
+    const dupPhone1 = await api<{ user: { id: number } }>('/api/auth/register', {
+      method: 'POST',
+      body: { email: `e2e-phone1-${suffix}@mawasil.test`, password: 'Password123!', fullName: 'حساب هاتف ١', phone: sharedPhone, role: 'CUSTOMER' },
+    });
+    assert.equal(dupPhone1.status, 201);
+    createdUserIds.push(dupPhone1.data.user.id);
+    const dupCustRows = await db.select().from(customers).where(eq(customers.userId, dupPhone1.data.user.id));
+    createdCustomerIds.push(...dupCustRows.map((c) => c.id));
+
+    const dupPhoneRegBlocked = await api<{ errorCode?: string }>('/api/auth/register', {
+      method: 'POST',
+      body: { email: `e2e-phone2-${suffix}@mawasil.test`, password: 'Password123!', fullName: 'حساب هاتف ٢', phone: sharedPhone, role: 'CUSTOMER' },
+    });
+    assert.equal(dupPhoneRegBlocked.status, 409, 'New registration with duplicate phone must return 409');
+
+    const [custRoleRow] = await db.select().from(roles).where(eq(roles.code, 'CUSTOMER')).limit(1);
+    assert.ok(custRoleRow);
+    const [legacyPhoneUser2] = await db
+      .insert(users)
+      .values({
+        email: `e2e-phone2-${suffix}@mawasil.test`,
+        passwordHash: await hashPassword('Password123!'),
+        fullName: 'حساب إرث مشترك ٢',
+        phone: sharedPhone,
+        roleId: custRoleRow.id,
+        preferredLang: 'ar',
+        isActive: true,
+      })
+      .returning();
+    createdUserIds.push(legacyPhoneUser2.id);
+
+    const forgotAmbiguousRes = await api<{ error?: string }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: { email: sharedPhone },
+    });
+    assert.equal(forgotAmbiguousRes.status, 409, 'Shared phone on forgot-password must require email with 409');
   } finally {
     wsAdmin?.close();
     wsCustB?.close();
+    wsGuest?.close();
+    wsDrvPending?.close();
     // Ensure maintenance mode is disabled & clear FK reference to ephemeral test admin user
     await db
       .insert(platformSettings)

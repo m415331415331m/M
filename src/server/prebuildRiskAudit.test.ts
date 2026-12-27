@@ -402,3 +402,49 @@ test('Pre-Build Risk Audit: ci-verify-android-fonts detects valid Ionicons SFNT 
   }
 });
 
+test('Pre-Build Risk Audit: test:ci covers mobile liveCatalogSync tests and apps avoid .ts relative import extensions', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  assert.match(String(pkg.scripts?.['test:ci'] || ''), /apps\/mawasil-customer\/src\/services\/liveCatalogSync\.test\.ts/);
+
+  const walk = (dir: string, out: string[] = []): string[] => {
+    if (!fs.existsSync(dir)) return out;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (['node_modules', 'dist', 'dist-ci', 'dist-renderer', 'dist-electron', '.expo', 'android', 'ios', 'release'].includes(entry.name)) {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, out);
+      else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  };
+
+  const tsExtRx = /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]+\s+from\s+)?['"]\.\.?\/[^'"]+\.tsx?['"]/;
+  const appFiles = walk(path.join(repoRoot, 'apps'));
+  assert.ok(appFiles.length > 0, 'Expected app TypeScript files');
+  for (const file of appFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(content, tsExtRx, `Disallowed .ts/.tsx relative import extension in ${path.relative(repoRoot, file)}`);
+  }
+});
+
+test('Pre-Build Risk Audit: Web, Customer, Driver, and Desktop enforce scoped cache eviction, WS 4001 exit, timeout, and preview URL rejection', () => {
+  const custClient = fs.readFileSync(path.join(repoRoot, 'apps/mawasil-customer/src/api/client.ts'), 'utf8');
+  const drvClient = fs.readFileSync(path.join(repoRoot, 'apps/mawasil-driver/src/api/client.ts'), 'utf8');
+  const webClient = fs.readFileSync(path.join(repoRoot, 'src/lib/apiClient.ts'), 'utf8');
+  const desktopMain = fs.readFileSync(path.join(repoRoot, 'apps/mawasil-desktop/src/main.ts'), 'utf8');
+  const desktopApp = fs.readFileSync(path.join(repoRoot, 'apps/mawasil-desktop/renderer/src/App.tsx'), 'utf8');
+
+  assert.match(custClient, /key\.includes\(`:\$\{prefix\}`\)/);
+  assert.match(drvClient, /key\.includes\(`:\$\{prefix\}`\)/);
+  assert.match(custClient, /if \(inFlightGets\.get\(scopedKey\) === bg\)/);
+  assert.match(drvClient, /if \(inFlightGets\.get\(scopedKey\) === bg\)/);
+  assert.match(drvClient, /if \(options\.swr !== false\)/);
+  assert.match(webClient, /if \(inFlightGets\.get\(path\) === promise\)/);
+  assert.match(webClient, /ev\?\.code === 4001/);
+  assert.match(webClient, /parsed\.event === 'session:revoked'/);
+  assert.match(desktopMain, /ais-\(\?:pre\|dev\)-/);
+  assert.match(desktopApp, /new AbortController\(\)/);
+  assert.match(desktopApp, /ev\?\.code === 4001/);
+});
+

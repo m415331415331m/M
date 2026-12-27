@@ -497,33 +497,41 @@ export function InAppCallOverlay({
         const sdp = (payload.data as { sdp?: RTCSessionDescriptionInit } | undefined)?.sdp;
         const pc = pcRef.current ?? createPeerConnection(current);
         if (sdp) {
-          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-          for (const cand of pendingIceRef.current) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+            for (const cand of pendingIceRef.current) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
+            pendingIceRef.current = [];
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            sendSignal(
+              'call:answer',
+              {
+                callId: current.callId,
+                orderId: current.orderId,
+                targetUserId: current.peerUserId,
+                mode: current.mode,
+              },
+              { sdp: answer },
+            );
+          } catch {
+            endCall(true, isArRef.current ? 'تعذر إتمام الاتصال المرئي/الصوتي' : 'Failed to negotiate incoming call');
           }
-          pendingIceRef.current = [];
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          sendSignal(
-            'call:answer',
-            {
-              callId: current.callId,
-              orderId: current.orderId,
-              targetUserId: current.peerUserId,
-              mode: current.mode,
-            },
-            { sdp: answer },
-          );
         }
       } else if (eventName === 'call:answer') {
         const sdp = (payload.data as { sdp?: RTCSessionDescriptionInit } | undefined)?.sdp;
         const pc = pcRef.current;
         if (pc && sdp) {
-          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-          for (const cand of pendingIceRef.current) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+            for (const cand of pendingIceRef.current) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
+            pendingIceRef.current = [];
+          } catch {
+            endCall(true, isArRef.current ? 'فشل تأكيد جلسة الاتصال' : 'Failed to finalize call connection');
           }
-          pendingIceRef.current = [];
         }
       } else if (eventName === 'call:ice') {
         const candidate = (payload.data as { candidate?: RTCIceCandidateInit } | undefined)?.candidate;

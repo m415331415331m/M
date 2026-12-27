@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -338,24 +338,42 @@ export function DriverWorkspace({
     return subscribeConnectionState(setConnState);
   }, []);
 
+  const chatOrderRef = useRef(chatOrder);
+  chatOrderRef.current = chatOrder;
+  const activeOrdersRef = useRef(activeOrders);
+  activeOrdersRef.current = activeOrders;
+  const driverOnlineRef = useRef(driver.isOnline);
+  driverOnlineRef.current = driver.isOnline;
+  const loadAllRef = useRef(loadAll);
+  loadAllRef.current = loadAll;
+  const onLogoutRef = useRef(onLogout);
+  onLogoutRef.current = onLogout;
+  const onUserUpdatedRef = useRef(onUserUpdated);
+  onUserUpdatedRef.current = onUserUpdated;
+  const isArRef = useRef(isAr);
+  isArRef.current = isAr;
+
   useEffect(() => {
     return subscribeRealtimeEvents(
       (eventName, payload) => {
+        const ar = isArRef.current;
+        const reload = loadAllRef.current;
+        const currentChat = chatOrderRef.current;
         if (eventName === 'order:delay_alarm' || eventName === 'order:delay_alert') {
           void triggerDriverAlertFeedback('alarm');
           setDelayAlarmBanner({
             orderId: Number(payload.orderId || 0),
             orderNumber: String(payload.orderNumber || payload.orderId || ''),
-            title: isAr
+            title: ar
               ? String(payload.titleAr || 'إنذار تأخر طلب')
               : String(payload.titleEn || 'Order Delay Alarm'),
-            body: isAr
+            body: ar
               ? String(payload.bodyAr || 'يرجى متابعة حالة التوصيل أو إرسال تحديث للعميل.')
               : String(payload.bodyEn || 'Please inspect active delivery ETA or alert the customer.'),
           });
           invalidateApiCache('/api/driver/');
           invalidateApiCache('/api/notifications');
-          loadAll().catch(() => {});
+          reload().catch(() => {});
           return;
         }
         if (eventName === 'driver:offer_expired' || eventName === 'order:reassigned') {
@@ -389,11 +407,11 @@ export function DriverWorkspace({
           Number(payload?.userId) === user.id
         ) {
           setErrBanner(
-            isAr
+            ar
               ? 'تم إيقاف حسابك مؤقتاً من قبل الإدارة.'
               : 'Your account was suspended by an administrator.',
           );
-          void onLogout();
+          void onLogoutRef.current();
           return;
         }
         if (eventName === 'dispatch:offer_slow_warning') {
@@ -401,12 +419,12 @@ export function DriverWorkspace({
           const orderNo = String(payload.orderNumber || `#${payload.orderId ?? ''}`);
           const rem = typeof payload.remainingSec === 'number' ? payload.remainingSec : 0;
           setErrBanner(
-            isAr
+            ar
               ? `تحذير عاجل: يرجى قبول الطلب ${orderNo} بسرعة (${rem}ث متبقية قبل تحويله لمندوب آخر).`
               : `Urgent warning: Please accept order ${orderNo} quickly (${rem}s left before reassignment).`,
           );
           invalidateApiCache('/api/driver/');
-          loadAll().catch(() => {});
+          reload().catch(() => {});
           return;
         }
         if (
@@ -435,42 +453,46 @@ export function DriverWorkspace({
           }
           invalidateApiCache('/api/driver/');
           invalidateApiCache('/api/notifications');
-          loadAll().catch(() => {});
-          if (eventName === 'user:updated' && (!payload?.userId || Number(payload.userId) === user.id) && onUserUpdated) {
+          reload().catch(() => {});
+          const handleUserUpdated = onUserUpdatedRef.current;
+          if (eventName === 'user:updated' && (!payload?.userId || Number(payload.userId) === user.id) && handleUserUpdated) {
             apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/session', { swr: false })
               .then((sess) => {
                 if (sess.authenticated && sess.user) {
-                  onUserUpdated(sess.user);
+                  handleUserUpdated(sess.user);
                   setCachedUser(JSON.stringify(sess.user)).catch(() => {});
                 }
               })
               .catch(() => {});
           }
-          if (chatOrder && eventName === 'order:message_created') {
-            apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${chatOrder.id}/messages`)
+          if (currentChat && eventName === 'order:message_created') {
+            apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${currentChat.id}/messages`)
               .then((r) => setChatMessages(r.messages ?? []))
               .catch(() => {});
           }
         }
       },
       () => {
-        loadAll().catch(() => {});
+        loadAllRef.current().catch(() => {});
       },
     );
-  }, [chatOrder, isAr, loadAll, onLogout, user.id]);
+  }, [user.id]);
 
+  const shouldPoll = driver.isOnline || activeOrders.length > 0;
   useEffect(() => {
-    if (!driver.isOnline && activeOrders.length === 0) return;
+    if (!shouldPoll) return;
     const timer = setInterval(() => {
-      loadAll().catch(() => {});
-      if (chatOrder) {
-        apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${chatOrder.id}/messages`)
+      loadAllRef.current().catch(() => {});
+      const currentChat = chatOrderRef.current;
+      if (currentChat) {
+        apiRequest<{ messages: OrderMessage[] }>(`/api/orders/${currentChat.id}/messages`)
           .then((r) => setChatMessages(r.messages ?? []))
           .catch(() => {});
       }
-      if (driver.isOnline && Platform.OS !== 'web') {
+      const currentOrders = activeOrdersRef.current;
+      if (driverOnlineRef.current && Platform.OS !== 'web') {
         Location.getCurrentPositionAsync({
-          accuracy: activeOrders.length > 0 ? Location.Accuracy.BestForNavigation : Location.Accuracy.High,
+          accuracy: currentOrders.length > 0 ? Location.Accuracy.BestForNavigation : Location.Accuracy.High,
         })
           .then((pos) => {
             const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : undefined;
@@ -481,13 +503,13 @@ export function DriverWorkspace({
                 lat: pos.coords.latitude,
                 lng: pos.coords.longitude,
                 accuracyMeters: acc,
-                orderId: activeOrders[0]?.id,
+                orderId: currentOrders[0]?.id,
               },
             }).catch(() =>
               queueGpsPoint({
                 lat: pos.coords.latitude,
                 lng: pos.coords.longitude,
-                orderId: activeOrders[0]?.id,
+                orderId: currentOrders[0]?.id,
                 recordedAt: new Date().toISOString(),
               }),
             );
@@ -496,7 +518,7 @@ export function DriverWorkspace({
       }
     }, 6000);
     return () => clearInterval(timer);
-  }, [driver.isOnline, activeOrders, chatOrder, loadAll]);
+  }, [shouldPoll]);
 
   // Honest GPS freshness check (never fabricates live coordinates)
   const gpsAgeMinutes = driver.lastLocationAt

@@ -3,7 +3,7 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { and, eq, inArray } from 'drizzle-orm';
 import { WebSocketServer, WebSocket } from 'ws';
 import { db } from '../db/index.ts';
-import { drivers, merchants, orders, stores, storeStaff } from '../db/schema.ts';
+import { customers, drivers, merchants, orders, stores, storeStaff } from '../db/schema.ts';
 import { resolveAuthUserFromToken } from '../middleware/auth.ts';
 import { extractCookieFromHeader } from './authTokens.ts';
 import { canWsClientReceiveEvent } from '../core/verificationWorkflow.ts';
@@ -63,6 +63,7 @@ export interface WsBroadcastEvent {
 export interface WsAudienceScope {
   userIds?: number[];
   storeId?: number | null;
+  storeIds?: number[];
   driverId?: number | null;
   customerId?: number | null;
   publicEvent?: boolean;
@@ -330,10 +331,19 @@ class WsHub {
     };
     const serialized = JSON.stringify(message);
     let delivered = false;
-    for (const [client, ctx] of this.clients.entries()) {
+    for (const [client, ctx] of Array.from(this.clients.entries())) {
       if (client.readyState === WebSocket.OPEN && ctx.userId === targetUserId) {
-        client.send(serialized);
-        delivered = true;
+        try {
+          client.send(serialized);
+          delivered = true;
+        } catch {
+          this.clients.delete(client);
+          try {
+            client.terminate();
+          } catch {
+            // ignore terminate error
+          }
+        }
       }
     }
     return delivered;
@@ -411,10 +421,19 @@ class WsHub {
     };
     const serialized = JSON.stringify(message);
 
-    for (const [client, ctx] of this.clients.entries()) {
+    for (const [client, ctx] of Array.from(this.clients.entries())) {
       if (client.readyState !== WebSocket.OPEN) continue;
       if (canWsClientReceiveEvent(ctx, event, payload, scope)) {
-        client.send(serialized);
+        try {
+          client.send(serialized);
+        } catch {
+          this.clients.delete(client);
+          try {
+            client.terminate();
+          } catch {
+            // ignore terminate error
+          }
+        }
       }
     }
   }
@@ -430,24 +449,38 @@ class WsHub {
         ),
       );
 
-    // Resolve customer userIds & storeIds linked to active deliveries for this driver
+    // Resolve all customer userIds & storeIds linked to active deliveries for this driver
     const userIds: number[] = [];
-    const storeId = activeOrderRows[0]?.storeId ?? null;
+    const storeIds = Array.from(
+      new Set(
+        activeOrderRows
+          .map((o) => o.storeId)
+          .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0),
+      ),
+    );
     if (activeOrderRows.length > 0) {
-      const custIds = activeOrderRows.map((o) => o.customerId);
-      const { customers } = await import('../db/schema.ts');
-      const custRows = await db
-        .select({ userId: customers.userId })
-        .from(customers)
-        .where(inArray(customers.id, custIds));
-      for (const c of custRows) {
-        if (c.userId) userIds.push(c.userId);
+      const custIds = Array.from(
+        new Set(
+          activeOrderRows
+            .map((o) => o.customerId)
+            .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0),
+        ),
+      );
+      if (custIds.length > 0) {
+        const custRows = await db
+          .select({ userId: customers.userId })
+          .from(customers)
+          .where(inArray(customers.id, custIds));
+        for (const c of custRows) {
+          if (c.userId) userIds.push(c.userId);
+        }
       }
     }
 
     this.broadcast('driver:location_updated', payload, {
       driverId,
-      storeId,
+      storeId: storeIds[0] ?? null,
+      storeIds,
       userIds,
     });
   }

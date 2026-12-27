@@ -261,13 +261,54 @@ export async function apiRequest<T>(
   };
 
   if (method === 'GET' && !options.body) {
-    const promise = run().finally(() => {
-      inFlightGets.delete(path);
+    let promise!: Promise<T>;
+    promise = run().finally(() => {
+      if (inFlightGets.get(path) === promise) {
+        inFlightGets.delete(path);
+      }
     });
     inFlightGets.set(path, promise);
     return promise;
   }
   return run();
+}
+
+export async function downloadAuthenticatedCsv(url: string, fallbackFilename: string): Promise<void> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  const activeToken = getInMemoryToken();
+  if (activeToken) {
+    headers['Authorization'] = `Bearer ${activeToken}`;
+  }
+  const response = await fetch(url, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const errPayload = (await response.json().catch(() => ({}))) as { error?: string; errorAr?: string };
+    const docLang = typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en' : 'ar';
+    throw new ApiHttpError(
+      formatFriendlyHttpError(response.status, errPayload.errorAr, errPayload.error, docLang),
+      response.status,
+    );
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    const disp = response.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="?([^"]+)"?/i);
+    a.download = match?.[1] || fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function uploadFileToApi(file: File, entityType = 'GENERAL'): Promise<{ fileUrl: string }> {
@@ -431,6 +472,14 @@ function ensureSharedWsConnected(): void {
         if (!parsed.event || parsed.event === 'connected' || parsed.event === 'pong' || parsed.event === 'resync:ack') {
           return;
         }
+        if (parsed.event === 'session:revoked') {
+          const payload = parsed.payload ?? {};
+          setInMemoryToken(null);
+          for (const listener of wsListeners) {
+            listener.onEvent(parsed.event, payload);
+          }
+          return;
+        }
         if (markSharedEventSeen(parsed.eventId)) return;
         const payload = parsed.payload ?? {};
         for (const listener of wsListeners) {
@@ -445,11 +494,16 @@ function ensureSharedWsConnected(): void {
       scheduleSharedPollingFallback();
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (activeWs === ws) activeWs = null;
       if (wsPingTimer) {
         clearInterval(wsPingTimer);
         wsPingTimer = null;
+      }
+      if (ev?.code === 4001) {
+        clearSharedPollingFallback();
+        setInMemoryToken(null);
+        return;
       }
       if (wsListeners.size > 0) {
         scheduleSharedPollingFallback();

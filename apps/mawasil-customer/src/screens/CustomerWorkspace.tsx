@@ -45,6 +45,7 @@ import {
   filterVisibleCustomerProducts,
   filterVisibleCustomerStores,
   isStoreDetailRemovedError,
+  resolveStoreMenuViewState,
   shouldApplyCatalogResponse,
   syncOpenStoreStatus,
 } from '../services/liveCatalogSync';
@@ -177,6 +178,9 @@ export function CustomerWorkspace({
   const [activeStoreCatId, setActiveStoreCatId] = useState<number | 'all'>('all');
   const [menuSearch, setMenuSearch] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRefreshing, setDetailRefreshing] = useState(false);
+  const [detailLoadedSlug, setDetailLoadedSlug] = useState<string | null>(null);
+  const [detailNetworkError, setDetailNetworkError] = useState('');
   const [catalogUpdateNotice, setCatalogUpdateNotice] = useState<string>('');
   const [optionProduct, setOptionProduct] = useState<ProductItem | null>(null);
   const [optionSelections, setOptionSelections] = useState<string[]>([]);
@@ -294,6 +298,12 @@ export function CustomerWorkspace({
 
   useEffect(() => {
     selectedStoreSlugRef.current = selectedStoreSlug;
+    if (selectedStoreSlug === null) {
+      setDetailLoadedSlug(null);
+      setDetailNetworkError('');
+      setDetailLoading(false);
+      setDetailRefreshing(false);
+    }
   }, [selectedStoreSlug]);
 
   useEffect(() => {
@@ -340,11 +350,16 @@ export function CustomerWorkspace({
   }, [searchQ, activeType, selectedZoneId]);
 
   const loadStoreDetailFresh = useCallback(
-    async (slug: string, options: { silent?: boolean; closeOnError?: boolean } = {}) => {
-      const { silent = true, closeOnError = false } = options;
+    async (slug: string, options: { silent?: boolean; manualRefresh?: boolean } = {}) => {
+      const { silent = true, manualRefresh = false } = options;
       const reqSeq = ++detailReqSeqRef.current;
-      if (!silent) {
+      if (manualRefresh) {
+        setDetailRefreshing(true);
+      } else if (!silent) {
         setDetailLoading(true);
+      }
+      if (!silent || manualRefresh) {
+        setDetailNetworkError('');
       }
       try {
         await invalidateApiCache(`/api/public/stores/${encodeURIComponent(slug)}`);
@@ -358,8 +373,11 @@ export function CustomerWorkspace({
 
         if (filterVisibleCustomerStores([res.store]).length === 0) {
           setStores((prev) => prev.filter((s) => s.slug !== slug && s.id !== res.store.id));
+          selectedStoreSlugRef.current = null;
           setSelectedStoreSlug(null);
           setStoreDetail(null);
+          setDetailLoadedSlug(null);
+          setDetailNetworkError('');
           setBannerError(
             t('لم يعد هذا المتجر متاحاً أو معتمداً للطلب حالياً.', 'This store is no longer approved or available for ordering.'),
           );
@@ -368,6 +386,8 @@ export function CustomerWorkspace({
 
         const syncedStore = syncOpenStoreStatus(res.store, storesRef.current);
         const visibleProducts = filterVisibleCustomerProducts(res.products ?? []);
+        setDetailNetworkError('');
+        setDetailLoadedSlug(slug);
         setStoreDetail({
           store: syncedStore,
           categories: res.categories ?? [],
@@ -378,21 +398,22 @@ export function CustomerWorkspace({
         if (!shouldApplyCatalogResponse(reqSeq, latestDetailSeqRef.current)) return;
         if (isStoreDetailRemovedError(err)) {
           setStores((prev) => prev.filter((s) => s.slug !== slug));
+          selectedStoreSlugRef.current = null;
           setSelectedStoreSlug(null);
           setStoreDetail(null);
+          setDetailLoadedSlug(null);
+          setDetailNetworkError('');
           setBannerError(
             t('لم يعد هذا المتجر متاحاً أو معتمداً للطلب حالياً.', 'This store is no longer approved or available for ordering.'),
           );
           return;
         }
-        if (closeOnError) {
-          setBannerError((err as Error).message);
-          setSelectedStoreSlug(null);
-          setStoreDetail(null);
-        }
+        const msg = (err as Error)?.message || t('تعذر تحميل قائمة المتجر، تحقق من الاتصال وحاول مجدداً.', 'Could not load store menu. Check your connection and retry.');
+        setDetailNetworkError(msg);
       } finally {
-        if (!silent) {
+        if (detailReqSeqRef.current === reqSeq || selectedStoreSlugRef.current !== slug) {
           setDetailLoading(false);
+          setDetailRefreshing(false);
         }
       }
     },
@@ -445,9 +466,9 @@ export function CustomerWorkspace({
       checkBiometricAvailability().catch(() => null),
     ]);
     setAddresses(addrRes.addresses ?? []);
-    if (addrRes.addresses?.length && !selectedAddressId) {
+    if (addrRes.addresses?.length) {
       const def = addrRes.addresses.find((a) => a.isDefault) ?? addrRes.addresses[0];
-      setSelectedAddressId(def.id);
+      setSelectedAddressId((prev) => prev || def.id);
     }
     setFavorites(favRes.favorites ?? []);
     if (ordRes) {
@@ -468,7 +489,7 @@ export function CustomerWorkspace({
     setLoyalty(loyRes);
     setSessionsList((sessRes.sessions ?? []).filter((s) => !s.revokedAt).slice(0, 5));
     setBioAvail(bio);
-  }, [user, selectedAddressId]);
+  }, [user]);
 
   const syncOfflineAndHealth = useCallback(async () => {
     const alive = await pingServerHealth();
@@ -725,14 +746,19 @@ export function CustomerWorkspace({
     return () => clearInterval(timer);
   }, [user, orders, activeOrderModal, loadCustomerData, syncOfflineAndHealth]);
 
-  const openStore = async (slug: string) => {
+  const openStore = async (slug: string, options: { manualRefresh?: boolean } = {}) => {
     const previewStore = storesRef.current.find((s) => s.slug === slug) ?? null;
+    const isSwitchingStore = selectedStoreSlugRef.current !== slug;
     selectedStoreSlugRef.current = slug;
     setSelectedStoreSlug(slug);
-    setStoreDetail(previewStore ? { store: previewStore, categories: [], products: [] } : null);
-    setActiveStoreCatId('all');
-    setMenuSearch('');
-    await loadStoreDetailFresh(slug, { silent: false, closeOnError: true });
+    if (isSwitchingStore) {
+      setStoreDetail(previewStore ? { store: previewStore, categories: [], products: [] } : null);
+      setDetailLoadedSlug(null);
+      setActiveStoreCatId('all');
+      setMenuSearch('');
+    }
+    setDetailNetworkError('');
+    await loadStoreDetailFresh(slug, { silent: false, manualRefresh: options.manualRefresh });
   };
 
   const toggleFavorite = async (storeId: number) => {
@@ -1471,16 +1497,27 @@ export function CustomerWorkspace({
             contentContainerStyle={styles.scrollPad}
             refreshControl={
               <RefreshControl
-                refreshing={detailLoading}
+                refreshing={detailRefreshing}
                 onRefresh={() => {
                   if (selectedStoreSlug) {
-                    void openStore(selectedStoreSlug);
+                    void openStore(selectedStoreSlug, { manualRefresh: true });
                   }
                 }}
               />
             }
           >
-            <Pressable onPress={() => { setSelectedStoreSlug(null); setStoreDetail(null); }} style={[styles.backBtn, { backgroundColor: c.card, borderColor: c.border }]}>
+            <Pressable
+              onPress={() => {
+                selectedStoreSlugRef.current = null;
+                setSelectedStoreSlug(null);
+                setStoreDetail(null);
+                setDetailLoadedSlug(null);
+                setDetailNetworkError('');
+                setDetailLoading(false);
+                setDetailRefreshing(false);
+              }}
+              style={[styles.backBtn, { backgroundColor: c.card, borderColor: c.border }]}
+            >
               <Text style={[styles.backBtnText, { color: c.ink }]}>← {t('العودة للمتاجر', 'Back to Stores')}</Text>
             </Pressable>
 
@@ -1545,7 +1582,39 @@ export function CustomerWorkspace({
                   return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
                 });
 
-              if (detailLoading && visibleMenuProducts.length === 0) {
+              const menuViewState = resolveStoreMenuViewState({
+                selectedStoreSlug,
+                detailLoadedSlug,
+                detailLoading,
+                detailNetworkError,
+                visibleProductsCount: visibleMenuProducts.length,
+                filteredProductsCount: filteredMenuProducts.length,
+              });
+
+              if (menuViewState === 'error') {
+                return (
+                  <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.danger, gap: 10 }]}>
+                    <Ionicons name="cloud-offline-outline" size={26} color={c.danger} />
+                    <Text style={[styles.mutedText, { color: c.danger, fontWeight: '700', textAlign: 'center' }]}>
+                      {t('تعذر تحميل قائمة المتجر بسبب خطأ في الاتصال أو الخادم.', 'Could not load store menu due to a connection or server error.')}
+                    </Text>
+                    <Text style={[styles.mutedText, { color: c.muted, fontSize: 11, textAlign: 'center' }]}>
+                      {detailNetworkError}
+                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        if (selectedStoreSlug) {
+                          void openStore(selectedStoreSlug, { manualRefresh: false });
+                        }
+                      }}
+                      style={[styles.primaryBtn, { backgroundColor: c.gold }]}
+                    >
+                      <Text style={[styles.primaryBtnText, { color: c.obsidian }]}>{t('إعادة المحاولة', 'Retry')}</Text>
+                    </Pressable>
+                  </View>
+                );
+              }
+              if (menuViewState === 'loading') {
                 return (
                   <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 8 }]}>
                     <ActivityIndicator color={c.gold} />
@@ -1553,27 +1622,32 @@ export function CustomerWorkspace({
                   </View>
                 );
               }
-              if (filteredMenuProducts.length === 0) {
+              if (menuViewState === 'empty') {
+                return (
+                  <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 8 }]}>
+                    <Text style={[styles.mutedText, { color: c.muted, textAlign: 'center' }]}>
+                      {t('لا توجد وجبات متاحة في قائمة هذا المتجر حالياً.', 'No available meals in this store menu right now.')}
+                    </Text>
+                  </View>
+                );
+              }
+              if (menuViewState === 'filtered_empty') {
                 return (
                   <View style={[styles.emptyCard, { backgroundColor: c.card, borderColor: c.border, gap: 10 }]}>
                     <Text style={[styles.mutedText, { color: c.muted }]}>
-                      {visibleMenuProducts.length === 0
-                        ? t('لا توجد وجبات متاحة في قائمة هذا المتجر حالياً.', 'No available meals in this store menu right now.')
-                        : t('لا توجد وجبات مطابقة للبحث أو التصنيف المحدد.', 'No items match the current search or category.')}
+                      {t('لا توجد وجبات مطابقة للبحث أو التصنيف المحدد.', 'No items match the current search or category.')}
                     </Text>
-                    {visibleMenuProducts.length > 0 ? (
-                      <Pressable
-                        onPress={() => {
-                          setActiveStoreCatId('all');
-                          setMenuSearch('');
-                        }}
-                        style={[styles.addBtn, { backgroundColor: c.obsidian, alignSelf: 'center', paddingHorizontal: 16 }]}
-                      >
-                        <Text style={[styles.addBtnText, { color: c.goldBright }]}>
-                          {t('عرض جميع الأصناف', 'Show All Items')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
+                    <Pressable
+                      onPress={() => {
+                        setActiveStoreCatId('all');
+                        setMenuSearch('');
+                      }}
+                      style={[styles.addBtn, { backgroundColor: c.obsidian, alignSelf: 'center', paddingHorizontal: 16 }]}
+                    >
+                      <Text style={[styles.addBtnText, { color: c.goldBright }]}>
+                        {t('عرض جميع الأصناف', 'Show All Items')}
+                      </Text>
+                    </Pressable>
                   </View>
                 );
               }

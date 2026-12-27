@@ -7,12 +7,18 @@ interface DesktopConfig {
 }
 
 const PROD_SERVER_URL = 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio';
-const OLD_PREVIEW_PATTERN = /^https:\/\/ais-pre-[a-z0-9-]+\.[a-z0-9-]+\.run\.app\/?$/i;
+const OLD_PREVIEW_PATTERN = /^https?:\/\/ais-(?:pre|dev)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app\/?$/i;
 
 function normalizeServerUrl(url?: string): string {
   const clean = (url || '').trim().replace(/\/+$/, '');
   if (!clean || OLD_PREVIEW_PATTERN.test(clean)) return getDefaultServerUrl();
-  return clean;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return getDefaultServerUrl();
+    return parsed.origin;
+  } catch {
+    return getDefaultServerUrl();
+  }
 }
 
 function getConfigPath(): string {
@@ -86,8 +92,7 @@ function createWindow(): void {
 app.whenReady().then(() => {
   const handleGetConfig = () => readConfig();
   const handleSetServerUrl = (_event: Electron.IpcMainInvokeEvent, serverUrl: string) => {
-    const raw = String(serverUrl || '').trim().replace(/\/+$/, '');
-    const clean = /^https?:\/\/[^/\s]+/i.test(raw) ? normalizeServerUrl(raw) : getDefaultServerUrl();
+    const clean = normalizeServerUrl(String(serverUrl || ''));
     writeConfig({ serverUrl: clean });
     return { serverUrl: clean };
   };

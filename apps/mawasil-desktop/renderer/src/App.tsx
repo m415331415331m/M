@@ -181,11 +181,24 @@ export default function DesktopApp() {
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch(`${serverUrl}${path}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      });
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(() => controller.abort(), 15_000);
+      let res: Response;
+      try {
+        res = await fetch(`${serverUrl}${path}`, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          throw new Error(t('انتهت مهلة الاتصال بالخادم، يرجى المحاولة مجدداً.', 'Server request timed out. Please try again.'));
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeoutTimer);
+      }
       const isAuthSubmit =
         path.startsWith('/api/auth/login') ||
         path.startsWith('/api/auth/register') ||
@@ -215,8 +228,10 @@ export default function DesktopApp() {
 
   useEffect(() => {
     fetch(`${serverUrl}/api/public/site-config`)
-      .then((r) => r.json())
-      .then((cfg) => setSiteConfig(cfg))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg) setSiteConfig(cfg);
+      })
       .catch(() => {});
   }, [serverUrl]);
 
@@ -235,37 +250,68 @@ export default function DesktopApp() {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let hasConnectedOnce = false;
+    let attempt = 0;
     const seenEventIds = new Set<string>();
 
     const connect = () => {
       if (closed) return;
-      socket = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}&portal=desktop-console`);
-      wsRef.current = socket;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}&portal=desktop-console`);
+      } catch {
+        const delay = Math.min(15_000, 1500 * Math.pow(2, attempt));
+        attempt += 1;
+        retryTimer = setTimeout(connect, delay);
+        return;
+      }
+      socket = ws;
+      wsRef.current = ws;
 
-      socket.onopen = () => {
+      ws.onopen = () => {
+        if (closed || socket !== ws) return;
+        attempt = 0;
         setWsConnected(true);
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
-          if (socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'ping' }));
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
           }
         }, 25_000);
         if (hasConnectedOnce) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'resync' }));
+          }
           setWsTick((n) => n + 1);
         }
         hasConnectedOnce = true;
       };
-      socket.onclose = () => {
+      ws.onerror = () => {
+        if (!closed && socket === ws) {
+          setWsConnected(false);
+        }
+      };
+      ws.onclose = (ev) => {
+        if (socket !== ws) return;
+        socket = null;
+        if (wsRef.current === ws) wsRef.current = null;
         setWsConnected(false);
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
         }
+        if (ev?.code === 4001) {
+          clearSessionState();
+          setError(t('انتهت صلاحية الجلسة أو تم إلغاؤها، يرجى تسجيل الدخول مجدداً.', 'Session expired or revoked. Please sign in again.'));
+          return;
+        }
         if (!closed) {
-          retryTimer = setTimeout(connect, 3000);
+          const delay = Math.min(15_000, 1500 * Math.pow(2, attempt));
+          attempt += 1;
+          retryTimer = setTimeout(connect, delay);
         }
       };
-      socket.onmessage = (evt) => {
+      ws.onmessage = (evt) => {
+        if (closed || socket !== ws) return;
         try {
           const msg = JSON.parse(evt.data) as { event?: string; eventId?: string; payload?: Record<string, unknown> };
           if (!msg.event || msg.event === 'connected' || msg.event === 'pong' || msg.event === 'resync:ack') return;

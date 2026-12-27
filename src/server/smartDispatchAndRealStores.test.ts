@@ -5,10 +5,13 @@ import { and, desc, eq, inArray } from 'drizzle-orm';
 import { createPool, db } from '../db/index.ts';
 import {
   auditLogs,
+  categories,
   customers,
+  deliveryZones,
   driverAssignments,
   driverLocations,
   drivers,
+  merchants,
   notifications,
   orderItems,
   orders,
@@ -109,6 +112,11 @@ test('Real registered restaurants, smart AUTO/MANUAL dispatch, GPS freshness, dr
   const createdCustomerIds: number[] = [];
   const createdOrderIds: number[] = [];
   const createdStoreStaffIds: number[] = [];
+  const createdProductIds: number[] = [];
+  const createdCategoryIds: number[] = [];
+  const createdStoreIds: number[] = [];
+  const createdMerchantIds: number[] = [];
+  const createdZoneIds: number[] = [];
 
   let adminToken = '';
   let originalSanaaRating: string | null = null;
@@ -123,28 +131,179 @@ test('Real registered restaurants, smart AUTO/MANUAL dispatch, GPS freshness, dr
 
   try {
     // -------------------------------------------------------------------------
-    // 1. REAL REGISTERED RESTAURANTS CHECK (NO FAKE RESTAURANTS)
+    // 1. SEED ISOLATED APPROVED STORES & PUBLIC API DISCOVERY VERIFICATION
     // -------------------------------------------------------------------------
+    const [sanaaZone] = await db
+      .insert(deliveryZones)
+      .values({
+        nameAr: `نطاق اختبار صنعاء ${suffix}`,
+        nameEn: `Sanaa Test Zone ${suffix}`,
+        country: 'اليمن',
+        city: 'صنعاء',
+        currencyCode: 'YER',
+        centerLat: 15.3694,
+        centerLng: 44.191,
+        radiusKm: 18,
+        baseFee: '1000.00',
+        perKmFee: '300.00',
+        isActive: true,
+      })
+      .returning();
+    createdZoneIds.push(sanaaZone.id);
+
+    const [adenZone] = await db
+      .insert(deliveryZones)
+      .values({
+        nameAr: `نطاق اختبار عدن ${suffix}`,
+        nameEn: `Aden Test Zone ${suffix}`,
+        country: 'اليمن',
+        city: 'عدن',
+        currencyCode: 'YER',
+        centerLat: 12.7855,
+        centerLng: 45.0187,
+        radiusKm: 18,
+        baseFee: '1000.00',
+        perKmFee: '300.00',
+        isActive: true,
+      })
+      .returning();
+    createdZoneIds.push(adenZone.id);
+
+    const [sanaaMerchant] = await db
+      .insert(merchants)
+      .values({
+        nameAr: `تاجر اختبار صنعاء ${suffix}`,
+        nameEn: `Sanaa Dispatch Merchant ${suffix}`,
+        slug: `sanaa-dispatch-merchant-${suffix}`,
+        type: 'restaurant',
+        verificationStatus: 'APPROVED',
+        isOpen: true,
+      })
+      .returning();
+    createdMerchantIds.push(sanaaMerchant.id);
+
+    const [adenMerchant] = await db
+      .insert(merchants)
+      .values({
+        nameAr: `تاجر اختبار عدن ${suffix}`,
+        nameEn: `Aden Dispatch Merchant ${suffix}`,
+        slug: `aden-dispatch-merchant-${suffix}`,
+        type: 'restaurant',
+        verificationStatus: 'APPROVED',
+        isOpen: true,
+      })
+      .returning();
+    createdMerchantIds.push(adenMerchant.id);
+
+    const [sanaaDbStore] = await db
+      .insert(stores)
+      .values({
+        merchantId: sanaaMerchant.id,
+        zoneId: sanaaZone.id,
+        nameAr: `مطعم اختبار صنعاء ${suffix}`,
+        nameEn: `Sanaa Test Kitchen ${suffix}`,
+        slug: `sanaa-dispatch-store-${suffix}`,
+        type: 'restaurant',
+        imageUrl: 'https://images.wesal.local/test-sanaa.jpg',
+        addressText: 'صنعاء — شارع حدة',
+        country: 'اليمن',
+        city: 'صنعاء',
+        currencyCode: 'YER',
+        lat: 15.3694,
+        lng: 44.191,
+        isOpen: true,
+      })
+      .returning();
+    createdStoreIds.push(sanaaDbStore.id);
+
+    const [adenDbStore] = await db
+      .insert(stores)
+      .values({
+        merchantId: adenMerchant.id,
+        zoneId: adenZone.id,
+        nameAr: `مطعم اختبار عدن ${suffix}`,
+        nameEn: `Aden Test Seafood ${suffix}`,
+        slug: `aden-dispatch-store-${suffix}`,
+        type: 'restaurant',
+        imageUrl: 'https://images.wesal.local/test-aden.jpg',
+        addressText: 'عدن — المعلا',
+        country: 'اليمن',
+        city: 'عدن',
+        currencyCode: 'YER',
+        lat: 12.7855,
+        lng: 45.0187,
+        isOpen: true,
+      })
+      .returning();
+    createdStoreIds.push(adenDbStore.id);
+
+    const [sanaaCat] = await db
+      .insert(categories)
+      .values({
+        merchantId: sanaaMerchant.id,
+        storeId: sanaaDbStore.id,
+        nameAr: 'وجبات رئيسية',
+        nameEn: 'Main Meals',
+        slug: `sanaa-cat-${suffix}`,
+      })
+      .returning();
+    createdCategoryIds.push(sanaaCat.id);
+
+    const [adenCat] = await db
+      .insert(categories)
+      .values({
+        merchantId: adenMerchant.id,
+        storeId: adenDbStore.id,
+        nameAr: 'مأكولات بحرية',
+        nameEn: 'Seafood',
+        slug: `aden-cat-${suffix}`,
+      })
+      .returning();
+    createdCategoryIds.push(adenCat.id);
+
+    const [sanaaDbProd] = await db
+      .insert(products)
+      .values({
+        merchantId: sanaaMerchant.id,
+        storeId: sanaaDbStore.id,
+        categoryId: sanaaCat.id,
+        nameAr: 'مندي لحم اختياري',
+        nameEn: 'Test Mandi Lamb',
+        price: '3500.00',
+        stockQty: 40,
+        isAvailable: true,
+      })
+      .returning();
+    createdProductIds.push(sanaaDbProd.id);
+
+    const [adenDbProd] = await db
+      .insert(products)
+      .values({
+        merchantId: adenMerchant.id,
+        storeId: adenDbStore.id,
+        categoryId: adenCat.id,
+        nameAr: 'سمك مشوي عدني',
+        nameEn: 'Aden Grilled Fish',
+        price: '4200.00',
+        stockQty: 40,
+        isAvailable: true,
+      })
+      .returning();
+    createdProductIds.push(adenDbProd.id);
+
     const publicStoresRes = await api<{
       stores: Array<{ id: number; slug: string; nameAr: string; nameEn: string; zoneId: number | null; lat: number; lng: number }>;
     }>('/api/public/stores');
     assert.equal(publicStoresRes.status, 200);
     const storesList = publicStoresRes.data.stores;
-    assert.ok(storesList.length >= 6, 'Expected real registered stores from PostgreSQL');
+    assert.ok(storesList.length >= 2, 'Expected registered stores from PostgreSQL via /api/public/stores');
 
-    const sanaaStore = storesList.find((s) => s.slug === 'qasr-saba-royal-kitchen');
-    const adenStore = storesList.find((s) => s.slug === 'aden-harbor-seafood-grill');
-    assert.ok(sanaaStore, 'Expected real store qasr-saba-royal-kitchen in DB');
-    assert.ok(adenStore, 'Expected real store aden-harbor-seafood-grill in DB');
+    const sanaaStore = storesList.find((s) => s.slug === sanaaDbStore.slug);
+    const adenStore = storesList.find((s) => s.slug === adenDbStore.slug);
+    assert.ok(sanaaStore, 'Expected isolated Sanaa test store via /api/public/stores');
+    assert.ok(adenStore, 'Expected isolated Aden test store via /api/public/stores');
     sanaaStoreId = sanaaStore.id;
     adenStoreId = adenStore.id;
-
-    // Verify "حرفي" does not falsely exist in public stores
-    assert.equal(
-      storesList.some((s) => s.nameAr.includes('حرفي') || s.slug.includes('hirafi')),
-      false,
-      'Must report truthfully that حرفي does not exist in DB',
-    );
 
     const [sanaaRow] = await db.select().from(stores).where(eq(stores.id, sanaaStore.id)).limit(1);
     const [adenRow] = await db.select().from(stores).where(eq(stores.id, adenStore.id)).limit(1);
@@ -157,7 +316,7 @@ test('Real registered restaurants, smart AUTO/MANUAL dispatch, GPS freshness, dr
     }>(`/api/public/stores/${sanaaStore.slug}`);
     assert.equal(sanaaDetail.status, 200);
     const sanaaProduct = sanaaDetail.data.products.find((p) => p.isAvailable);
-    assert.ok(sanaaProduct, 'Expected available product on qasr-saba-royal-kitchen');
+    assert.ok(sanaaProduct, 'Expected available product on Sanaa test store');
 
     const adenDetail = await api<{
       store: { id: number; slug: string };
@@ -165,7 +324,7 @@ test('Real registered restaurants, smart AUTO/MANUAL dispatch, GPS freshness, dr
     }>(`/api/public/stores/${adenStore.slug}`);
     assert.equal(adenDetail.status, 200);
     const adenProduct = adenDetail.data.products.find((p) => p.isAvailable);
-    assert.ok(adenProduct, 'Expected available product on aden-harbor-seafood-grill');
+    assert.ok(adenProduct, 'Expected available product on Aden test store');
 
     // Quote check on real store
     const quoteRes = await api<{ distanceKm: number; pricing: { subtotal: number; deliveryFee: number; totalAmount: number } }>(
@@ -821,6 +980,21 @@ test('Real registered restaurants, smart AUTO/MANUAL dispatch, GPS freshness, dr
     }
     if (createdStoreStaffIds.length > 0) {
       await db.delete(storeStaff).where(inArray(storeStaff.id, createdStoreStaffIds));
+    }
+    if (createdProductIds.length > 0) {
+      await db.delete(products).where(inArray(products.id, createdProductIds));
+    }
+    if (createdCategoryIds.length > 0) {
+      await db.delete(categories).where(inArray(categories.id, createdCategoryIds));
+    }
+    if (createdStoreIds.length > 0) {
+      await db.delete(stores).where(inArray(stores.id, createdStoreIds));
+    }
+    if (createdMerchantIds.length > 0) {
+      await db.delete(merchants).where(inArray(merchants.id, createdMerchantIds));
+    }
+    if (createdZoneIds.length > 0) {
+      await db.delete(deliveryZones).where(inArray(deliveryZones.id, createdZoneIds));
     }
     if (createdCustomerIds.length > 0) {
       await db.delete(customers).where(inArray(customers.id, createdCustomerIds));

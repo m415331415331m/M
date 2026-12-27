@@ -213,7 +213,8 @@ export function MerchantWorkspace({
       }
 
       if (myStoreRes.store) {
-        if (!selectedStoreId) setSelectedStoreId(myStoreRes.store.id);
+        const resolvedStoreId = myStoreRes.store.id;
+        setSelectedStoreId((prev) => prev || resolvedStoreId);
         setStoreForm({
           nameAr: myStoreRes.store.nameAr || '',
           nameEn: myStoreRes.store.nameEn || '',
@@ -232,7 +233,7 @@ export function MerchantWorkspace({
     } catch (err) {
       onError((err as Error).message);
     }
-  }, [apiCall, onError, selectedStoreId, storeQuery]);
+  }, [apiCall, onError, storeQuery]);
 
   useEffect(() => {
     loadMerchantData();
@@ -683,8 +684,12 @@ export function MerchantWorkspace({
                       type="button"
                       onClick={async () => {
                         setChatOrder(ord);
-                        const res = await apiCall<{ messages: typeof chatMessages }>(`/api/orders/${ord.id}/messages`);
-                        setChatMessages(res.messages ?? []);
+                        try {
+                          const res = await apiCall<{ messages: typeof chatMessages }>(`/api/orders/${ord.id}/messages`);
+                          setChatMessages(res.messages ?? []);
+                        } catch (err) {
+                          onError((err as Error).message);
+                        }
                       }}
                       style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
                     >
@@ -1380,9 +1385,13 @@ export function MerchantWorkspace({
                 type="button"
                 onClick={async () => {
                   if (!chatInput.trim()) return;
-                  const res = await apiCall<{ message: typeof chatMessages[number] }>(`/api/orders/${chatOrder.id}/messages`, 'POST', { message: chatInput.trim() });
-                  setChatMessages((p) => [...p, res.message]);
-                  setChatInput('');
+                  try {
+                    const res = await apiCall<{ message: typeof chatMessages[number] }>(`/api/orders/${chatOrder.id}/messages`, 'POST', { message: chatInput.trim() });
+                    setChatMessages((p) => [...p, res.message]);
+                    setChatInput('');
+                  } catch (err) {
+                    onError((err as Error).message);
+                  }
                 }}
                 style={{ padding: '8px 14px', background: theme.accentHover, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
               >

@@ -128,6 +128,24 @@ export function getNextAllowedStatuses(status: OrderStatus, role: ActorRole): Or
   return targets.filter((target) => validateOrderTransition(status, target, role).valid);
 }
 
+export function shouldProceedAfterAtomicOrderUpdate<T>(updatedRows: ReadonlyArray<T>): updatedRows is [T, ...T[]] {
+  return updatedRows.length > 0;
+}
+
+export function resolveMerchantRecordForStore<T extends { id: number }>(
+  storeMerchantId: number | null | undefined,
+  ownedMerchants: ReadonlyArray<T>,
+  storeMerchants: ReadonlyArray<T>,
+): T | null {
+  if (storeMerchantId) {
+    const ownedMatch = ownedMerchants.find((m) => m.id === storeMerchantId);
+    if (ownedMatch) return ownedMatch;
+    const storeMatch = storeMerchants.find((m) => m.id === storeMerchantId);
+    if (storeMatch) return storeMatch;
+  }
+  return ownedMerchants[0] ?? storeMerchants[0] ?? null;
+}
+
 export const ORDER_STATUS_LABELS: Record<OrderStatus, { ar: string; en: string }> = {
   PENDING: { ar: 'قيد الانتظار', en: 'Pending' },
   ACCEPTED: { ar: 'تم القبول', en: 'Accepted' },

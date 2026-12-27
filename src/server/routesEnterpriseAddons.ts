@@ -42,6 +42,7 @@ import {
 } from './notificationEngine.ts';
 import { wsHub } from './wsHub.ts';
 import { isSafeRedirectUrl } from '../core/securityValidators.ts';
+import { remediateStoreCatalogIntegrity } from './catalogIntegrityService.ts';
 
 function csvEscape(val: unknown): string {
   let str = String(val ?? '').replace(/\r?\n/g, ' ');
@@ -99,17 +100,45 @@ async function resolveMerchantStores(user: AuthenticatedUser, requestedStoreId?:
     if (!allStores.some((x) => x.id === s.id)) allStores.push(s);
   }
 
+  const resolveMerchantFor = async (targetStore: typeof stores.$inferSelect | null | undefined) => {
+    const owned = ownedMerchants.find((m) => !targetStore?.merchantId || m.id === targetStore.merchantId);
+    if (owned) return owned;
+    if (targetStore?.merchantId) {
+      const [mRow] = await db.select().from(merchants).where(eq(merchants.id, targetStore.merchantId)).limit(1);
+      if (mRow) return mRow;
+    }
+    return ownedMerchants[0] ?? null;
+  };
+
   if (requestedStoreId) {
     if (user.roleCode === 'ADMIN' || user.roleCode === 'SUPER_ADMIN') {
       const [s] = await db.select().from(stores).where(eq(stores.id, requestedStoreId)).limit(1);
-      return { forbidden: false, store: s ?? null, stores: s ? [s] : [], merchant: ownedMerchants[0] ?? null };
+      return {
+        forbidden: false,
+        store: s ?? null,
+        stores: s ? [s] : [],
+        merchant: await resolveMerchantFor(s ?? null),
+      };
     }
     const matched = allStores.find((s) => s.id === requestedStoreId);
-    if (!matched) return { forbidden: true, store: null, stores: allStores, merchant: ownedMerchants[0] ?? null };
-    return { forbidden: false, store: matched, stores: allStores, merchant: ownedMerchants[0] ?? null };
+    if (!matched) {
+      return { forbidden: true, store: null, stores: allStores, merchant: ownedMerchants[0] ?? null };
+    }
+    return {
+      forbidden: false,
+      store: matched,
+      stores: allStores,
+      merchant: await resolveMerchantFor(matched),
+    };
   }
 
-  return { forbidden: false, store: allStores[0] ?? null, stores: allStores, merchant: ownedMerchants[0] ?? null };
+  const defaultStore = allStores[0] ?? null;
+  return {
+    forbidden: false,
+    store: defaultStore,
+    stores: allStores,
+    merchant: await resolveMerchantFor(defaultStore),
+  };
 }
 
 export function registerEnterpriseAddonRoutes(router: express.Router) {
@@ -382,7 +411,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     }
 
     const [storeRow] = await db
-      .select({ store: stores, merchantStatus: merchants.verificationStatus })
+      .select({ store: stores, merchantStatus: merchants.verificationStatus, merchantOpen: merchants.isOpen })
       .from(stores)
       .innerJoin(merchants, eq(stores.merchantId, merchants.id))
       .where(eq(stores.id, product.storeId))
@@ -398,14 +427,17 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       .select()
       .from(products)
       .where(and(eq(products.storeId, storeRow.store.id), eq(products.isAvailable, true)))
-      .limit(8);
+      .limit(16);
 
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       product,
       category: cat ?? null,
-      store: storeRow.store,
-      relatedProducts: related.filter((p) => p.id !== product.id),
+      store: {
+        ...storeRow.store,
+        isOpen: storeRow.store.isOpen && storeRow.merchantOpen && !storeRow.store.isTemporarilyClosed,
+      },
+      relatedProducts: related.filter((p) => p.id !== product.id && Number(p.stockQty ?? 0) > 0).slice(0, 8),
     });
   });
 
@@ -469,6 +501,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         .filter(
           (r) =>
             r.product.isAvailable &&
+            Number(r.product.stockQty ?? 0) > 0 &&
             (r.product.nameAr.toLowerCase().includes(q) ||
               r.product.nameEn.toLowerCase().includes(q) ||
               r.product.descriptionAr.toLowerCase().includes(q)),
@@ -1271,6 +1304,12 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
             .set({ isOpen: true, isTemporarilyClosed: false, closureReason: '' })
             .where(eq(stores.merchantId, updated.entityId))
             .returning();
+          await remediateStoreCatalogIntegrity({
+            merchantId: updated.entityId,
+            actorUserId: req.authUser!.id,
+            ipAddress: req.ip ?? '',
+            reason: 'DOCUMENT_APPROVAL_AUTO_VERIFY',
+          }).catch(() => {});
           entityUpdated = true;
           wsHub.broadcast(
             'catalog:updated',
@@ -1305,6 +1344,12 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
             .where(eq(drivers.id, updated.entityId))
             .returning();
           if (drvApproved) {
+            if (drvApproved.userId) {
+              await Promise.all([
+                db.update(users).set({ isActive: true, updatedAt: new Date() }).where(eq(users.id, drvApproved.userId)),
+                ensureWalletForUser(drvApproved.userId).catch(() => null),
+              ]);
+            }
             entityUpdated = true;
             updatedDriverMeta = {
               userId: drvApproved.userId ?? null,

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const root = process.cwd();
 const checkLiveApi = process.argv.includes('--check-live-api');
@@ -313,6 +314,99 @@ if (/\bsubmitTicket\s*\(/.test(custWs) && !/(const|function)\s+submitTicket\b/.t
   pass('Support Ticket Wiring', 'Customer & Driver support ticket handlers properly defined and wired');
 }
 
+// --- Regression Guard: No .ts/.tsx relative import extensions in apps/ (prevents TS5097) ---
+const allAppCodeFiles = [
+  ...walkFiles('apps/mawasil-customer', ['.ts', '.tsx']),
+  ...walkFiles('apps/mawasil-driver', ['.ts', '.tsx']),
+  ...walkFiles('apps/mawasil-desktop', ['.ts', '.tsx']),
+];
+const tsExtImportHits = [];
+const tsExtRx = /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]+\s+from\s+)?['"]\.\.?\/[^'"]+\.tsx?['"]/;
+for (const relFile of allAppCodeFiles) {
+  const txt = readText(relFile) || '';
+  const lines = txt.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (tsExtRx.test(lines[i])) {
+      tsExtImportHits.push(`${relFile}:${i + 1}`);
+    }
+  }
+}
+if (tsExtImportHits.length > 0) {
+  fail('Mobile/Desktop Import Hygiene', `Relative .ts/.tsx import extensions break strict bundler builds: ${tsExtImportHits.join(', ')}`);
+} else {
+  pass('Mobile/Desktop Import Hygiene', `Zero .ts/.tsx relative import extensions across ${allAppCodeFiles.length} app files`);
+}
+
+// --- Regression Guard: No hardcoded private keys or cloud/API tokens ---
+const secretScanFiles = [
+  ...walkFiles('src', ['.ts', '.tsx', '.js', '.mjs']),
+  ...allAppCodeFiles,
+  ...walkFiles('scripts', ['.js', '.mjs']),
+  'server.ts',
+];
+const secretRx = /(AIza[0-9A-Za-z_-]{35}|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{30,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)/;
+const secretHits = [];
+for (const relFile of secretScanFiles) {
+  const txt = readText(relFile) || '';
+  if (secretRx.test(txt)) {
+    secretHits.push(relFile);
+  }
+}
+if (secretHits.length > 0) {
+  fail('Secret Leak Guard', `Potential hardcoded secret or private key found in: ${secretHits.join(', ')}`);
+} else {
+  pass('Secret Leak Guard', `Zero hardcoded private keys/tokens across ${secretScanFiles.length} source files`);
+}
+
+// --- Regression Guard: Cross-platform cache eviction, WS 4001 logout, and preview URL blocking ---
+const custClientTxt = readText('apps/mawasil-customer/src/api/client.ts') || '';
+const drvClientTxt = readText('apps/mawasil-driver/src/api/client.ts') || '';
+const webClientTxt = readText('src/lib/apiClient.ts') || '';
+const desktopMainTxt = readText('apps/mawasil-desktop/src/main.ts') || '';
+const desktopAppTxt = readText('apps/mawasil-desktop/renderer/src/App.tsx') || '';
+const serverRoutesTxt = readText('src/server/routes.ts') || '';
+const uploadsRoutesTxt = readText('src/server/routesUploadsAndAuthExtra.ts') || '';
+const wsHubTxt = readText('src/server/wsHub.ts') || '';
+
+const clientIntegrityErrors = [];
+if (!custClientTxt.includes("key.includes(`:${prefix}`)")) clientIntegrityErrors.push('Customer client missing scoped inFlightGets eviction');
+if (!drvClientTxt.includes("key.includes(`:${prefix}`)")) clientIntegrityErrors.push('Driver client missing scoped inFlightGets eviction');
+if (!/options\.swr\s*!==\s*false/.test(custClientTxt) || !/options\.swr\s*!==\s*false/.test(drvClientTxt)) {
+  clientIntegrityErrors.push('Mobile clients must bypass inFlightGets when options.swr === false');
+}
+if (!custClientTxt.includes('inFlightGets.get(scopedKey) === bg')) clientIntegrityErrors.push('Customer client SWR background delete unguarded');
+if (!drvClientTxt.includes('inFlightGets.get(scopedKey) === bg')) clientIntegrityErrors.push('Driver client SWR background delete unguarded');
+if (!webClientTxt.includes('inFlightGets.get(path) === promise')) clientIntegrityErrors.push('Web client inFlightGets delete unguarded');
+if (!webClientTxt.includes('ev?.code === 4001') || !webClientTxt.includes("parsed.event === 'session:revoked'")) {
+  clientIntegrityErrors.push('Web client WS must stop reconnecting on 4001 / session:revoked');
+}
+if (!desktopAppTxt.includes('ev?.code === 4001') || !desktopAppTxt.includes('AbortController')) {
+  clientIntegrityErrors.push('Desktop renderer must enforce API timeout and WS 4001 handling');
+}
+if (!desktopMainTxt.includes('ais-(?:pre|dev)-')) {
+  clientIntegrityErrors.push('Desktop main must reject both ais-pre- and ais-dev- preview URLs');
+}
+if (!serverRoutesTxt.includes('merchantOpen: merchants.isOpen') || !serverRoutesTxt.includes('availableProductsCount')) {
+  clientIntegrityErrors.push('Public store endpoints must unify merchantOpen effective isOpen and expose availableProductsCount');
+}
+if (!uploadsRoutesTxt.includes('if (!isValidUploadFilename(filename))')) {
+  clientIntegrityErrors.push('Document/upload routes must validate filename before disk/DB resolution');
+}
+if (!wsHubTxt.includes('storeIds: storeIds[0] ?? null') && !wsHubTxt.includes('storeId: storeIds[0] ?? null')) {
+  clientIntegrityErrors.push('WsHub broadcastDriverLocation must scope all active storeIds');
+}
+if (clientIntegrityErrors.length > 0) {
+  fail('Cross-Platform Integrity Guards', clientIntegrityErrors.join('; '));
+} else {
+  pass('Cross-Platform Integrity Guards', 'Cache eviction, SWR bypass, WS 4001 handling, timeouts, preview blocking, and backend scoping verified');
+}
+
+if (!String(rootPkg?.scripts?.['test:ci'] || '').includes('liveCatalogSync.test.ts')) {
+  fail('CI Test Coverage', 'package.json test:ci must include apps/mawasil-customer/src/services/liveCatalogSync.test.ts');
+} else {
+  pass('CI Test Coverage', 'Mobile liveCatalogSync regression suite is wired into test:ci');
+}
+
 if (wfText.includes('\t')) {
   fail('Workflow Formatting', '.github/workflows/mawasil-release.yml contains tab characters');
 } else if (/continue-on-error:\s*true/i.test(wfText)) {
@@ -360,6 +454,37 @@ for (const staleDir of [
   }
 }
 
+async function fetchHealthJson(url) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    const json = await res.json().catch(() => null);
+    return { status: res.status, ok: res.ok, json };
+  } catch (fetchErr) {
+    const hasProxy = Boolean(
+      process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy,
+    );
+    if (!hasProxy) throw fetchErr;
+    // Node fetch ignores HTTPS_PROXY by default; fall back to curl when an explicit outbound proxy is configured.
+    const raw = execFileSync('curl', ['-sS', '--max-time', '8', '-w', '\n%{http_code}', url], {
+      encoding: 'utf8',
+    });
+    const lastNl = raw.lastIndexOf('\n');
+    const bodyText = lastNl >= 0 ? raw.slice(0, lastNl) : raw;
+    const status = Number(lastNl >= 0 ? raw.slice(lastNl + 1).trim() : 0);
+    const json = (() => {
+      try {
+        return JSON.parse(bodyText);
+      } catch {
+        return null;
+      }
+    })();
+    return { status, ok: status >= 200 && status < 300, json };
+  }
+}
+
 async function runLiveApiCheck() {
   const apiUrlMatch = (readText('apps/mawasil-customer/src/api/client.ts') || '').match(
     /PRODUCTION_API_URL\s*=\s*['"]([^'"]+)['"]/,
@@ -368,19 +493,16 @@ async function runLiveApiCheck() {
   if (apiUrlMatch?.[1]) targets.push(apiUrlMatch[1]);
 
   for (const base of targets) {
+    const healthUrl = `${base.replace(/\/+$/, '')}/api/health`;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(`${base.replace(/\/+$/, '')}/api/health`, { signal: controller.signal });
-      clearTimeout(timer);
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.status === 'ok' && json?.database === 'connected') {
-        pass('Live API Connectivity', `${base}/api/health -> HTTP ${res.status} (${json.service}, DB connected)`);
+      const { status, ok, json } = await fetchHealthJson(healthUrl);
+      if (ok && json?.status === 'ok' && json?.database === 'connected') {
+        pass('Live API Connectivity', `${healthUrl} -> HTTP ${status} (${json.service}, DB connected)`);
       } else {
-        fail('Live API Connectivity', `${base}/api/health -> HTTP ${res.status} body=${JSON.stringify(json)}`);
+        fail('Live API Connectivity', `${healthUrl} -> HTTP ${status} body=${JSON.stringify(json)}`);
       }
     } catch (err) {
-      fail('Live API Connectivity', `${base}/api/health failed: ${err.message}`);
+      fail('Live API Connectivity', `${healthUrl} failed: ${err.message}`);
     }
   }
 }

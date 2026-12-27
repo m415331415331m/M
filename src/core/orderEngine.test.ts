@@ -4,6 +4,8 @@ import {
   getNextAllowedStatuses,
   ORDER_STATUS_LABELS,
   ORDER_TERMINAL_OR_EXCEPTION_STATES,
+  resolveMerchantRecordForStore,
+  shouldProceedAfterAtomicOrderUpdate,
   validateOrderTransition,
 } from './orderEngine';
 
@@ -50,4 +52,20 @@ test('getNextAllowedStatuses returns role-filtered transitions', () => {
   assert.deepEqual(getNextAllowedStatuses('READY_FOR_PICKUP', 'DRIVER'), ['COURIER_ASSIGNED']);
   assert.deepEqual(getNextAllowedStatuses('DELIVERED', 'SUPER_ADMIN'), ['REFUND_PENDING']);
   assert.deepEqual(getNextAllowedStatuses('REFUNDED', 'SUPER_ADMIN'), []);
+});
+
+test('shouldProceedAfterAtomicOrderUpdate prevents duplicate refunds/restocks on empty CAS update', () => {
+  assert.equal(shouldProceedAfterAtomicOrderUpdate([]), false);
+  assert.equal(shouldProceedAfterAtomicOrderUpdate([{ id: 42, status: 'CANCELLED' }]), true);
+});
+
+test('resolveMerchantRecordForStore resolves merchant for both owners and MERCHANT_STAFF/ADMIN contexts', () => {
+  const owned = [{ id: 10, slug: 'owned-merchant' }];
+  const storeList = [{ id: 25, slug: 'staff-merchant' }];
+
+  assert.equal(resolveMerchantRecordForStore(10, owned, storeList)?.id, 10);
+  // Staff/admin managing store whose merchant is not in ownedMerchants must still get the store's merchant
+  assert.equal(resolveMerchantRecordForStore(25, [], storeList)?.id, 25);
+  assert.equal(resolveMerchantRecordForStore(25, owned, storeList)?.id, 25);
+  assert.equal(resolveMerchantRecordForStore(undefined, [], []), null);
 });
