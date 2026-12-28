@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiCallFn, DesktopTheme, exportDesktopCsv, formatMoneyDesktop, Lang, SiteConfigDto } from '../types';
+import { buildAdminPendingQueueSummary, sortDriversForReview } from '../../../../../src/core/verificationWorkflow';
 import { DesktopDrawerLayout } from './DesktopDrawerLayout';
 import { DesktopDispatchCenter } from './DesktopDispatchCenter';
 
@@ -384,6 +385,11 @@ export function AdminWorkspace({
 
   const pendingDocs = documents.filter((d) => d.status === 'PENDING' || !d.status);
   const reviewedDocs = documents.filter((d) => d.status && d.status !== 'PENDING');
+  const queueSummary = buildAdminPendingQueueSummary({
+    merchants: dashboard?.merchants ?? [],
+    drivers: dashboard?.drivers ?? [],
+    documents,
+  });
 
   const navItems: Array<{ id: AdminTab; ar: string; en: string; Icon: typeof LayoutDashboard }> = [
     { id: 'overview', ar: 'نظرة عامة', en: 'Overview', Icon: LayoutDashboard },
@@ -464,9 +470,14 @@ export function AdminWorkspace({
               <IconComp size={15} />
               <span>{isAr ? it.ar : it.en}</span>
             </span>
-            {it.id === 'approvals' && pendingDocs.length > 0 && (
+            {it.id === 'approvals' && queueSummary.totalPendingActions > 0 && (
               <span style={{ padding: '1px 6px', borderRadius: 99, background: active ? theme.bg : theme.accentHover, color: active ? theme.text : theme.accentText, fontSize: 11, fontWeight: 800 }}>
-                {pendingDocs.length}
+                {queueSummary.totalPendingActions}
+              </span>
+            )}
+            {it.id === 'drivers' && queueSummary.pendingDrivers > 0 && (
+              <span style={{ padding: '1px 6px', borderRadius: 99, background: active ? theme.bg : '#B45309', color: active ? theme.text : '#FFFFFF', fontSize: 11, fontWeight: 800 }}>
+                {queueSummary.pendingDrivers}
               </span>
             )}
           </button>
@@ -560,7 +571,13 @@ export function AdminWorkspace({
                     }
                     const route = String(n.targetRoute || '').toLowerCase();
                     if (route.includes('dispatch')) setTab('dispatch');
-                    else if (route.includes('document') || route.includes('kyc')) setTab('approvals');
+                    else if (route.includes('driver')) {
+                      setDriverFilter('PENDING');
+                      setTab('drivers');
+                    } else if (route.includes('merchant')) {
+                      setMerchantFilter('PENDING');
+                      setTab('approvals');
+                    } else if (route.includes('document') || route.includes('kyc')) setTab('approvals');
                     else if (route.includes('ticket') || route.includes('support')) setTab('tickets');
                     else if (route.includes('finance') || route.includes('settlement')) setTab('finance');
                     else if (n.orderId) setTab('orders');
@@ -601,6 +618,45 @@ export function AdminWorkspace({
               <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('الإيرادات المحققة', 'Delivered Revenue')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: theme.accent }}>{formatMoneyDesktop(dashboard.kpis.totalRevenue, lang, currency)}</div></div>
               <div style={cardStyle}><div style={{ fontSize: 12, color: theme.textMuted }}>{t('المندوبون المتصلون', 'Online Drivers')}</div><div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{dashboard.kpis.onlineDrivers} / {dashboard.kpis.totalDrivers}</div></div>
             </div>
+            {queueSummary.totalPendingActions > 0 && (
+              <div style={{ ...cardStyle, border: '1px solid #D97706', background: 'rgba(245, 158, 11, 0.12)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 12 }}>
+                  <strong>{t('طلبات اعتماد جديدة بانتظار المراجعة', 'Pending Onboarding Approvals')}</strong>
+                  <div style={{ color: theme.textMuted, marginTop: 3 }}>
+                    {t(
+                      `مندوبون معلقون: ${queueSummary.pendingDrivers} · تجار معلقون: ${queueSummary.pendingMerchants} · وثائق KYC: ${queueSummary.pendingDocs}`,
+                      `Pending Drivers: ${queueSummary.pendingDrivers} · Pending Merchants: ${queueSummary.pendingMerchants} · Pending Docs: ${queueSummary.pendingDocs}`,
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {queueSummary.pendingDrivers > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDriverFilter('PENDING');
+                        setTab('drivers');
+                      }}
+                      style={{ padding: '7px 12px', background: theme.accentHover, color: theme.accentText, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}
+                    >
+                      {t(`مراجعة المندوبين (${queueSummary.pendingDrivers})`, `Review Drivers (${queueSummary.pendingDrivers})`)}
+                    </button>
+                  )}
+                  {(queueSummary.pendingMerchants > 0 || queueSummary.pendingDocs > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMerchantFilter('PENDING');
+                        setTab('approvals');
+                      }}
+                      style={{ padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 }}
+                    >
+                      {t(`الاعتمادات والوثائق (${queueSummary.pendingMerchants + queueSummary.pendingDocs})`, `Approvals (${queueSummary.pendingMerchants + queueSummary.pendingDocs})`)}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {notifHealth && (
               <div style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, fontSize: 12 }}>
                 <strong>{t('صحة محرك الإشعارات والـ Outbox', 'Notification Engine & Outbox Health')}</strong>
@@ -915,8 +971,8 @@ export function AdminWorkspace({
               </div>
             ))}
 
-            <h3 style={{ margin: 0 }}>{t('اعتماد المندوبين', 'Driver Approvals')}</h3>
-            {dashboard.drivers.map((d: Record<string, any>) => {
+            <h3 style={{ margin: 0 }}>{t(`اعتماد المندوبين (${queueSummary.pendingDrivers} بانتظار الاعتماد)`, `Driver Approvals (${queueSummary.pendingDrivers} pending)`)}</h3>
+            {sortDriversForReview(dashboard.drivers ?? []).map((d: Record<string, any>) => {
               const drvDocCount = (d.documents ?? documents.filter((doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.id)).length;
               return (
                 <div key={d.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -1006,7 +1062,9 @@ export function AdminWorkspace({
         })()}
 
         {tab === 'drivers' && dashboard && (() => {
-          const allDrivers: Array<Record<string, any>> = dashboard.drivers ?? [];
+          const allDrivers: Array<Record<string, any>> = sortDriversForReview(dashboard.drivers ?? []);
+          const countDrv = (st: string) =>
+            allDrivers.filter((d) => String(d.verificationStatus || 'PENDING').toUpperCase() === st).length;
           const filteredDrivers = driverFilter === 'ALL'
             ? allDrivers
             : allDrivers.filter((d) => String(d.verificationStatus || 'PENDING').toUpperCase() === driverFilter);
@@ -1018,10 +1076,11 @@ export function AdminWorkspace({
                   {(
                     [
                       { id: 'ALL', ar: `الكل (${allDrivers.length})`, en: `All (${allDrivers.length})` },
-                      { id: 'PENDING', ar: `بانتظار الاعتماد`, en: `Pending` },
-                      { id: 'APPROVED', ar: `معتمدون`, en: `Approved` },
-                      { id: 'NEEDS_MORE_INFO', ar: `استكمال`, en: `Needs Info` },
-                      { id: 'SUSPENDED', ar: `معلّق`, en: `Suspended` },
+                      { id: 'PENDING', ar: `بانتظار الاعتماد (${countDrv('PENDING')})`, en: `Pending (${countDrv('PENDING')})` },
+                      { id: 'APPROVED', ar: `معتمدون (${countDrv('APPROVED')})`, en: `Approved (${countDrv('APPROVED')})` },
+                      { id: 'NEEDS_MORE_INFO', ar: `استكمال (${countDrv('NEEDS_MORE_INFO')})`, en: `Needs Info (${countDrv('NEEDS_MORE_INFO')})` },
+                      { id: 'SUSPENDED', ar: `معلّق (${countDrv('SUSPENDED')})`, en: `Suspended (${countDrv('SUSPENDED')})` },
+                      { id: 'REJECTED', ar: `مرفوض (${countDrv('REJECTED')})`, en: `Rejected (${countDrv('REJECTED')})` },
                     ] as const
                   ).map((f) => (
                     <button

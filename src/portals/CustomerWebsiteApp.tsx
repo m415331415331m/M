@@ -1342,14 +1342,24 @@ export function CustomerWebsiteApp() {
 
       <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
         <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-            <span>{localizeCityName(store.city, isAr ? 'ar' : 'en')}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
+              <span>{localizeCityName(store.city, isAr ? 'ar' : 'en')}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{store.ratingAvg} ★</span>
               <span aria-hidden="true">·</span>
               <span className={closed ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
                 {closed ? t('مغلق مؤقتاً', 'Closed') : t('مفتوح الآن', 'Open Now')}
               </span>
+              {typeof store.availableProductsCount === 'number' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={store.availableProductsCount > 0 ? 'text-[#9A7818] dark:text-[#E5C358] font-semibold tabular-nums' : 'text-stone-400 font-medium'}>
+                    {store.availableProductsCount > 0
+                      ? t(`${store.availableProductsCount} وجبة متاحة`, `${store.availableProductsCount} meals`)
+                      : t('قيد إضافة الأصناف', 'Menu updating')}
+                  </span>
+                </>
+              )}
             </div>
             <h3 className="text-lg font-bold text-[#0D0E11] dark:text-[#FAF9F7]">{isAr ? store.nameAr : store.nameEn}</h3>
             <p className="text-sm text-stone-600 dark:text-stone-300 line-clamp-2">{isAr ? store.descriptionAr : store.descriptionEn}</p>
@@ -2460,7 +2470,7 @@ export function CustomerWebsiteApp() {
             </button>
 
             <div className="bg-white dark:bg-[#1D202A] rounded-2xl border border-stone-200 dark:border-stone-800 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
-              <div className="lg:col-span-5 aspect-[4/3] lg:aspect-auto bg-stone-100 dark:bg-[#14171F] flex items-center justify-center">
+              <div className="lg:col-span-5 h-44 sm:h-60 lg:h-auto lg:min-h-[240px] bg-stone-100 dark:bg-[#14171F] flex items-center justify-center">
                 <img
                   src={
                     storeDetail.store.imageUrl ||
@@ -2567,7 +2577,7 @@ export function CustomerWebsiteApp() {
                 </div>
               </div>
             ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {filteredProducts.map((product) => {
                 const origPrice = Number(product.compareAtPrice || 0);
                 const curPrice = Number(product.price || 0);
@@ -2575,37 +2585,43 @@ export function CustomerWebsiteApp() {
                 const pct =
                   product.oneTimeDiscountPercent ||
                   (hasDiscount ? Math.max(1, Math.round(((origPrice - curPrice) / origPrice) * 100)) : 0);
+                const fallbackTypeImg =
+                  storeDetail.store.type === 'restaurant'
+                    ? '/assets/catalog/yemeni-cuisine.jpg'
+                    : storeDetail.store.type === 'grocery'
+                      ? '/assets/catalog/grocery-market.jpg'
+                      : storeDetail.store.type === 'pharmacy'
+                        ? '/assets/catalog/pharmacy-care.jpg'
+                        : '/assets/catalog/coffee-retail.jpg';
                 return (
-                <div key={product.id} className="bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 overflow-hidden flex flex-col">
+                <div key={product.id} className="bg-white dark:bg-[#1D202A] rounded-xl border border-stone-200 dark:border-stone-800 overflow-hidden flex flex-row sm:flex-col">
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedProductId(product.id);
                       navigate(`/product/${product.id}`, 'product');
                     }}
-                    className="aspect-[4/3] relative bg-stone-100 dark:bg-[#14171F] flex items-center justify-center overflow-hidden cursor-pointer"
+                    className="w-28 min-h-[116px] sm:w-full sm:aspect-[4/3] shrink-0 relative bg-stone-100 dark:bg-[#14171F] flex items-center justify-center overflow-hidden cursor-pointer"
                   >
-                    {product.imageUrl || storeDetail.store.imageUrl ? (
-                      <img
-                        src={product.imageUrl || storeDetail.store.imageUrl}
-                        alt={isAr ? product.nameAr : product.nameEn}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <ShoppingBag className="w-10 h-10 text-stone-400" />
-                    )}
+                    <img
+                      src={product.imageUrl || storeDetail.store.imageUrl || fallbackTypeImg}
+                      alt={isAr ? product.nameAr : product.nameEn}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
                     {pct > 0 && (
-                      <span className="absolute top-2.5 start-2.5 px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
+                      <span className="absolute top-2 start-2 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] sm:text-[11px] font-bold">
                         {t(`خصم ${pct}%`, `${pct}% OFF`)}
                         {product.oneTimeDiscountLocked ? ` · ${t('استثنائي', 'Exclusive')}` : ''}
                       </span>
                     )}
                   </button>
-                  <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                  <div className="p-3.5 sm:p-5 flex-1 min-w-0 flex flex-col justify-between space-y-2.5 sm:space-y-4">
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
-                        <span>{product.isAvailable && product.stockQty > 0 ? t('متوفر', 'In Stock') : t('نفد المخزون', 'Out of Stock')}</span>
+                      <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-stone-500 dark:text-stone-400">
+                        <span className={product.isAvailable && product.stockQty > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-red-600 dark:text-red-400 font-semibold'}>
+                          {product.isAvailable && product.stockQty > 0 ? t('متوفر', 'In Stock') : t('نفد المخزون', 'Out of Stock')}
+                        </span>
                         <span className="font-mono tabular-nums">{t('المتبقي', 'Qty')}: {product.stockQty}</span>
                       </div>
                       <button
@@ -2614,18 +2630,18 @@ export function CustomerWebsiteApp() {
                           setSelectedProductId(product.id);
                           navigate(`/product/${product.id}`, 'product');
                         }}
-                        className="text-base font-bold text-[#0D0E11] dark:text-[#FAF9F7] dark:text-[#FAF9F7] hover:text-[#C59B27] text-start cursor-pointer"
+                        className="text-sm sm:text-base font-bold text-[#0D0E11] dark:text-[#FAF9F7] hover:text-[#C59B27] text-start cursor-pointer block truncate w-full"
                       >
                         {isAr ? product.nameAr : product.nameEn}
                       </button>
-                      <p className="text-xs text-stone-600 dark:text-stone-300 dark:text-stone-300 line-clamp-2">{isAr ? product.descriptionAr : product.descriptionEn}</p>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-2">{isAr ? product.descriptionAr : product.descriptionEn}</p>
                     </div>
 
-                    <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between">
-                      <div className="font-mono tabular-nums font-bold text-[#0D0E11] dark:text-[#FAF9F7]">
+                    <div className="pt-2.5 sm:pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-2">
+                      <div className="font-mono tabular-nums font-bold text-sm sm:text-base text-[#0D0E11] dark:text-[#FAF9F7]">
                         {formatMoney(product.price, storeDetail.store.currencyCode)}
                         {hasDiscount && (
-                          <span className="text-xs text-stone-400 line-through ms-2">
+                          <span className="text-[11px] sm:text-xs text-stone-400 line-through ms-1.5">
                             {formatMoney(product.compareAtPrice, storeDetail.store.currencyCode)}
                           </span>
                         )}
@@ -2638,7 +2654,7 @@ export function CustomerWebsiteApp() {
                             ? (setSelectedProductId(product.id), navigate(`/product/${product.id}`, 'product'))
                             : addToCart(product, storeDetail.store)
                         }
-                        className="px-4 py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold hover:bg-[#B0881D] disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                        className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-[#C59B27] text-[#0D0E11] text-xs font-bold hover:bg-[#B0881D] disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         {product.optionsJson && product.optionsJson.length > 0 ? t('اختر الإضافات', 'Choose Options') : t('أضف للسلة', 'Add to Cart')}
                       </button>

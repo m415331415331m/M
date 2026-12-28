@@ -191,6 +191,7 @@ export function AuthGate({
       if (personalPhotoDocBase64) pendingUploads.push({ docType: 'PERSONAL_PHOTO', base64: personalPhotoDocBase64 });
       if (licenseDocBase64) pendingUploads.push({ docType: 'DRIVER_LICENSE', base64: licenseDocBase64 });
       if (vehicleDocBase64) pendingUploads.push({ docType: 'VEHICLE_REG', base64: vehicleDocBase64 });
+      const failedDocTypes: string[] = [];
       for (const item of pendingUploads) {
         try {
           const up = await apiRequest<{ fileUrl: string }>('/api/uploads', {
@@ -206,8 +207,13 @@ export function AuthGate({
             body: { docType: item.docType, fileUrl: up.fileUrl },
           });
         } catch {
-          // Non-fatal: DriverPendingScreen lets driver retry upload if network blipped
+          failedDocTypes.push(item.docType);
         }
+      }
+      if (failedDocTypes.length > 0) {
+        await AsyncStorage.setItem('wesal_driver_pending_upload_warn', JSON.stringify(failedDocTypes)).catch(() => {});
+      } else {
+        await AsyncStorage.removeItem('wesal_driver_pending_upload_warn').catch(() => {});
       }
 
       onAuthenticated(res.user);

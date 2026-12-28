@@ -143,3 +143,50 @@ export function canWsClientReceiveEvent(
 
   return false;
 }
+
+const DRIVER_REVIEW_PRIORITY: Record<string, number> = {
+  PENDING: 0,
+  NEEDS_MORE_INFO: 1,
+  NEEDS_INFO: 1,
+  APPROVED: 2,
+  SUSPENDED: 3,
+  REJECTED: 4,
+};
+
+export function sortDriversForReview<T extends { id?: number; verificationStatus?: string | null }>(
+  driversList: readonly T[],
+): T[] {
+  return [...driversList].sort((a, b) => {
+    const aStatus = String(a.verificationStatus || 'PENDING').toUpperCase();
+    const bStatus = String(b.verificationStatus || 'PENDING').toUpperCase();
+    const aRank = DRIVER_REVIEW_PRIORITY[aStatus] ?? 5;
+    const bRank = DRIVER_REVIEW_PRIORITY[bStatus] ?? 5;
+    if (aRank !== bRank) return aRank - bRank;
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
+}
+
+export function buildAdminPendingQueueSummary(params: {
+  merchants?: readonly { verificationStatus?: string | null }[];
+  drivers?: readonly { verificationStatus?: string | null }[];
+  documents?: readonly { status?: string | null }[];
+}): {
+  pendingMerchants: number;
+  pendingDrivers: number;
+  pendingDocs: number;
+  totalPendingActions: number;
+} {
+  const pendingMerchants = (params.merchants ?? []).filter((m) => isMerchantPending(m.verificationStatus)).length;
+  const pendingDrivers = (params.drivers ?? []).filter((d) => {
+    const s = String(d.verificationStatus || 'PENDING').toUpperCase();
+    return s === 'PENDING' || s === 'NEEDS_MORE_INFO' || s === 'NEEDS_INFO';
+  }).length;
+  const pendingDocs = (params.documents ?? []).filter((doc) => isDocumentPending(doc.status)).length;
+  return {
+    pendingMerchants,
+    pendingDrivers,
+    pendingDocs,
+    totalPendingActions: pendingMerchants + pendingDrivers + pendingDocs,
+  };
+}
+

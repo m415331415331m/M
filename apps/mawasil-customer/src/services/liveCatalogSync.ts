@@ -50,6 +50,22 @@ export function filterVisibleCustomerProducts<T extends LiveCatalogProductLike>(
 }
 
 /**
+ * Mirrors Website catalog behavior for store menus: keeps all approved products
+ * visible (rendering out-of-stock / unavailable items with a disabled button)
+ * while still blocking unapproved items.
+ */
+export function filterCustomerMenuProducts<T extends LiveCatalogProductLike>(products: readonly T[]): T[] {
+  return products.filter((product) => {
+    if (product.isApproved === false) return false;
+    const approval = product.verificationStatus ?? product.approvalStatus;
+    if (typeof approval === 'string' && approval.trim().length > 0 && approval.toUpperCase() !== 'APPROVED') {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
  * Aligns an open store detail object with the authoritative public store list status
  * (which accounts for merchant-level open/close and temporary closures).
  */

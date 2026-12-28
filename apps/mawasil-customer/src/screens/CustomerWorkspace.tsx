@@ -42,7 +42,7 @@ import {
 } from '../services/biometrics';
 import {
   createCoalescedRunner,
-  filterVisibleCustomerProducts,
+  filterCustomerMenuProducts,
   filterVisibleCustomerStores,
   isStoreDetailRemovedError,
   resolveStoreMenuViewState,
@@ -321,10 +321,12 @@ export function CustomerWorkspace({
     if (selectedZoneId) params.set('zoneId', String(selectedZoneId));
 
     const reqOpts = { swr: !forceFresh };
+    const queryStr = params.toString();
+    const storesPath = queryStr ? `/api/public/stores?${queryStr}` : '/api/public/stores';
     try {
       const [zRes, sRes, oRes] = await Promise.all([
         apiRequest<{ zones: DeliveryZone[] }>('/api/public/zones', reqOpts),
-        apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`, reqOpts),
+        apiRequest<{ stores: StoreItem[] }>(storesPath, reqOpts),
         apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers', reqOpts),
       ]);
       if (!shouldApplyCatalogResponse(reqSeq, latestCatalogSeqRef.current)) return;
@@ -385,7 +387,7 @@ export function CustomerWorkspace({
         }
 
         const syncedStore = syncOpenStoreStatus(res.store, storesRef.current);
-        const visibleProducts = filterVisibleCustomerProducts(res.products ?? []);
+        const visibleProducts = filterCustomerMenuProducts(res.products ?? []);
         setDetailNetworkError('');
         setDetailLoadedSlug(slug);
         setStoreDetail({
@@ -524,7 +526,7 @@ export function CustomerWorkspace({
     (async () => {
       const [cZones, cStores, cOffers] = await Promise.all([
         readCachedGet<{ zones: DeliveryZone[] }>('/api/public/zones'),
-        readCachedGet<{ stores: StoreItem[] }>('/api/public/stores?'),
+        readCachedGet<{ stores: StoreItem[] }>('/api/public/stores'),
         readCachedGet<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers'),
       ]);
       if (!active || catalogLoadedFreshRef.current) return;
@@ -1573,7 +1575,7 @@ export function CustomerWorkspace({
             </ScrollView>
 
             {(() => {
-              const visibleMenuProducts = filterVisibleCustomerProducts(storeDetail.products);
+              const visibleMenuProducts = filterCustomerMenuProducts(storeDetail.products);
               const filteredMenuProducts = visibleMenuProducts
                 .filter((p) => activeStoreCatId === 'all' || p.categoryId === activeStoreCatId)
                 .filter((p) => {
@@ -1685,21 +1687,23 @@ export function CustomerWorkspace({
                             ) : null}
                           </View>
                           <Pressable
-                            disabled={!product.isAvailable || product.stockQty <= 0}
+                            disabled={!product.isAvailable || Number(product.stockQty) <= 0 || !storeDetail.store.isOpen || storeDetail.store.isTemporarilyClosed}
                             onPress={() => {
                               setOptionProduct(product);
                               setOptionSelections([]);
                               setOptionQty(1);
                               setOptionNote('');
                             }}
-                            style={[styles.addBtn, { backgroundColor: c.gold }, (!product.isAvailable || product.stockQty <= 0) && { opacity: 0.45 }]}
+                            style={[styles.addBtn, { backgroundColor: c.gold }, (!product.isAvailable || Number(product.stockQty) <= 0 || !storeDetail.store.isOpen || storeDetail.store.isTemporarilyClosed) && { opacity: 0.45 }]}
                           >
                             <Text style={[styles.addBtnText, { color: c.obsidian }]}>
-                              {!product.isAvailable || product.stockQty <= 0
-                                ? t('غير متوفر', 'Out')
-                                : product.optionsJson?.length
-                                  ? t('إضافات +', 'Customize +')
-                                  : t('أضف للسلة', 'Add +')}
+                              {!storeDetail.store.isOpen || storeDetail.store.isTemporarilyClosed
+                                ? t('مغلق', 'Closed')
+                                : !product.isAvailable || Number(product.stockQty) <= 0
+                                  ? t('نفد المخزون', 'Out')
+                                  : product.optionsJson?.length
+                                    ? t('إضافات +', 'Customize +')
+                                    : t('أضف للسلة', 'Add +')}
                             </Text>
                           </Pressable>
                         </View>
@@ -1920,6 +1924,13 @@ export function CustomerWorkspace({
                             {store.isOpen && !store.isTemporarilyClosed ? t('مفتوح الآن', 'Open') : t('مغلق', 'Closed')}
                           </Text>
                           <Text style={[styles.busyTag, { color: busyColor }]}>• {busyLabel}</Text>
+                          {typeof (store as { availableProductsCount?: number }).availableProductsCount === 'number' ? (
+                            <Text style={[styles.busyTag, { color: ((store as { availableProductsCount?: number }).availableProductsCount ?? 0) > 0 ? c.goldTextOnBg : c.muted }]}>
+                              • {((store as { availableProductsCount?: number }).availableProductsCount ?? 0) > 0
+                                ? t(`${(store as { availableProductsCount?: number }).availableProductsCount} وجبة`, `${(store as { availableProductsCount?: number }).availableProductsCount} meals`)
+                                : t('قيد التحديث', 'Updating')}
+                            </Text>
+                          ) : null}
                         </View>
                         <Text style={[styles.storeCardTitle, { color: c.ink, textAlign: isAr ? 'right' : 'left' }]}>{isAr ? store.nameAr : store.nameEn}</Text>
                         <Text style={[styles.descText, { color: c.muted, textAlign: isAr ? 'right' : 'left' }]} numberOfLines={2}>

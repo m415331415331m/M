@@ -331,3 +331,30 @@ export function shouldAutoPromotePendingEntityByDocs(input: {
   return input.docStatuses.every((d) => String(d || '').toUpperCase() === 'APPROVED');
 }
 
+export function buildStoreSlugLookupCandidates(rawSlug: string): string[] {
+  const seen = new Set<string>();
+  const addVariant = (val: string) => {
+    const trimmed = val.trim();
+    if (!trimmed) return;
+    seen.add(trimmed);
+    seen.add(trimmed.normalize('NFC'));
+    seen.add(trimmed.toLowerCase());
+    seen.add(trimmed.normalize('NFC').toLowerCase());
+  };
+
+  let cur = String(rawSlug || '').trim();
+  addVariant(cur);
+  for (let i = 0; i < 2; i += 1) {
+    try {
+      const decoded = decodeURIComponent(cur);
+      if (!decoded || decoded === cur) break;
+      cur = decoded;
+      addVariant(cur);
+    } catch {
+      break;
+    }
+  }
+  return Array.from(seen);
+}
+
+

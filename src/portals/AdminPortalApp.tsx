@@ -52,8 +52,10 @@ import type {
 import { ORDER_STATUS_LABELS, type OrderStatus } from '../core/orderEngine';
 import { formatMoney } from '../core/i18n';
 import {
+  buildAdminPendingQueueSummary,
   filterDocumentsByTab,
   filterMerchantsByTab,
+  sortDriversForReview,
   summarizeMerchantQueue,
   type DocumentFilterTab,
   type MerchantFilterTab,
@@ -1364,10 +1366,16 @@ export function AdminPortalApp() {
           onNavigateNotification={(notif) => {
             const route = String(notif.targetRoute || '').toLowerCase();
             if (route.includes('dispatch')) setTab('dispatch');
-            else if (route.includes('document') || route.includes('kyc')) setTab('documents');
-            else if (route.includes('merchant')) setTab('merchants');
-            else if (route.includes('driver')) setTab('drivers');
-            else if (route.includes('ticket') || route.includes('support')) setTab('tickets');
+            else if (route.includes('document') || route.includes('kyc')) {
+              setDocFilter('PENDING');
+              setTab('documents');
+            } else if (route.includes('merchant')) {
+              setMerchantFilter('PENDING');
+              setTab('merchants');
+            } else if (route.includes('driver')) {
+              setDriverFilter('PENDING');
+              setTab('drivers');
+            } else if (route.includes('ticket') || route.includes('support')) setTab('tickets');
             else if (route.includes('finance') || route.includes('settlement')) setTab('finance');
             else if (route.includes('security') || route.includes('user')) setTab('users');
             else setTab('orders');
@@ -1455,6 +1463,73 @@ export function AdminPortalApp() {
                 </div>
               </div>
             </div>
+
+            {(() => {
+              const queueSummary = buildAdminPendingQueueSummary({
+                merchants: dashboard.merchants ?? [],
+                drivers: dashboard.drivers ?? [],
+                documents: kycDocs,
+              });
+              if (queueSummary.totalPendingActions === 0) return null;
+              return (
+                <div
+                  data-testid="admin-pending-queue-alert"
+                  className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/70 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                      {t('طلبات اعتماد بانتظار المراجعة الإدارية', 'Pending Onboarding Approvals Require Action')}
+                    </div>
+                    <div className="text-xs text-amber-800 dark:text-amber-300">
+                      {t(
+                        `مندوبون بانتظار الاعتماد: ${queueSummary.pendingDrivers} · تجار/مطاعم معلقة: ${queueSummary.pendingMerchants} · وثائق KYC: ${queueSummary.pendingDocs}`,
+                        `Pending Drivers: ${queueSummary.pendingDrivers} · Pending Merchants: ${queueSummary.pendingMerchants} · Pending KYC Docs: ${queueSummary.pendingDocs}`,
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {queueSummary.pendingDrivers > 0 && (
+                      <button
+                        type="button"
+                        data-testid="overview-open-pending-drivers"
+                        onClick={() => {
+                          setDriverFilter('PENDING');
+                          setTab('drivers');
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-[#101216] dark:bg-[#D4AF37] text-[#D4AF37] dark:text-[#101216] font-bold cursor-pointer"
+                      >
+                        {t(`مراجعة المندوبين (${queueSummary.pendingDrivers})`, `Review Drivers (${queueSummary.pendingDrivers})`)}
+                      </button>
+                    )}
+                    {queueSummary.pendingMerchants > 0 && (
+                      <button
+                        type="button"
+                        data-testid="overview-open-pending-merchants"
+                        onClick={() => {
+                          setMerchantFilter('PENDING');
+                          setTab('merchants');
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#171B21] border border-amber-400 text-[#101216] dark:text-[#F8FAFC] font-bold cursor-pointer"
+                      >
+                        {t(`مراجعة المتاجر (${queueSummary.pendingMerchants})`, `Review Merchants (${queueSummary.pendingMerchants})`)}
+                      </button>
+                    )}
+                    {queueSummary.pendingDocs > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDocFilter('PENDING');
+                          setTab('documents');
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#171B21] border border-stone-300 dark:border-[#2A313C] text-stone-800 dark:text-stone-200 font-semibold cursor-pointer"
+                      >
+                        {t(`الوثائق (${queueSummary.pendingDocs})`, `Docs (${queueSummary.pendingDocs})`)}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {notifHealth && (
               <div className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1897,7 +1972,7 @@ export function AdminPortalApp() {
 
         {/* DRIVERS */}
         {tab === 'drivers' && dashboard && (() => {
-          const allDrivers = dashboard.drivers ?? [];
+          const allDrivers = sortDriversForReview(dashboard.drivers ?? []);
           const filteredDrivers = driverFilter === 'ALL'
             ? allDrivers
             : allDrivers.filter((d) => String(d.verificationStatus || 'PENDING').toUpperCase() === driverFilter);

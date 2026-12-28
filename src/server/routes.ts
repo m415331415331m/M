@@ -97,7 +97,10 @@ import {
   replaceEmptyStoreWithVerifiedCatalog,
   runAutomaticPlatformIntegritySweep,
 } from './catalogIntegrityService.ts';
-import { validateVerifiedStoreCatalogPayload } from '../core/catalogIntegrity.ts';
+import {
+  buildStoreSlugLookupCandidates,
+  validateVerifiedStoreCatalogPayload,
+} from '../core/catalogIntegrity.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
 import {
   dispatchDomainNotification,
@@ -1537,6 +1540,7 @@ export function createApiRouter() {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const slugOrId = String(req.params.slug || '').trim();
     const numericId = /^\d+$/.test(slugOrId) ? Number(slugOrId) : null;
+    const slugCandidates = numericId ? [] : buildStoreSlugLookupCandidates(slugOrId);
     const rows = await db
       .select({
         store: stores,
@@ -1545,7 +1549,13 @@ export function createApiRouter() {
       })
       .from(stores)
       .innerJoin(merchants, eq(stores.merchantId, merchants.id))
-      .where(numericId ? eq(stores.id, numericId) : eq(stores.slug, slugOrId))
+      .where(
+        numericId
+          ? eq(stores.id, numericId)
+          : slugCandidates.length > 1
+            ? inArray(stores.slug, slugCandidates)
+            : eq(stores.slug, slugOrId),
+      )
       .limit(1);
 
     const found = rows[0];

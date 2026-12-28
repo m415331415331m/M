@@ -116,6 +116,8 @@ export interface StoreDto {
   isOpen: boolean;
   ratingAvg: string;
   phone?: string | null;
+  productsCount?: number;
+  availableProductsCount?: number;
 }
 
 export interface ProductOptionDto {

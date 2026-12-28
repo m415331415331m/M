@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -63,7 +64,20 @@ export function DriverPendingScreen({
 
   useEffect(() => {
     loadDocs();
-  }, [loadDocs]);
+    AsyncStorage.getItem('wesal_driver_pending_upload_warn')
+      .then((raw) => {
+        if (!raw) return;
+        const types = JSON.parse(raw) as string[];
+        if (Array.isArray(types) && types.length > 0) {
+          setErr(
+            isAr
+              ? `تعذر رفع بعض الوثائق تلقائياً أثناء التسجيل (${types.join(', ')}). يرجى إعادة رفعها أدناه ليتم اعتمادك.`
+              : `Some documents failed during sign-up (${types.join(', ')}). Please re-upload them below for verification.`,
+          );
+        }
+      })
+      .catch(() => {});
+  }, [loadDocs, isAr]);
 
   useEffect(() => {
     return subscribeConnectionState(setConnState);
@@ -144,6 +158,7 @@ export function DriverPendingScreen({
         body: { docType, fileUrl: up.fileUrl },
       });
       setMsg(t('تم رفع الوثيقة بنجاح وأُرسلت فوراً للمراجعة والاعتماد.', 'Document uploaded and sent immediately for Admin KYC review.'));
+      await AsyncStorage.removeItem('wesal_driver_pending_upload_warn').catch(() => {});
       await loadDocs();
     } catch (e) {
       setErr((e as Error).message);

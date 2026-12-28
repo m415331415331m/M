@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createCoalescedRunner,
+  filterCustomerMenuProducts,
   filterVisibleCustomerProducts,
   filterVisibleCustomerStores,
   isStoreDetailRemovedError,
@@ -39,6 +40,21 @@ test('filterVisibleCustomerProducts strictly hides unavailable, zero-stock, and 
   assert.deepEqual(
     result.map((p) => p.id),
     [10, 16, 17],
+  );
+});
+
+test('filterCustomerMenuProducts mirrors Website catalog parity by keeping out-of-stock/unavailable items visible while hiding unapproved ones', () => {
+  const result = filterCustomerMenuProducts([
+    { id: 10, isAvailable: true, stockQty: 5 },
+    { id: 11, isAvailable: false, stockQty: 10 },
+    { id: 12, isAvailable: true, stockQty: 0 },
+    { id: 14, isAvailable: true, stockQty: 3, isApproved: false },
+    { id: 15, isAvailable: true, stockQty: 2, approvalStatus: 'PENDING' },
+    { id: 16, isAvailable: true, stockQty: 4, approvalStatus: 'APPROVED' },
+  ]);
+  assert.deepEqual(
+    result.map((p) => p.id),
+    [10, 11, 12, 16],
   );
 });
 
