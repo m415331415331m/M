@@ -11,6 +11,11 @@ on:
         options:
           - production
           - development
+      include_ios:
+        description: 'Include Apple iOS build jobs in development profile (production always builds iOS)'
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
@@ -133,7 +138,7 @@ jobs:
           ls -lh WESAL-Web-Production.tar.gz
 
       - name: Upload Web Production & Test Report artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Web-Production
           path: |
@@ -224,7 +229,7 @@ jobs:
           node ../../scripts/ci-patch-android-gradle.mjs
 
       - name: Cache Gradle packages & wrapper (Customer Android)
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -365,7 +370,7 @@ jobs:
 
       - name: Upload Customer Android DEV-ONLY debug artifacts (never tagged Production)
         if: always() && steps.verify_cust.outputs.signing_verified == 'false'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Customer-Android-DEV-DEBUG
           path: |
@@ -376,7 +381,7 @@ jobs:
 
       - name: Upload Signed Customer Android Production artifacts
         if: success() && steps.verify_cust.outputs.signing_verified == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Customer-Android
           path: |
@@ -387,7 +392,8 @@ jobs:
   build-customer-ios:
     name: Build WESAL-Customer-iOS.ipa (Apple iOS)
     needs: verify-core-and-web
-    runs-on: macos-latest
+    if: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.include_ios == true) }}
+    runs-on: macos-15-intel
     timeout-minutes: 45
     outputs:
       signing_verified: ${{ steps.pkg_cust_ios.outputs.signing_verified }}
@@ -557,7 +563,7 @@ jobs:
 
       - name: Upload Customer iOS failure or DEV unsigned diagnostics
         if: always() && (steps.pkg_cust_ios.outputs.signing_verified == 'false' || failure())
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Customer-iOS-DEV-Diagnostics
           path: |
@@ -567,7 +573,7 @@ jobs:
 
       - name: Upload Signed Customer iOS IPA artifact
         if: success() && steps.pkg_cust_ios.outputs.signing_verified == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Customer-iOS-IPA
           path: WESAL-Customer-iOS.ipa
@@ -656,7 +662,7 @@ jobs:
           node ../../scripts/ci-patch-android-gradle.mjs
 
       - name: Cache Gradle packages & wrapper (Driver Android)
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -796,7 +802,7 @@ jobs:
 
       - name: Upload Driver Android DEV-ONLY debug artifacts (never tagged Production)
         if: always() && steps.verify_drv.outputs.signing_verified == 'false'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Driver-Android-DEV-DEBUG
           path: |
@@ -807,7 +813,7 @@ jobs:
 
       - name: Upload Signed Driver Android Production artifacts
         if: success() && steps.verify_drv.outputs.signing_verified == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Driver-Android
           path: |
@@ -818,8 +824,8 @@ jobs:
   build-driver-ios:
     name: Build WESAL-Driver-iOS.ipa (Apple iOS)
     needs: [verify-core-and-web, build-customer-ios]
-    if: always() && needs.verify-core-and-web.result == 'success'
-    runs-on: macos-latest
+    if: ${{ always() && needs.verify-core-and-web.result == 'success' && (needs.verify-core-and-web.outputs.build_profile == 'production' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.include_ios == true)) }}
+    runs-on: macos-15-intel
     timeout-minutes: 45
     outputs:
       signing_verified: ${{ steps.pkg_drv_ios.outputs.signing_verified }}
@@ -989,7 +995,7 @@ jobs:
 
       - name: Upload Driver iOS failure or DEV unsigned diagnostics
         if: always() && (steps.pkg_drv_ios.outputs.signing_verified == 'false' || failure())
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Driver-iOS-DEV-Diagnostics
           path: |
@@ -999,7 +1005,7 @@ jobs:
 
       - name: Upload Signed Driver iOS IPA artifact
         if: success() && steps.pkg_drv_ios.outputs.signing_verified == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Driver-iOS-IPA
           path: WESAL-Driver-iOS.ipa
@@ -1047,7 +1053,7 @@ jobs:
           ls -lh WESAL-Desktop-Setup.exe
 
       - name: Upload Windows Installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: WESAL-Desktop-Setup
           path: WESAL-Desktop-Setup.exe
@@ -1056,7 +1062,7 @@ jobs:
     name: Publish وِصَال | WESAL — Stable Release
     permissions:
       contents: write
-    if: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-customer-android.outputs.signing_verified == 'true' && needs.build-customer-ios.result == 'success' && needs.build-customer-ios.outputs.signing_verified == 'true' && needs.build-driver-android.result == 'success' && needs.build-driver-android.outputs.signing_verified == 'true' && needs.build-driver-ios.result == 'success' && needs.build-driver-ios.outputs.signing_verified == 'true' && needs.build-windows-desktop.result == 'success' }}
+    if: ${{ !cancelled() && ((needs.verify-core-and-web.outputs.build_profile == 'production' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-customer-android.outputs.signing_verified == 'true' && needs.build-customer-ios.result == 'success' && needs.build-customer-ios.outputs.signing_verified == 'true' && needs.build-driver-android.result == 'success' && needs.build-driver-android.outputs.signing_verified == 'true' && needs.build-driver-ios.result == 'success' && needs.build-driver-ios.outputs.signing_verified == 'true' && needs.build-windows-desktop.result == 'success') || (needs.verify-core-and-web.outputs.build_profile == 'development' && github.event_name == 'workflow_dispatch' && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-driver-android.result == 'success' && needs.build-windows-desktop.result == 'success')) }}
     needs: [verify-core-and-web, build-customer-android, build-customer-ios, build-driver-android, build-driver-ios, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
@@ -1064,19 +1070,43 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Download all built artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: release-assets
 
       - name: Assemble Release Package, Enforce <250MB & Verify SHA256 Checksums
+        env:
+          BUILD_PROFILE: ${{ needs.verify-core-and-web.outputs.build_profile }}
         run: |
+          set -euo pipefail
           mkdir -p final-release
-          cp release-assets/WESAL-Customer-Android/WESAL-Customer.apk final-release/
-          cp release-assets/WESAL-Customer-Android/WESAL-Customer.aab final-release/
-          cp release-assets/WESAL-Driver-Android/WESAL-Driver.apk final-release/
-          cp release-assets/WESAL-Driver-Android/WESAL-Driver.aab final-release/
-          cp release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa final-release/
-          cp release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa final-release/
+          if [ "${BUILD_PROFILE}" = "production" ]; then
+            cp release-assets/WESAL-Customer-Android/WESAL-Customer.apk final-release/
+            cp release-assets/WESAL-Customer-Android/WESAL-Customer.aab final-release/
+            cp release-assets/WESAL-Driver-Android/WESAL-Driver.apk final-release/
+            cp release-assets/WESAL-Driver-Android/WESAL-Driver.aab final-release/
+            cp release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa final-release/
+            cp release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa final-release/
+          else
+            if [ -s release-assets/WESAL-Customer-Android/WESAL-Customer.apk ]; then
+              cp release-assets/WESAL-Customer-Android/WESAL-Customer.apk final-release/
+              cp release-assets/WESAL-Customer-Android/WESAL-Customer.aab final-release/
+            else
+              cp release-assets/WESAL-Customer-Android-DEV-DEBUG/WESAL-Customer-DEV-DEBUG.apk final-release/
+              cp release-assets/WESAL-Customer-Android-DEV-DEBUG/WESAL-Customer-DEV-DEBUG.aab final-release/
+            fi
+            if [ -s release-assets/WESAL-Driver-Android/WESAL-Driver.apk ]; then
+              cp release-assets/WESAL-Driver-Android/WESAL-Driver.apk final-release/
+              cp release-assets/WESAL-Driver-Android/WESAL-Driver.aab final-release/
+            else
+              cp release-assets/WESAL-Driver-Android-DEV-DEBUG/WESAL-Driver-DEV-DEBUG.apk final-release/
+              cp release-assets/WESAL-Driver-Android-DEV-DEBUG/WESAL-Driver-DEV-DEBUG.aab final-release/
+            fi
+            [ -s release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa ] && cp release-assets/WESAL-Customer-iOS-IPA/WESAL-Customer-iOS.ipa final-release/ || true
+            [ -s release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa ] && cp release-assets/WESAL-Driver-iOS-IPA/WESAL-Driver-iOS.ipa final-release/ || true
+            [ -s release-assets/WESAL-Customer-iOS-DEV-Diagnostics/WESAL-Customer-iOS-DEV-UNSIGNED.ipa ] && cp release-assets/WESAL-Customer-iOS-DEV-Diagnostics/WESAL-Customer-iOS-DEV-UNSIGNED.ipa final-release/ || true
+            [ -s release-assets/WESAL-Driver-iOS-DEV-Diagnostics/WESAL-Driver-iOS-DEV-UNSIGNED.ipa ] && cp release-assets/WESAL-Driver-iOS-DEV-Diagnostics/WESAL-Driver-iOS-DEV-UNSIGNED.ipa final-release/ || true
+          fi
           cp release-assets/WESAL-Desktop-Setup/WESAL-Desktop-Setup.exe final-release/
           cp release-assets/WESAL-Web-Production/WESAL-Web-Production.tar.gz final-release/
           cp release-assets/WESAL-Web-Production/TEST_REPORT.md final-release/
@@ -1094,9 +1124,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v2.4.0-{0}', github.run_number) }}
-          name: وِصَال | WESAL — Stable Release
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (needs.verify-core-and-web.outputs.build_profile == 'production' && format('v2.4.0-{0}', github.run_number) || format('v2.4.0-dev-{0}', github.run_number)) }}
+          name: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' && 'وِصَال | WESAL — Stable Release' || format('وِصَال | WESAL — Direct Install Build (DEV-DEBUG #{0})', github.run_number) }}
           draft: false
-          prerelease: false
+          prerelease: ${{ needs.verify-core-and-web.outputs.build_profile != 'production' }}
+          make_latest: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' && 'true' || 'false' }}
           body_path: CHANGELOG.md
           files: final-release/*

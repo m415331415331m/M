@@ -420,8 +420,8 @@ if (wfText.includes('\t')) {
   !wfText.includes('build_profile: ${{ steps.resolve_profile.outputs.build_profile }}')
 ) {
   fail('Workflow Build Profile Output', 'publish-release must read build_profile from verify-core-and-web outputs');
-} else if ((wfText.match(/actions\/cache@v4/g) || []).length < 2) {
-  fail('Workflow Cache', 'Expected Gradle actions/cache@v4 on both Android jobs');
+} else if ((wfText.match(/actions\/cache@v[456]/g) || []).length < 2) {
+  fail('Workflow Cache', 'Expected Gradle actions/cache@v4/v5/v6 on both Android jobs');
 } else if (!/262144000/.test(wfText)) {
   fail('Workflow Size Budget', 'Missing <250MB (262144000 bytes) budget enforcement');
 } else if (
