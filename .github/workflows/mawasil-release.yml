@@ -1124,10 +1124,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (needs.verify-core-and-web.outputs.build_profile == 'production' && format('v2.4.0-{0}', github.run_number) || format('v2.4.0-dev-{0}', github.run_number)) }}
-          name: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' && 'وِصَال | WESAL — Stable Release' || format('وِصَال | WESAL — Direct Install Build (DEV-DEBUG #{0})', github.run_number) }}
+          tag_name: "${{ github.ref_type == 'tag' && github.ref_name || (needs.verify-core-and-web.outputs.build_profile == 'production' && format('v2.4.0-{0}', github.run_number) || format('v2.4.0-dev-{0}', github.run_number)) }}"
+          name: "${{ needs.verify-core-and-web.outputs.build_profile == 'production' && 'وِصَال | WESAL — Stable Release' || format('وِصَال | WESAL — Direct Install Build (DEV-DEBUG Build {0})', github.run_number) }}"
           draft: false
           prerelease: ${{ needs.verify-core-and-web.outputs.build_profile != 'production' }}
-          make_latest: ${{ needs.verify-core-and-web.outputs.build_profile == 'production' && 'true' || 'false' }}
+          make_latest: "${{ needs.verify-core-and-web.outputs.build_profile == 'production' && 'true' || 'false' }}"
           body_path: CHANGELOG.md
           files: final-release/*
