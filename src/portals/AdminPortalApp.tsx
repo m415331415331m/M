@@ -39,6 +39,7 @@ import { PortalHeaderBar } from '../components/PortalHeaderBar';
 import { ResponsivePortalDrawer, useEdgeSwipeToOpen } from '../components/ResponsivePortalDrawer';
 import { CommercialRegistryModal, type AdminMerchantDetail } from '../components/CommercialRegistryModal';
 import { DocumentPreviewModal, type PreviewableDocumentItem } from '../components/DocumentPreviewModal';
+import { DriverVerificationModal, type AdminDriverDetail } from '../components/DriverVerificationModal';
 import type {
   AuthUserDto,
   DeliveryZoneDto,
@@ -210,23 +211,7 @@ export function AdminPortalApp() {
     orders: OrderDto[];
     stores: StoreDto[];
     merchants: AdminMerchantDetail[];
-    drivers: Array<{
-      id: number;
-      fullName: string;
-      email: string;
-      phone: string;
-      vehicleType: string;
-      plateNumber: string;
-      nationalId?: string;
-      verificationStatus: string;
-      isOnline: boolean;
-      wsConnected?: boolean;
-      currentLat: number | null;
-      currentLng: number | null;
-      lastLocationAt: string | null;
-      totalDeliveries: number;
-      documents?: PreviewableDocumentItem[];
-    }>;
+    drivers: AdminDriverDetail[];
     zones: DeliveryZoneDto[];
     auditLogs: Array<{ id: number; action: string; entityType: string; entityId: string; createdAt: string; ipAddress: string }>;
   } | null>(null);
@@ -293,6 +278,7 @@ export function AdminPortalApp() {
   const [relinkEmail, setRelinkEmail] = useState('');
   const [relinkReason, setRelinkReason] = useState('');
   const [relinkBusy, setRelinkBusy] = useState(false);
+  const [selectedDriver, setSelectedDriver] = useState<AdminDriverDetail | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewableDocumentItem | null>(null);
   const [docNoteMap, setDocNoteMap] = useState<Record<number, string>>({});
   const [merchantNoteMap, setMerchantNoteMap] = useState<Record<number, string>>({});
@@ -895,6 +881,60 @@ export function AdminPortalApp() {
           status === 'APPROVED'
             ? t('تم اعتماد المتجر وتفعيله فوراً في الموقع والتطبيقات', 'Merchant approved and activated live everywhere')
             : t('تم رفض طلب اعتماد المتجر', 'Merchant application rejected'),
+        );
+        await loadAdminData(false);
+      } catch (err) {
+        pushToast('error', (err as Error).message);
+      } finally {
+        setBusyVerifyId(null);
+      }
+    },
+    [loadAdminData, pushToast, t],
+  );
+
+  const handleVerifyDriver = useCallback(
+    async (
+      driverId: number,
+      status: 'APPROVED' | 'NEEDS_MORE_INFO' | 'SUSPENDED' | 'REJECTED',
+      reason = '',
+    ) => {
+      setBusyVerifyId(`driver-${driverId}`);
+      try {
+        await apiRequest(`/api/admin/drivers/${driverId}/verify`, {
+          method: 'POST',
+          body: { status, ...(reason ? { reason } : {}) },
+        });
+        setDriverNoteMap((prev) => ({ ...prev, [driverId]: '' }));
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                drivers: prev.drivers.map((item) =>
+                  item.id === driverId ? { ...item, verificationStatus: status } : item,
+                ),
+              }
+            : prev,
+        );
+        if (status === 'APPROVED') {
+          setKycDocs((prev) =>
+            prev.map((d) =>
+              d.entityType === 'DRIVER' && Number(d.entityId) === driverId && d.status === 'PENDING'
+                ? { ...d, status: 'APPROVED' }
+                : d,
+            ),
+          );
+          setSelectedDriver(null);
+        }
+        playNotificationChime(status === 'APPROVED' ? 'success' : 'alert');
+        pushToast(
+          status === 'APPROVED' ? 'success' : status === 'REJECTED' ? 'error' : status === 'SUSPENDED' ? 'warning' : 'info',
+          status === 'APPROVED'
+            ? t('تم اعتماد المندوب وتفعيله بنجاح', 'Driver approved and activated')
+            : status === 'NEEDS_MORE_INFO'
+              ? t('تم طلب استكمال الوثائق من المندوب', 'Requested additional documents from driver')
+              : status === 'SUSPENDED'
+                ? t('تم تعليق حساب المندوب', 'Driver suspended')
+                : t('تم رفض طلب المندوب', 'Driver application rejected'),
         );
         await loadAdminData(false);
       } catch (err) {
@@ -1786,30 +1826,6 @@ export function AdminPortalApp() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="text-xl font-bold">{t('اعتماد المتاجر والمطاعم والشركاء', 'Merchants & Restaurant Verifications')}</h1>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <button
-                    type="button"
-                    data-testid="admin-remediate-catalogs-btn"
-                    onClick={async () => {
-                      try {
-                        const res = await apiRequest<{ storesChecked: number; remediatedCount: number }>(
-                          '/api/admin/catalog/remediate',
-                          { method: 'POST', body: {} },
-                        );
-                        pushToast(
-                          'success',
-                          isAr
-                            ? `تم فحص ${res.storesChecked} متجر وإصلاح ${res.remediatedCount} حالة تلقائياً`
-                            : `Checked ${res.storesChecked} stores; auto-remediated ${res.remediatedCount}`,
-                        );
-                        await loadAdminData(false);
-                      } catch (err) {
-                        pushToast('error', (err as Error).message);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-[#D4AF37] bg-[#F4E7B2]/40 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] font-bold cursor-pointer hover:opacity-90"
-                  >
-                    {t('فحص وإصلاح الكتالوج', 'Verify & Fix Catalogs')}
-                  </button>
                   {(
                     [
                       { id: 'PENDING', ar: `طلبات الاعتماد (${summary.pending})`, en: `Pending (${summary.pending})` },
@@ -2039,13 +2055,26 @@ export function AdminPortalApp() {
                         : d.verificationStatus === 'NEEDS_MORE_INFO'
                           ? t('مطلوب استكمال', 'Needs Info')
                           : t('بانتظار الاعتماد', 'Pending');
+                const drvBusy = busyVerifyId === `driver-${d.id}`;
                 return (
                   <div key={d.id} data-testid={`driver-card-${d.id}`} className="p-4 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3 text-sm">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold">{d.fullName}</span>
+                          <span className="text-[11px] font-mono text-stone-500">#{d.id}</span>
                           <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${statusBadgeCls}`}>{statusLabel}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                              drvDocs.length > 0
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                            }`}
+                          >
+                            {drvDocs.length > 0
+                              ? t(`الوثائق المرفوعة: ${drvDocs.length}`, `Docs: ${drvDocs.length}`)
+                              : t('لم يرفع وثائق بعد (0)', 'No docs yet (0)')}
+                          </span>
                           {d.wsConnected ? (
                             <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
                               {t('متصل لحظياً WS', 'Live WS')}
@@ -2060,84 +2089,76 @@ export function AdminPortalApp() {
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-                          {d.email} {d.phone ? `· ${d.phone}` : ''} · {d.vehicleType} {d.plateNumber ? `(${d.plateNumber})` : ''} {d.nationalId ? `· ${t('الهوية:', 'ID:')} ${d.nationalId}` : ''}
+                        <div className="text-xs text-stone-600 dark:text-stone-300">
+                          <span dir="ltr" className="font-mono">{d.email}</span>
+                          {d.phone ? <> · <span dir="ltr" className="font-mono">{d.phone}</span></> : ''}
+                          {' · '}{d.vehicleType}{d.plateNumber ? ` (${d.plateNumber})` : ''}
+                          {d.nationalId ? ` · ${t('الهوية:', 'ID:')} ${d.nationalId}` : ''}
                         </div>
-                        <div className="text-xs font-mono text-stone-500 mt-1">
+                        <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-2">
+                          <span>{t('المنطقة:', 'Zone:')} {d.zoneCity || d.zoneNameAr || t('غير محددة', 'Unassigned')}</span>
+                          <span>·</span>
+                          <span>
+                            {t('التسجيل:', 'Registered:')}{' '}
+                            {d.userCreatedAt ? new Date(d.userCreatedAt).toLocaleDateString(isAr ? 'ar-YE' : 'en-US') : '-'}
+                          </span>
+                          <span>·</span>
+                          <span className={d.userIsActive === false ? 'text-red-600 font-bold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                            {d.userIsActive === false ? t('الحساب موقوف', 'Account Suspended') : t('الحساب نشط', 'Account Active')}
+                          </span>
+                        </div>
+                        <div className="text-xs font-mono text-stone-500">
                           {d.currentLat !== null && d.currentLng !== null
                             ? `GPS: ${d.currentLat.toFixed(5)}, ${d.currentLng.toFixed(5)}`
                             : t('لا توجد إحداثيات GPS فعلية مرسلة بعد', 'No real GPS ping recorded yet')}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <button
+                          type="button"
+                          data-testid={`driver-docs-btn-${d.id}`}
+                          onClick={() => setSelectedDriver({ ...d, documents: drvDocs })}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37] bg-[#F4E7B2]/40 dark:bg-[#D4AF37]/15 text-[#101216] dark:text-[#E6C65A] font-bold cursor-pointer hover:opacity-90"
+                        >
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                          <span>{t('عرض الوثائق والملف', 'View Docs & Profile')}</span>
+                        </button>
                         <input
                           type="text"
                           value={driverNoteMap[d.id] ?? ''}
                           onChange={(e) => setDriverNoteMap((prev) => ({ ...prev, [d.id]: e.target.value }))}
                           placeholder={t('سبب الرفض / ملاحظة للمندوب (اختياري)', 'Reason / note for driver (optional)')}
-                          className="w-full sm:w-52 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-xs"
+                          className="w-full sm:w-48 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A313C] bg-white dark:bg-[#101216] text-xs"
                         />
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'APPROVED' } });
-                              setDriverNoteMap((prev) => ({ ...prev, [d.id]: '' }));
-                              pushToast('success', t(`تم اعتماد المندوب ${d.fullName}`, `Approved driver ${d.fullName}`));
-                              await loadAdminData(false);
-                            } catch (err) {
-                              pushToast('error', (err as Error).message);
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
+                          disabled={drvBusy}
+                          onClick={() => void handleVerifyDriver(d.id, 'APPROVED', (driverNoteMap[d.id] ?? '').trim())}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform disabled:opacity-50"
                         >
                           {t('اعتماد المندوب', 'Approve')}
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              const reason = (driverNoteMap[d.id] ?? '').trim();
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'NEEDS_MORE_INFO', reason } });
-                              pushToast('info', t(`تم طلب استكمال وثائق ${d.fullName}`, `Requested more info from ${d.fullName}`));
-                              await loadAdminData(false);
-                            } catch (err) {
-                              pushToast('error', (err as Error).message);
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
+                          disabled={drvBusy}
+                          onClick={() => void handleVerifyDriver(d.id, 'NEEDS_MORE_INFO', (driverNoteMap[d.id] ?? '').trim())}
+                          className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer active:scale-95 transition-transform disabled:opacity-50"
                         >
                           {t('استكمال وثائق', 'Request Info')}
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              const reason = (driverNoteMap[d.id] ?? '').trim();
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'SUSPENDED', reason } });
-                              pushToast('warning', t(`تم تعليق حساب ${d.fullName}`, `Suspended ${d.fullName}`));
-                              await loadAdminData(false);
-                            } catch (err) {
-                              pushToast('error', (err as Error).message);
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer active:scale-95 transition-transform"
+                          disabled={drvBusy}
+                          onClick={() => void handleVerifyDriver(d.id, 'SUSPENDED', (driverNoteMap[d.id] ?? '').trim())}
+                          className="px-3 py-1.5 rounded-lg bg-stone-600 text-white font-semibold cursor-pointer active:scale-95 transition-transform disabled:opacity-50"
                         >
                           {t('تعليق', 'Suspend')}
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              const reason = (driverNoteMap[d.id] ?? '').trim();
-                              await apiRequest(`/api/admin/drivers/${d.id}/verify`, { method: 'POST', body: { status: 'REJECTED', reason } });
-                              pushToast('error', t(`تم رفض حساب ${d.fullName}`, `Rejected ${d.fullName}`));
-                              await loadAdminData(false);
-                            } catch (err) {
-                              pushToast('error', (err as Error).message);
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 dark:text-red-400 font-semibold cursor-pointer active:scale-95 transition-transform"
+                          disabled={drvBusy}
+                          onClick={() => void handleVerifyDriver(d.id, 'REJECTED', (driverNoteMap[d.id] ?? '').trim())}
+                          className="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 dark:text-red-400 font-semibold cursor-pointer active:scale-95 transition-transform disabled:opacity-50"
                         >
                           {t('رفض', 'Reject')}
                         </button>
@@ -3343,6 +3364,18 @@ export function AdminPortalApp() {
           onClose={() => setCrModalMerchant(null)}
           onOpenDocument={(doc) => setPreviewDoc(doc)}
           onVerify={(merchantId, status, note) => handleVerifyMerchant(merchantId, status, note)}
+        />
+        <DriverVerificationModal
+          driver={
+            selectedDriver
+              ? (dashboard?.drivers.find((item) => item.id === selectedDriver.id) ?? selectedDriver)
+              : null
+          }
+          isAr={isAr}
+          busy={Boolean(selectedDriver && busyVerifyId === `driver-${selectedDriver.id}`)}
+          onClose={() => setSelectedDriver(null)}
+          onOpenDocument={(doc) => setPreviewDoc(doc)}
+          onVerify={(driverId, status, reason) => handleVerifyDriver(driverId, status, reason)}
         />
         <DocumentPreviewModal
           doc={previewDoc}

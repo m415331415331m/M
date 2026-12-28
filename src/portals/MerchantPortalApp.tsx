@@ -1079,8 +1079,8 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
         {storeData?.merchant?.verificationStatus === 'PENDING' && (
           <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-sm">
             {t(
-              'متجرك قيد المراجعة والاعتماد من الإدارة العليا. يمكنك رفع المستندات وتجهيز القائمة الآن، وسيظهر المتجر للعملاء فور التفعيل.',
-              'Your store is pending Admin verification. Upload KYC documents and prepare products; it will go live upon approval.',
+              'متجرك قيد المراجعة والاعتماد من الإدارة العليا. أضف وجباتك ومنتجاتك هنا بشكل طبيعي الآن — تُحفظ خاصة بمتجرك، وتظهر جميعها تلقائياً ولحظياً في الموقع والتطبيق فور اعتماد المتجر دون أي نسخ أو لصق.',
+              'Your store is pending Admin verification. Add your meals naturally here — they are saved privately to your store and go live automatically on web and mobile the moment Admin approves your store.',
             )}
           </div>
         )}
@@ -1568,6 +1568,14 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                 }}
                 className="p-5 bg-white dark:bg-[#171B21] rounded-xl border border-stone-200 dark:border-[#2A313C] space-y-3"
               >
+                {storeData.products.length === 0 && (
+                  <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs leading-relaxed">
+                    {t(
+                      'قائمة هذا المتجر فارغة حالياً (0 وجبات في قاعدة البيانات). أضف وجباتك الفعلية هنا لتظهر مباشرة للعملاء في الموقع والتطبيقات.',
+                      'This store currently has 0 meals in this database. Add your real meals here to publish them immediately to web and mobile customers.',
+                    )}
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold flex items-center gap-2">
                     <Plus className="w-4 h-4" />
@@ -1831,20 +1839,22 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                     </button>
                     <button
                       type="button"
+                      data-testid={`merchant-delete-product-${prod.id}`}
                       onClick={async () => {
                         setErrorMsg('');
                         try {
                           await apiRequest(`/api/merchant/products/${prod.id}`, { method: 'DELETE' });
-                          setSuccessMsg(t(`تم حذف "${prod.nameAr}" من القائمة`, `Deleted "${prod.nameEn}"`));
+                          setSuccessMsg(t(`تم إلغاء وحذف "${prod.nameAr}" من قائمة المطعم فوراً`, `Removed "${prod.nameEn}" from menu`));
                           await loadMerchantWorkspace();
                         } catch (err) {
                           setErrorMsg((err as Error).message);
                         }
                       }}
-                      aria-label={t(`حذف ${prod.nameAr}`, `Delete ${prod.nameEn}`)}
-                      className="p-1.5 text-red-600 cursor-pointer"
+                      aria-label={t(`إلغاء وحذف ${prod.nameAr}`, `Delete ${prod.nameEn}`)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('حذف', 'Delete')}</span>
                     </button>
                   </div>
                 </div>

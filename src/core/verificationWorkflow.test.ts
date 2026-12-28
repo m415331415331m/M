@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildDriverDocumentChecklist,
   canWsClientReceiveEvent,
   classifyDocumentPreview,
   filterDocumentsByTab,
   filterMerchantsByTab,
+  groupDriverDocuments,
   groupMerchantDocuments,
   summarizeMerchantQueue,
 } from './verificationWorkflow.ts';
@@ -94,3 +96,30 @@ test('Multi-store driver location broadcasts reach every active store merchant w
   assert.equal(canWsClientReceiveEvent(merchantStoreC, 'driver:location_updated', { driverId: 7 }, scope), false);
   assert.equal(canWsClientReceiveEvent(driverCtx, 'driver:location_updated', { driverId: 7 }, scope), true);
 });
+
+test('groupDriverDocuments and buildDriverDocumentChecklist link applicant docs and surface missing required types', () => {
+  const docs = [
+    { id: 101, entityType: 'DRIVER', entityId: 55, ownerUserId: 200, docType: 'NATIONAL_ID', fileUrl: '/api/uploads/id.png', status: 'PENDING' },
+    { id: 102, entityType: 'DRIVER_KYC', entityId: 999, ownerUserId: 200, docType: 'DRIVER_LICENSE', fileUrl: '/api/uploads/dl.pdf', status: 'PENDING' },
+    { id: 103, entityType: 'DRIVER', entityId: 55, ownerUserId: 200, docType: 'EXTRA_CERT', fileUrl: '/api/uploads/cert.png', status: 'APPROVED' },
+    { id: 104, entityType: 'DRIVER', entityId: 88, ownerUserId: 300, docType: 'PERSONAL_PHOTO', fileUrl: '/api/uploads/other.png', status: 'PENDING' },
+    { id: 105, entityType: 'MERCHANT', entityId: 55, ownerUserId: 200, docType: 'CR', fileUrl: '/api/uploads/cr.png', status: 'PENDING' },
+  ];
+
+  const grouped = groupDriverDocuments(docs, 55, 200);
+  assert.deepEqual(
+    grouped.map((d) => d.id),
+    [101, 102, 103],
+  );
+
+  const checklist = buildDriverDocumentChecklist(grouped);
+  assert.equal(checklist.length, 5); // 4 standard + 1 extra
+  const byCode = new Map(checklist.map((e) => [e.code, e]));
+  assert.equal(byCode.get('NATIONAL_ID')?.uploaded, true);
+  assert.equal(byCode.get('DRIVER_LICENSE')?.uploaded, true);
+  assert.equal(byCode.get('PERSONAL_PHOTO')?.uploaded, false);
+  assert.equal(byCode.get('VEHICLE_REG')?.uploaded, false);
+  assert.equal(byCode.get('EXTRA_CERT')?.isStandard, false);
+  assert.equal(byCode.get('EXTRA_CERT')?.uploaded, true);
+});
+

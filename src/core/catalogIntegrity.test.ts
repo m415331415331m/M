@@ -208,7 +208,26 @@ test('validateVerifiedStoreCatalogPayload validates verified Herfe catalog and r
   assert.equal(ok.payload?.store.slug, 'harfe-6ra8');
 });
 
-import { shouldAutoPromotePendingEntityByDocs } from './catalogIntegrity.ts';
+import { getDefaultCategoryNameByStoreType, shouldAutoPromotePendingEntityByDocs } from './catalogIntegrity.ts';
+
+test('getDefaultCategoryNameByStoreType maps every store type cleanly', () => {
+  assert.deepEqual(getDefaultCategoryNameByStoreType('restaurant'), {
+    nameAr: 'القائمة الرئيسية',
+    nameEn: 'Main Menu',
+  });
+  assert.deepEqual(getDefaultCategoryNameByStoreType('grocery'), {
+    nameAr: 'الأقسام الرئيسية',
+    nameEn: 'Main Aisles',
+  });
+  assert.deepEqual(getDefaultCategoryNameByStoreType('pharmacy'), {
+    nameAr: 'الأدوية والعناية',
+    nameEn: 'Medicines & Care',
+  });
+  assert.deepEqual(getDefaultCategoryNameByStoreType('retail'), {
+    nameAr: 'المنتجات الرئيسية',
+    nameEn: 'Main Products',
+  });
+});
 
 test('shouldAutoPromotePendingEntityByDocs promotes only when minimum docs exist and all are APPROVED', () => {
   assert.equal(

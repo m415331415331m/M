@@ -83,6 +83,78 @@ export function groupMerchantDocuments<T extends VerificationQueueDocument>(
   });
 }
 
+export function groupDriverDocuments<T extends VerificationQueueDocument>(
+  docs: readonly T[],
+  driverId: number,
+  ownerUserId?: number | null,
+): T[] {
+  return docs.filter((d) => {
+    const type = String(d.entityType || '').toUpperCase();
+    if (type === 'DRIVER' && Number(d.entityId) === driverId) return true;
+    if (ownerUserId && Number(d.ownerUserId) === Number(ownerUserId) && (type === 'DRIVER' || type === 'DRIVER_KYC')) {
+      return true;
+    }
+    return false;
+  });
+}
+
+export const DRIVER_REQUIRED_DOC_TYPES: ReadonlyArray<{
+  code: 'NATIONAL_ID' | 'PERSONAL_PHOTO' | 'DRIVER_LICENSE' | 'VEHICLE_REG';
+  labelAr: string;
+  labelEn: string;
+}> = [
+  { code: 'NATIONAL_ID', labelAr: 'الهوية الوطنية / البطاقة الشخصية', labelEn: 'National ID Card' },
+  { code: 'PERSONAL_PHOTO', labelAr: 'الصورة الشخصية للمندوب', labelEn: 'Personal Portrait Photo' },
+  { code: 'DRIVER_LICENSE', labelAr: 'رخصة القيادة', labelEn: 'Driver License' },
+  { code: 'VEHICLE_REG', labelAr: 'استمارة / ملكية المركبة', labelEn: 'Vehicle Registration' },
+];
+
+export interface DriverChecklistEntry<T extends VerificationQueueDocument & { docType?: string }> {
+  code: string;
+  labelAr: string;
+  labelEn: string;
+  uploaded: boolean;
+  isStandard: boolean;
+  docs: T[];
+}
+
+export function buildDriverDocumentChecklist<T extends VerificationQueueDocument & { docType?: string }>(
+  docs: readonly T[],
+): DriverChecklistEntry<T>[] {
+  const standardCodes = new Set<string>(DRIVER_REQUIRED_DOC_TYPES.map((d) => d.code));
+  const entries: DriverChecklistEntry<T>[] = DRIVER_REQUIRED_DOC_TYPES.map((spec) => {
+    const matched = docs.filter((d) => String(d.docType || '').trim().toUpperCase() === spec.code);
+    return {
+      code: spec.code,
+      labelAr: spec.labelAr,
+      labelEn: spec.labelEn,
+      uploaded: matched.length > 0,
+      isStandard: true,
+      docs: matched,
+    };
+  });
+
+  const extraByType = new Map<string, T[]>();
+  for (const d of docs) {
+    const code = String(d.docType || 'OTHER').trim().toUpperCase() || 'OTHER';
+    if (standardCodes.has(code)) continue;
+    const list = extraByType.get(code) ?? [];
+    list.push(d);
+    extraByType.set(code, list);
+  }
+  for (const [code, extraDocs] of extraByType.entries()) {
+    entries.push({
+      code,
+      labelAr: code,
+      labelEn: code,
+      uploaded: true,
+      isStandard: false,
+      docs: extraDocs,
+    });
+  }
+  return entries;
+}
+
 export type DocumentPreviewKind = 'image' | 'pdf' | 'generated' | 'external';
 
 export function classifyDocumentPreview(fileUrl: string, mimeType?: string | null): DocumentPreviewKind {
@@ -189,4 +261,5 @@ export function buildAdminPendingQueueSummary(params: {
     totalPendingActions: pendingMerchants + pendingDrivers + pendingDocs,
   };
 }
+
 

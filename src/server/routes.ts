@@ -36,6 +36,7 @@ import {
   storeStaff,
   supportTickets,
   systemErrors,
+  uploads,
   users,
   wallets,
   walletTransactions,
@@ -68,7 +69,7 @@ import {
   normalizePhone,
 } from '../core/identity.ts';
 import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
-import { groupMerchantDocuments } from '../core/verificationWorkflow.ts';
+import { groupDriverDocuments, groupMerchantDocuments } from '../core/verificationWorkflow.ts';
 import { resolveRuntimeEnvironment } from '../core/runtimeEnv.ts';
 import {
   calculateOrderPricing,
@@ -99,6 +100,8 @@ import {
 } from './catalogIntegrityService.ts';
 import {
   buildStoreSlugLookupCandidates,
+  getDefaultCategoryNameByStoreType,
+  getDefaultStoreTypeAsset,
   validateVerifiedStoreCatalogPayload,
 } from '../core/catalogIntegrity.ts';
 import { dispatchFcmPushToUsers } from './externalProviders.ts';
@@ -1564,29 +1567,49 @@ export function createApiRouter() {
       return;
     }
 
-    const storeCategories = await db
-      .select()
-      .from(categories)
-      .where(and(eq(categories.storeId, found.store.id), eq(categories.isActive, true)))
-      .orderBy(categories.sortOrder, categories.id);
+    const [storeCategories, storeProducts, storeReviews, activeOrderCountRows] = await Promise.all([
+      db
+        .select()
+        .from(categories)
+        .where(and(eq(categories.storeId, found.store.id), eq(categories.isActive, true)))
+        .orderBy(categories.sortOrder, categories.id),
+      db
+        .select()
+        .from(products)
+        .where(eq(products.storeId, found.store.id))
+        .orderBy(products.id),
+      db
+        .select()
+        .from(reviews)
+        .where(eq(reviews.storeId, found.store.id))
+        .orderBy(desc(reviews.createdAt))
+        .limit(15),
+      db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.storeId, found.store.id),
+            inArray(orders.status, ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP']),
+          ),
+        ),
+    ]);
 
-    const storeProducts = await db
-      .select()
-      .from(products)
-      .where(eq(products.storeId, found.store.id))
-      .orderBy(products.id);
-
-    const storeReviews = await db
-      .select()
-      .from(reviews)
-      .where(eq(reviews.storeId, found.store.id))
-      .orderBy(desc(reviews.createdAt))
-      .limit(15);
+    const activeOrdersCount = activeOrderCountRows[0]?.cnt ?? 0;
+    const productsCount = storeProducts.length;
+    const availableProductsCount = storeProducts.filter((p) => p.isAvailable && Number(p.stockQty) > 0).length;
+    const busynessStatus = activeOrdersCount >= 8 ? 'PEAK' : activeOrdersCount >= 4 ? 'BUSY' : 'NORMAL';
+    const estimatedTotalMins = Math.max(15, Number(found.store.prepTimeMins || 20) + 15 + activeOrdersCount * 3);
 
     res.json({
       store: {
         ...found.store,
         isOpen: found.store.isOpen && found.merchantOpen && !found.store.isTemporarilyClosed,
+        productsCount,
+        availableProductsCount,
+        activeOrdersCount,
+        busynessStatus,
+        estimatedTotalMins,
       },
       categories: storeCategories,
       products: storeProducts,
@@ -3937,7 +3960,9 @@ export function createApiRouter() {
           sortOrder: Number(body.sortOrder) || 0,
         })
         .returning();
-      wsHub.broadcast('catalog:updated', { storeId: scope.store.id, storeSlug: scope.store.slug }, { publicEvent: true });
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast('catalog:updated', { storeId: scope.store.id, storeSlug: scope.store.slug }, { publicEvent: true });
+      }
       res.status(201).json({ category: created });
     },
   );
@@ -3975,11 +4000,13 @@ export function createApiRouter() {
         return;
       }
       const [updated] = await db.update(categories).set(updates).where(eq(categories.id, categoryId)).returning();
-      wsHub.broadcast(
-        'catalog:updated',
-        { storeId: updated.storeId, storeSlug: scope.store?.slug, categoryId: updated.id },
-        { publicEvent: true },
-      );
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast(
+          'catalog:updated',
+          { storeId: updated.storeId, storeSlug: scope.store?.slug, categoryId: updated.id },
+          { publicEvent: true },
+        );
+      }
       res.json({ category: updated });
     },
   );
@@ -4017,11 +4044,13 @@ export function createApiRouter() {
         return;
       }
       await db.delete(categories).where(eq(categories.id, categoryId));
-      wsHub.broadcast(
-        'catalog:updated',
-        { storeId: existing.storeId, storeSlug: scope.store?.slug, categoryId: existing.id, deleted: true },
-        { publicEvent: true },
-      );
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast(
+          'catalog:updated',
+          { storeId: existing.storeId, storeSlug: scope.store?.slug, categoryId: existing.id, deleted: true },
+          { publicEvent: true },
+        );
+      }
       res.json({ ok: true });
     },
   );
@@ -4082,13 +4111,14 @@ export function createApiRouter() {
         if (firstCat) {
           targetCategoryId = firstCat.id;
         } else {
+          const defaultCat = getDefaultCategoryNameByStoreType(scope.store.type);
           const [autoCat] = await db
             .insert(categories)
             .values({
               merchantId: scope.store.merchantId,
               storeId: scope.store.id,
-              nameAr: 'القائمة الرئيسية',
-              nameEn: 'Main Menu',
+              nameAr: defaultCat.nameAr,
+              nameEn: defaultCat.nameEn,
               slug: slugify('main-menu'),
               sortOrder: 1,
             })
@@ -4117,7 +4147,7 @@ export function createApiRouter() {
           availableTo: String(body.availableTo || '').trim(),
           sortOrder: Number(body.sortOrder) || 0,
           stockQty: Math.max(0, Math.round(Number(body.stockQty ?? 50))),
-          imageUrl: String(body.imageUrl || scope.store.imageUrl || ''),
+          imageUrl: String(body.imageUrl || scope.store.imageUrl || getDefaultStoreTypeAsset(scope.store.type)),
           isAvailable: body.isAvailable !== false,
         })
         .returning();
@@ -4136,11 +4166,13 @@ export function createApiRouter() {
         reason: 'MERCHANT_PRODUCT_CREATED',
       }).catch(() => {});
 
-      wsHub.broadcast(
-        'catalog:updated',
-        { storeId: scope.store.id, storeSlug: scope.store.slug, productId: created.id },
-        { publicEvent: true },
-      );
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast(
+          'catalog:updated',
+          { storeId: scope.store.id, storeSlug: scope.store.slug, productId: created.id },
+          { publicEvent: true },
+        );
+      }
       res.status(201).json({ product: created });
     },
   );
@@ -4247,11 +4279,13 @@ export function createApiRouter() {
         }).catch(() => {});
       }
 
-      wsHub.broadcast(
-        'catalog:updated',
-        { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id },
-        { publicEvent: true },
-      );
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast(
+          'catalog:updated',
+          { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id },
+          { publicEvent: true },
+        );
+      }
       res.json({ product: updated });
     },
   );
@@ -4343,7 +4377,9 @@ export function createApiRouter() {
         });
       }
 
-      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id }, { publicEvent: true });
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast('catalog:updated', { storeId: updated.storeId, storeSlug: scope.store?.slug, productId: updated.id }, { publicEvent: true });
+      }
       res.json({ product: updated });
     },
   );
@@ -4382,11 +4418,13 @@ export function createApiRouter() {
         }
         throw err;
       }
-      wsHub.broadcast(
-        'catalog:updated',
-        { storeId: existing.storeId, storeSlug: scope.store?.slug, productId: existing.id, deleted: true },
-        { publicEvent: true },
-      );
+      if (scope.merchant?.verificationStatus === 'APPROVED') {
+        wsHub.broadcast(
+          'catalog:updated',
+          { storeId: existing.storeId, storeSlug: scope.store?.slug, productId: existing.id, deleted: true },
+          { publicEvent: true },
+        );
+      }
       res.json({ ok: true });
     },
   );
@@ -6016,6 +6054,8 @@ export function createApiRouter() {
             fullName: users.fullName,
             email: users.email,
             phone: users.phone,
+            userIsActive: users.isActive,
+            userCreatedAt: users.createdAt,
           })
           .from(drivers)
           .innerJoin(users, eq(drivers.userId, users.id))
@@ -6031,6 +6071,32 @@ export function createApiRouter() {
           .from(products)
           .groupBy(products.storeId),
       ]);
+
+      const uploadFilenames = Array.from(
+        new Set(
+          recentDocs
+            .map((d) => String(d.fileUrl || '').trim())
+            .filter((u) => u.startsWith('/api/uploads/'))
+            .map((u) => u.slice('/api/uploads/'.length).split('?')[0]),
+        ),
+      );
+      const uploadRows =
+        uploadFilenames.length > 0
+          ? await db
+              .select({ filename: uploads.filename, mimeType: uploads.mimeType })
+              .from(uploads)
+              .where(inArray(uploads.filename, uploadFilenames))
+          : [];
+      const uploadMimeMap = new Map(uploadRows.map((u) => [u.filename, u.mimeType]));
+      const docsWithMime = recentDocs.map((d) => {
+        const rawUrl = String(d.fileUrl || '').trim();
+        const fname = rawUrl.startsWith('/api/uploads/') ? rawUrl.slice('/api/uploads/'.length).split('?')[0] : '';
+        return {
+          ...d,
+          mimeType: fname ? uploadMimeMap.get(fname) ?? null : null,
+        };
+      });
+      const zoneMap = new Map(allZones.map((z) => [z.id, z]));
 
       const ownerUserIds = Array.from(
         new Set(
@@ -6052,7 +6118,7 @@ export function createApiRouter() {
       const enrichedMerchants = allMerchants.map((m) => {
         const owner = m.ownerUserId ? ownerMap.get(m.ownerUserId) : undefined;
         const mStores = allStores.filter((s) => s.merchantId === m.id);
-        const mDocs = groupMerchantDocuments(recentDocs, m.id, m.ownerUserId);
+        const mDocs = groupMerchantDocuments(docsWithMime, m.id, m.ownerUserId);
         const productsCount = mStores.reduce((sum, st) => sum + (productCountMap.get(st.id) ?? 0), 0);
         return {
           ...m,
@@ -6106,19 +6172,33 @@ export function createApiRouter() {
         orders: allOrders.slice(0, 50),
         stores: allStores,
         merchants: enrichedMerchants,
-        drivers: allDrivers.map((d) => ({
-          ...d.driver,
-          fullName: d.fullName,
-          email: d.email,
-          phone: d.phone,
-          wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
-          lastSeenAt: wsHub.getLastSeenAt(d.driver.userId),
-          documents: recentDocs.filter(
-            (doc) => doc.entityType === 'DRIVER' && Number(doc.entityId) === d.driver.id,
-          ),
-        })),
+        drivers: allDrivers.map((d) => {
+          const zone = d.driver.zoneId ? zoneMap.get(d.driver.zoneId) : undefined;
+          const driverDocs = groupDriverDocuments(docsWithMime, d.driver.id, d.driver.userId).map((doc) => ({
+            ...doc,
+            ownerName: d.fullName,
+            ownerEmail: d.email,
+            ownerPhone: d.phone,
+            entityNameAr: d.fullName,
+            entityNameEn: d.fullName,
+            crNumber: d.driver.nationalId || d.driver.plateNumber || '',
+          }));
+          return {
+            ...d.driver,
+            fullName: d.fullName,
+            email: d.email,
+            phone: d.phone,
+            userIsActive: d.userIsActive,
+            userCreatedAt: d.userCreatedAt,
+            zoneNameAr: zone?.nameAr ?? '',
+            zoneCity: zone?.city ?? '',
+            wsConnected: livePresence.connectedDriverIds.includes(d.driver.id),
+            lastSeenAt: wsHub.getLastSeenAt(d.driver.userId),
+            documents: driverDocs,
+          };
+        }),
         zones: allZones,
-        documents: recentDocs,
+        documents: docsWithMime,
         auditLogs: recentLogs,
       });
     },
@@ -6140,16 +6220,18 @@ export function createApiRouter() {
         res.status(404).json({ error: 'Store not found', errorAr: 'المتجر غير موجود' });
         return;
       }
-      const [merchantRows, storeCategories, storeProducts] = await Promise.all([
+      const [merchantRows, storeCategories, storeProducts, orderCountRows] = await Promise.all([
         db.select().from(merchants).where(eq(merchants.id, storeRow.merchantId)).limit(1),
         db.select().from(categories).where(eq(categories.storeId, storeId)).orderBy(categories.sortOrder, categories.id),
         db.select().from(products).where(eq(products.storeId, storeId)).orderBy(products.id),
+        db.select({ cnt: sql<number>`count(*)::int` }).from(orders).where(eq(orders.storeId, storeId)),
       ]);
       res.json({
         store: storeRow,
         merchant: merchantRows[0] ?? null,
         categories: storeCategories,
         products: storeProducts,
+        ordersCount: orderCountRows[0]?.cnt ?? 0,
       });
     },
   );

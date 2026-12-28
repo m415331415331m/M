@@ -65,6 +65,18 @@ export function getDefaultStoreTypeAsset(storeType: string): string {
   return DEFAULT_CATALOG_ASSET_BY_STORE_TYPE[key] || '/assets/catalog/yemeni-cuisine.jpg';
 }
 
+const DEFAULT_CATEGORY_BY_STORE_TYPE: Record<string, { nameAr: string; nameEn: string }> = {
+  restaurant: { nameAr: 'القائمة الرئيسية', nameEn: 'Main Menu' },
+  grocery: { nameAr: 'الأقسام الرئيسية', nameEn: 'Main Aisles' },
+  pharmacy: { nameAr: 'الأدوية والعناية', nameEn: 'Medicines & Care' },
+  retail: { nameAr: 'المنتجات الرئيسية', nameEn: 'Main Products' },
+};
+
+export function getDefaultCategoryNameByStoreType(storeType: string): { nameAr: string; nameEn: string } {
+  const key = String(storeType || '').trim().toLowerCase();
+  return DEFAULT_CATEGORY_BY_STORE_TYPE[key] || DEFAULT_CATEGORY_BY_STORE_TYPE.restaurant;
+}
+
 export function isLocalAssetBroken(url: string | null | undefined, existingAssetsSet: ReadonlySet<string>): boolean {
   const trimmed = String(url || '').trim();
   if (!trimmed) return false;

@@ -266,7 +266,13 @@ test('E2E: Store + Meal instant approval visibility parity & Driver signup -> Ad
     assert.equal(meal2Res.status, 201);
     createdProductIds.push(meal2Res.data.product.id);
 
-    // Must NOT appear publicly while PENDING
+    // Must NOT appear publicly or broadcast catalog:updated while PENDING
+    const pendingBroadcasts = guestWs.messages.filter(
+      (m) =>
+        m.event === 'catalog:updated' &&
+        (Number(m.payload?.merchantId) === merchReg.data.merchant.id || Number(m.payload?.storeId) === storeId),
+    );
+    assert.equal(pendingBroadcasts.length, 0, 'PENDING merchant product edits must not emit public catalog:updated');
     const pubBefore = await api<{ stores: Array<{ id: number }> }>('/api/public/stores');
     assert.equal(pubBefore.data.stores.some((s) => s.id === storeId), false);
     const detailBefore = await api(`/api/public/stores/${encodeURIComponent(storeSlug)}`);
@@ -282,25 +288,95 @@ test('E2E: Store + Meal instant approval visibility parity & Driver signup -> Ad
 
     await waitForEvent(guestWs.messages, (m) => m.event === 'catalog:updated' && Number(m.payload?.merchantId) === merchReg.data.merchant.id);
 
+    // Adding a product after approval MUST immediately broadcast catalog:updated and appear publicly without manual copy/paste
+    const meal3Res = await api<{ product: { id: number; nameAr: string } }>('/api/merchant/products', {
+      method: 'POST',
+      token: merchToken,
+      body: {
+        storeId,
+        nameAr: `سلته طازجة ${suffix}`,
+        nameEn: `Fresh Saltah ${suffix}`,
+        price: 1800,
+        stockQty: 20,
+        isAvailable: true,
+      },
+    });
+    assert.equal(meal3Res.status, 201);
+    createdProductIds.push(meal3Res.data.product.id);
+    await waitForEvent(
+      guestWs.messages,
+      (m) =>
+        m.event === 'catalog:updated' &&
+        Number(m.payload?.storeId) === storeId &&
+        Number(m.payload?.productId) === meal3Res.data.product.id,
+    );
+
     const pubAfter = await api<{ stores: Array<{ id: number; productsCount: number; availableProductsCount: number }> }>('/api/public/stores');
     const liveStore = pubAfter.data.stores.find((s) => s.id === storeId);
     assert.ok(liveStore, 'Approved store must immediately appear in /api/public/stores');
-    assert.equal(liveStore.productsCount, 2);
-    assert.equal(liveStore.availableProductsCount, 1);
+    assert.equal(liveStore.productsCount, 3);
+    assert.equal(liveStore.availableProductsCount, 2);
 
     // Both single-encoded and double-encoded Arabic slug must resolve identically with all menu items
-    const detailOnce = await api<{ store: { id: number }; products: Array<{ id: number }> }>(
+    const detailOnce = await api<{
+      store: {
+        id: number;
+        productsCount?: number;
+        availableProductsCount?: number;
+        estimatedTotalMins?: number;
+        busynessStatus?: string;
+      };
+      products: Array<{ id: number }>;
+    }>(
       `/api/public/stores/${encodeURIComponent(storeSlug)}`,
     );
     assert.equal(detailOnce.status, 200);
     assert.equal(detailOnce.data.store.id, storeId);
-    assert.equal(detailOnce.data.products.length, 2);
+    assert.equal(detailOnce.data.store.productsCount, 3);
+    assert.equal(detailOnce.data.store.availableProductsCount, 2);
+    assert.ok(Number(detailOnce.data.store.estimatedTotalMins) >= 15);
+    assert.ok(['NORMAL', 'BUSY', 'PEAK'].includes(String(detailOnce.data.store.busynessStatus)));
+    assert.equal(detailOnce.data.products.length, 3);
 
     const detailDouble = await api<{ store: { id: number }; products: Array<{ id: number }> }>(
       `/api/public/stores/${encodeURIComponent(encodeURIComponent(storeSlug))}`,
     );
     assert.equal(detailDouble.status, 200);
     assert.equal(detailDouble.data.store.id, storeId);
+
+    // 2b. Verify merchant can naturally delete/cancel a meal inside their own restaurant and storefront updates live
+    const delMeal3 = await api<{ ok: boolean }>(`/api/merchant/products/${meal3Res.data.product.id}`, {
+      method: 'DELETE',
+      token: merchToken,
+    });
+    assert.equal(delMeal3.status, 200);
+    assert.equal(delMeal3.data.ok, true);
+    await waitForEvent(
+      guestWs.messages,
+      (m) =>
+        m.event === 'catalog:updated' &&
+        Number(m.payload?.storeId) === storeId &&
+        Number(m.payload?.productId) === meal3Res.data.product.id &&
+        m.payload?.deleted === true,
+    );
+
+    const detailAfterDelete = await api<{ store: { productsCount: number; availableProductsCount: number }; products: Array<{ id: number }> }>(
+      `/api/public/stores/${encodeURIComponent(storeSlug)}`,
+    );
+    assert.equal(detailAfterDelete.status, 200);
+    assert.equal(detailAfterDelete.data.store.productsCount, 2);
+    assert.equal(detailAfterDelete.data.store.availableProductsCount, 1);
+    assert.equal(detailAfterDelete.data.products.some((p) => p.id === meal3Res.data.product.id), false);
+    const meal3Idx = createdProductIds.indexOf(meal3Res.data.product.id);
+    if (meal3Idx >= 0) createdProductIds.splice(meal3Idx, 1);
+
+    // Confirm copy-from-store endpoint is removed (no manual copy flow left)
+    const removedCopyRes = await api(`/api/admin/stores/${storeId}/copy-from-store`, {
+      method: 'POST',
+      token: adminToken,
+      body: { sourceStoreId: storeId },
+    });
+    assert.equal(removedCopyRes.status, 404, 'copy-from-store endpoint must not exist');
 
     // 3. Register a new DRIVER -> Verify immediate visibility in Admin queue + notification + blocked until approved -> Admin approves -> Real delivery lifecycle
     const drvEmail = `test-drv-${suffix}@wesal-verify.local`;
@@ -356,14 +432,23 @@ test('E2E: Store + Meal instant approval visibility parity & Driver signup -> Ad
 
     const adminDashBefore = await api<{
       kpis: { pendingDrivers: number };
-      drivers: Array<{ id: number; verificationStatus: string; documents?: Array<{ id: number }> }>;
+      drivers: Array<{
+        id: number;
+        verificationStatus: string;
+        userIsActive?: boolean;
+        userCreatedAt?: string | null;
+        documents?: Array<{ id: number; ownerName?: string; mimeType?: string }>;
+      }>;
     }>('/api/admin/dashboard', { token: adminToken });
     assert.equal(adminDashBefore.status, 200);
     assert.ok(adminDashBefore.data.kpis.pendingDrivers >= 1);
     const pendingDriverRow = adminDashBefore.data.drivers.find((d) => d.id === drvId);
     assert.ok(pendingDriverRow, 'New driver must immediately appear in Admin dashboard');
     assert.equal(pendingDriverRow.verificationStatus, 'PENDING');
+    assert.equal(pendingDriverRow.userIsActive, true, 'Driver row must include real account active status');
+    assert.ok(pendingDriverRow.userCreatedAt, 'Driver row must include registration timestamp');
     assert.ok((pendingDriverRow.documents?.length ?? 0) >= 1, 'Uploaded driver KYC document must be attached');
+    assert.ok(pendingDriverRow.documents?.[0]?.ownerName, 'Attached driver document must include applicant name');
 
     const adminNotifs = await api<{ notifications: Array<{ targetRoute?: string; entityId?: number }> }>(
       '/api/notifications',

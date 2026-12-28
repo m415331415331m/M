@@ -21,6 +21,7 @@ import {
 } from '../db/schema.ts';
 import {
   evaluateEmptyStoreRemovalSafety,
+  getDefaultCategoryNameByStoreType,
   planStoreCatalogRemediation,
   shouldAutoPromotePendingEntityByDocs,
   type StoreDependencyCounts,
@@ -210,13 +211,14 @@ export async function remediateStoreCatalogIntegrity(params: {
     await db.transaction(async (tx) => {
       let createdDefaultCatId: number | null = null;
       if (plan.needsDefaultCategory) {
+        const defaultCat = getDefaultCategoryNameByStoreType(store.type);
         const [newCat] = await tx
           .insert(categories)
           .values({
             merchantId: store.merchantId,
             storeId: store.id,
-            nameAr: 'القائمة الرئيسية',
-            nameEn: 'Main Menu',
+            nameAr: defaultCat.nameAr,
+            nameEn: defaultCat.nameEn,
             slug: simpleSlug(`main-menu-${store.id}`),
             sortOrder: 1,
             isActive: true,
